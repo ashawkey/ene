@@ -916,11 +916,13 @@ button.step-head:hover { background: var(--hover); }
 
 .dock { position: relative; z-index: 18; padding: 0 12px 2px; }
 .composer-dock { width: min(calc(var(--conv-width) - 48px), 100%); margin: 0 auto; }
-.status-strip { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 6px 6px; font-size: 12px; }
+.status-strip { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; padding: 0 6px 6px; font-size: 12px; }
 .status-live { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .status-label { font-weight: 600; color: var(--text); }
 .status-procs { display: inline-flex; flex: none; align-items: center; gap: 6px; margin-left: auto; padding: 1px 8px; border: 0; border-radius: 999px; background: transparent; color: var(--text-2); font: inherit; font-variant-numeric: tabular-nums; cursor: pointer; }
 .status-procs:hover { background: var(--hover); color: var(--text); }
+.status-details { order: 1; flex-basis: 100%; display: flex; flex-direction: column; gap: 1px; max-height: 9em; overflow-y: auto; margin: 0; padding: 0 0 0 3px; list-style: none; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.status-details li { flex: none; padding-left: 12px; border-left: 1px solid var(--line); line-height: 1.5; }
 .pulse { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
 .proc-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
 .proc-dot.watching { background: var(--accent); }

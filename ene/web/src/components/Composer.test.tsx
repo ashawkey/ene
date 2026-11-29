@@ -133,6 +133,15 @@ describe('composer status strip', () => {
     render(<Input busy indicator={indicator} operationSince={Date.now() / 1000} />)
     expect(screen.getByText('~42.5 tok/s')).toBeTruthy()
   })
+
+  it('lists multi-line progress rows below the strip', () => {
+    const suffix = '1/5 completed · 1 succeeded · 0 failed\n├ 2 · first item\n└ 3 · second item'
+    const indicator = { label: 'Batch', suffix, receivedAt: Date.now() }
+    const { container } = render(<Input busy indicator={indicator} operationSince={Date.now() / 1000} />)
+    expect(container.querySelector('.status-live')).toHaveTextContent('1/5 completed · 1 succeeded · 0 failed')
+    const rows = [...container.querySelectorAll('.status-details li')].map((row) => row.textContent)
+    expect(rows).toEqual(['2 · first item', '3 · second item'])
+  })
 })
 
 describe('queued message chip', () => {

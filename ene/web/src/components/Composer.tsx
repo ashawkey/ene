@@ -582,6 +582,9 @@ function StatusStrip({
   const elapsed = started ? now / 1000 - started : 0
   const countdown = indicator?.countdown
   const label = indicator?.label || 'Working'
+  // A multi-line suffix (batch progress) is a summary plus one row per
+  // running item; the rows go below the strip instead of one run-on line.
+  const [summary, ...details] = indicator && !indicator.input_tokens ? (indicator.suffix ?? '').split('\n') : []
   return (
     <div className="status-strip">
       {busy ? (
@@ -593,7 +596,7 @@ function StatusStrip({
           </span>
           {indicator && indicator.input_tokens ? (
             <span className="muted">↑{compactNumber(indicator.input_tokens)} ↓{compactNumber(indicator.output_tokens ?? 0)}</span>
-          ) : indicator?.suffix ? <span className="muted clamp">{indicator.suffix}</span> : null}
+          ) : summary ? <span className="muted clamp">{summary}</span> : null}
           {typeof indicator?.ttft === 'number' ? (
             <span className="muted" data-tip="Time to first token of the streaming response">TTFT {latency(indicator.ttft)}</span>
           ) : null}
@@ -602,6 +605,13 @@ function StatusStrip({
           ) : null}
           <span className="muted kbd">esc</span>
         </span>
+      ) : null}
+      {busy && details.length ? (
+        <ul className="status-details">
+          {details.map((line, index) => (
+            <li key={index} className="clamp">{line.replace(/^[├└│]\s*/, '')}</li>
+          ))}
+        </ul>
       ) : null}
       {processes ? (
         <button type="button" className="status-procs" onClick={onProcesses} data-tip="Background processes">
