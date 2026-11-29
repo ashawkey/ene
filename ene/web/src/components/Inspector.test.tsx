@@ -24,6 +24,8 @@ const renderTasks = () => render(
     tab="tasks"
     onTab={() => {}}
     onClose={() => {}}
+    maximized={false}
+    onToggleWidth={() => {}}
     sessionId="s1"
     summary={{ id: 's1', cwd: '/work' } as SessionSummary}
     rounds={[]}

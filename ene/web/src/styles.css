@@ -286,6 +286,7 @@ em.fail { font-style: normal; }
   /* Controls near the right edge open their tooltip leftwards. */
   .header-actions [data-tip]:hover::after,
   .inspector-tabs > [data-tip]:last-child:hover::after,
+  .inspector-width-toggle[data-tip]:hover::after,
   .viewer-head [data-tip]:hover::after,
   .panel-toolbar > [data-tip]:last-child:hover::after,
   .inspector .panel-toolbar > [data-tip]:hover::after,
@@ -532,8 +533,11 @@ button.chip:hover { color: var(--text); background: var(--hover); }
 .pane { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap); height: 100%; min-height: 0; }
 .pane[hidden] { display: none; }
 .app.with-inspector .pane {
-  grid-template-columns: minmax(0, 1fr) clamp(var(--inspector-min), var(--inspector-w), min(50vw, 100vw - var(--sidebar-col) - var(--main-min) - 4 * var(--gap)));
+  --inspector-max: max(var(--inspector-min), min(50vw, 100vw - var(--sidebar-col) - var(--main-min) - 4 * var(--gap)));
+  --inspector-width: clamp(var(--inspector-min), var(--inspector-w), var(--inspector-max));
+  grid-template-columns: minmax(0, 1fr) var(--inspector-width);
 }
+.app.with-inspector .pane.inspector-maximized { --inspector-width: var(--inspector-max); }
 /* The conversation column is positioned, so it would paint over the
    (unpositioned) side panel wherever anything inside it overflows; isolate it
    and keep the panel above, so stray overflow can never swallow its clicks. */
@@ -1044,7 +1048,7 @@ button.step-head:hover { background: var(--hover); }
 .inspector { position: relative; z-index: 1; display: flex; flex-direction: column; min-height: 0; border-radius: var(--radius); overflow: hidden; animation: slide-in 0.18s ease-out; }
 @keyframes slide-in { from { transform: translateX(12px); opacity: 0; } }
 .inspector-tabs { display: flex; align-items: center; gap: 2px; padding: 8px 8px 6px; border-bottom: 1px solid var(--line); }
-.inspector-title { font-weight: 600; font-size: 13px; color: var(--text-2); margin-right: 4px; }
+.inspector-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; font-size: 13px; color: var(--text-2); margin-right: 4px; }
 .inspector-body { flex: 1; min-height: 0; overflow-y: auto; }
 .inspector-scrim { display: none; }
 .panel-toolbar { display: flex; align-items: center; gap: 2px; padding: 8px 8px 4px 10px; min-width: 0; }
@@ -1336,7 +1340,10 @@ button.step-head:hover { background: var(--hover); }
 /* ---------- responsive ---------- */
 
 @media (max-width: 1100px) {
-  .app.with-inspector .pane { grid-template-columns: minmax(0, 1fr); }
+  .app.with-inspector .pane {
+    --inspector-max: 50vw;
+    grid-template-columns: minmax(0, 1fr);
+  }
   .resize-handle.resize-inspector { display: none; }
   .inspector {
     position: fixed;
@@ -1344,7 +1351,7 @@ button.step-head:hover { background: var(--hover); }
     top: var(--gap);
     right: var(--gap);
     bottom: var(--gap);
-    width: min(var(--inspector-w), calc(100vw - 2 * var(--gap)));
+    width: var(--inspector-width);
     background: var(--glass-strong);
   }
   .inspector-scrim { display: block; position: fixed; inset: 0; z-index: 69; background: rgba(10, 14, 24, 0.2); }
@@ -1384,6 +1391,7 @@ button.step-head:hover { background: var(--hover); }
   .find-bar { left: 8px; right: 8px; top: 64px; }
   .find-bar input { width: auto; flex: 1; }
   .inspector { top: auto; left: 0; right: 0; bottom: 0; width: auto; height: 78dvh; border-radius: 24px 24px 0 0; animation: sheet-up 0.22s ease-out; padding-bottom: env(safe-area-inset-bottom); }
+  .inspector-width-toggle { display: none; }
   @keyframes sheet-up { from { transform: translateY(30px); opacity: 0; } }
   .viewer { height: 92dvh; }
   .viewer-head { gap: 4px; padding-left: 12px; }

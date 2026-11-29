@@ -26,6 +26,8 @@ export function SessionPane({
   active,
   inspector,
   onInspector,
+  inspectorMaximized,
+  onToggleInspectorWidth,
   onDetach,
   detaching,
   onGone,
@@ -37,6 +39,8 @@ export function SessionPane({
   active: boolean
   inspector: InspectorTab | null
   onInspector: (tab: InspectorTab | null) => void
+  inspectorMaximized: boolean
+  onToggleInspectorWidth: () => void
   onDetach: () => void
   detaching: boolean
   onGone: () => void
@@ -145,9 +149,9 @@ export function SessionPane({
 
   return (
     <SessionIdContext.Provider value={summary.id}>
-    <section className={`pane ${active ? 'active' : ''}`} hidden={!active} aria-label={title}>
+    <section className={`pane ${active ? 'active' : ''} ${inspector && inspectorMaximized ? 'inspector-maximized' : ''}`} hidden={!active} aria-label={title}>
       <div className="pane-main">
-        {active && inspector ? <ResizeHandle panel="inspector" /> : null}
+        {active && inspector && !inspectorMaximized ? <ResizeHandle panel="inspector" /> : null}
         <header className="pane-header glass">
           <IconButton icon={PanelLeft} label="Sessions" className="menu-btn" onClick={onMenu} />
           <div className="pane-title">
@@ -271,6 +275,8 @@ export function SessionPane({
             tab={inspector}
             onTab={onInspector}
             onClose={() => onInspector(null)}
+            maximized={inspectorMaximized}
+            onToggleWidth={onToggleInspectorWidth}
             sessionId={summary.id}
             summary={summary}
             rounds={view.rounds}

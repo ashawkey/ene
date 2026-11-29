@@ -1,4 +1,4 @@
-import { Activity, Bot, ChartColumn, CircleCheck, CircleX, Eye, FolderOpen, Info, MessagesSquare, Square, SquareTerminal, X } from 'lucide-react'
+import { Activity, Bot, ChartColumn, CircleCheck, CircleX, Eye, FolderOpen, Info, Maximize2, MessagesSquare, Minimize2, Square, SquareTerminal, X } from 'lucide-react'
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 
 import { errorMessage, stopProcess } from '../lib/api'
@@ -151,6 +151,8 @@ export function Inspector({
   tab,
   onTab,
   onClose,
+  maximized,
+  onToggleWidth,
   sessionId,
   summary,
   rounds,
@@ -171,6 +173,8 @@ export function Inspector({
   tab: InspectorTab
   onTab: (tab: InspectorTab) => void
   onClose: () => void
+  maximized: boolean
+  onToggleWidth: () => void
   sessionId: string
   summary: SessionSummary
   rounds: RoundStats[]
@@ -215,6 +219,13 @@ export function Inspector({
         ))}
         <span className="grow" />
         <span className="inspector-title">{current.label}</span>
+        <IconButton
+          icon={maximized ? Minimize2 : Maximize2}
+          label={maximized ? 'Restore panel width' : 'Maximize panel width'}
+          className="inspector-width-toggle"
+          size="sm"
+          onClick={onToggleWidth}
+        />
         <IconButton icon={X} label="Close panel" size="sm" onClick={onClose} />
       </div>
       <div className="inspector-body">

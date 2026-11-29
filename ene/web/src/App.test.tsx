@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import App from './App'
@@ -98,6 +98,31 @@ describe('App', () => {
     signIn()
     const search = screen.getByPlaceholderText(/Search sessions/)
     expect(fireEvent.keyDown(search, { key: 'b', ctrlKey: true })).toBe(false)
+  })
+
+  it('maximizes and restores the inspector without replacing the selected tab or saved width', () => {
+    window.localStorage.setItem('ene.inspector', 'info')
+    window.localStorage.setItem('ene.inspector-w', '500')
+    signIn()
+    const panel = () => screen.getByRole('complementary', { name: /session info|processes/i })
+    const maximize = () => within(panel()).getByRole('button', { name: 'Maximize panel width' })
+    const close = () => within(panel()).getByRole('button', { name: 'Close panel' })
+
+    expect(maximize().nextElementSibling).toBe(close())
+    fireEvent.click(maximize())
+    expect(panel().closest('.pane')).toHaveClass('inspector-maximized')
+    expect(screen.queryByRole('separator', { name: 'Resize panel' })).not.toBeInTheDocument()
+    fireEvent.click(within(panel()).getByRole('tab', { name: 'Processes' }))
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Restore panel width' }))
+    expect(panel().closest('.pane')).not.toHaveClass('inspector-maximized')
+    expect(screen.getByRole('separator', { name: 'Resize panel' })).toBeInTheDocument()
+    expect(within(panel()).getByRole('tab', { name: 'Processes' })).toHaveAttribute('aria-selected', 'true')
+    expect(window.localStorage.getItem('ene.inspector-w')).toBe('500')
+
+    fireEvent.click(maximize())
+    fireEvent.click(close())
+    fireEvent.click(screen.getByRole('button', { name: 'Files, statistics, tasks, info' }))
+    expect(maximize()).toBeInTheDocument()
   })
 
   it('explains a refused page origin instead of looping through sign-in', () => {

@@ -121,7 +121,7 @@ Open the side panel with the panel icon in the session header (it reopens the la
 | **Processes** | Running and recently exited background processes with runtime, exit code, and latest output. Open one to view its output, or stop it (click twice). |
 | **Info** | Model, context, reasoning, persona, skills, and IDs. |
 
-- **Resize:** drag the panel's left edge, up to half the window; double-click it to reset. The conversation keeps a minimum readable width, and on narrow windows the panel floats over it instead.
+- **Resize:** drag the panel's left edge to resize it, or double-click the edge to reset it. Use the button to the left of **Close panel** to switch between the previous width and the maximum (up to half the window, with room for the conversation when docked). On narrower windows the panel floats over the conversation; on phones it's already full width.
 - See [process output](#process-output) for the viewer opened from **Processes**.
 - Statistics are recorded by the agent for every session, including terminal-started ones, and saved in its history: they survive resume and follow `/rewind` and `/fork`. Sessions saved before this feature have none.
 - A running round counts in the totals and appears as a faded bar and highlighted row. It updates after each model response and tool batch.

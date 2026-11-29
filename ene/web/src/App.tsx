@@ -53,6 +53,8 @@ export default function App() {
     })
   }, [])
   const [inspector, setInspectorState] = useState<InspectorTab | null>(loadInspector)
+  const [inspectorMaximized, setInspectorMaximized] = useState(false)
+  const toggleInspectorWidth = useCallback(() => setInspectorMaximized((value) => !value), [])
   const [findOpen, setFindOpen] = useState(false)
   const [creating, setCreating] = useState(false)
   const [originRefused, setOriginRefused] = useState(false)
@@ -78,6 +80,7 @@ export default function App() {
   const setInspector = useCallback((tab: InspectorTab | null) => {
     setInspectorState(tab)
     if (tab) rememberInspectorTab(tab)
+    else setInspectorMaximized(false)
     if (!narrow()) store.set('ene.inspector', tab)
   }, [])
 
@@ -314,6 +317,8 @@ export default function App() {
             active={session.id === activeId}
             inspector={inspector}
             onInspector={setInspector}
+            inspectorMaximized={inspectorMaximized}
+            onToggleInspectorWidth={toggleInspectorWidth}
             onDetach={() => detach(session.id)}
             detaching={busyId === session.id}
             onGone={() => updateSessions((current) => current.map((item) => (item.id === session.id ? { ...item, attached_by: '' } : item)))}
