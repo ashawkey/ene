@@ -450,6 +450,21 @@ button.chip:hover { color: var(--text); background: var(--hover); }
 .session-row { position: relative; display: flex; align-items: center; border-radius: 13px; }
 .session-row:hover { background: var(--hover); }
 .session-row.active { background: var(--glass-strong); box-shadow: var(--shadow), var(--glass-shine); }
+.session-groups.reordering { user-select: none; cursor: grabbing; }
+.session-groups.reordering .session-main { cursor: grabbing; }
+.session-row.dragging { opacity: 0.5; }
+.session-row.drop-before::before, .session-row.drop-after::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  pointer-events: none;
+}
+.session-row.drop-before::before { top: -1px; }
+.session-row.drop-after::after { bottom: -1px; }
 .session-main {
   display: flex;
   align-items: center;
@@ -722,6 +737,7 @@ button.md-image { cursor: zoom-in; }
   font-size: 13px;
 }
 button.step-head:hover { background: var(--hover); }
+.step-disclosure { flex: none; font-size: 11.5px; color: var(--accent); }
 .step-chev, .step-icon { display: grid; place-items: center; flex: none; width: var(--step-col); color: var(--text-3); }
 .step-label { display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0; overflow: hidden; }
 .chev { flex: none; color: var(--text-3); transition: transform 0.15s; }
@@ -766,7 +782,7 @@ button.step-head:hover { background: var(--hover); }
 .tool-head { display: flex; align-items: center; gap: 7px; min-width: 0; overflow: hidden; }
 .tool-name { font-weight: 600; color: var(--text); flex: none; }
 .tool-primary { font: 12px var(--mono); color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.output.tool-full { max-height: 200px; color: var(--text-2); }
+
 .tool-qual { flex: none; font-size: 11.5px; color: var(--text-3); }
 .tool-qual::before { content: '·'; margin-right: 6px; }
 .tool.failed .tool-name { color: var(--red); }
@@ -790,7 +806,7 @@ button.step-head:hover { background: var(--hover); }
 .tool-image { display: block; width: fit-content; max-width: 100%; padding: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: repeating-conic-gradient(var(--hover) 0% 25%, transparent 0% 50%) 50% / 16px 16px; cursor: zoom-in; }
 .tool-image img { display: block; max-width: 100%; max-height: 320px; object-fit: contain; }
 .output-wrap > .copy-btn { position: absolute; top: 4px; right: 4px; opacity: 0; }
-.output-wrap:hover > .copy-btn { opacity: 1; }
+
 
 .activity-label { gap: 8px; }
 .activity-count { flex: none; font-weight: 600; color: var(--text); }

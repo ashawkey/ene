@@ -57,6 +57,7 @@ The sidebar groups every live session on the machine:
 | **In a terminal** | Owned by a terminal | Run `/detach` or Ctrl+D there first |
 
 - **Title:** the sidebar, header, and browser tab show the session name, or the session ID if unnamed. Sidebar rows show the workspace folder under the title.
+- **Order:** drag a row within **Open here** or **Available**, or press Alt+Up/Down on it. The order is shared by every browser on this hub and kept in `~/.ene/hub-order.json`, so it survives reloads and hub restarts. New sessions go last; sessions in a terminal and search results cannot be moved.
 - **Scroll position:** each session keeps its place when you switch away; one that was following the latest output stays at the bottom.
 - **Rename:** click the session name in the header; Enter saves (same as `/name <name>`), Escape cancels.
 - **Fork:** `/fork [name]` opens the new session here and switches to it; the original stays open under **Open here**.
@@ -74,7 +75,8 @@ The sidebar groups every live session on the machine:
 - **Timeline:** messages, reasoning, and tool calls. A tool call holds its command output, diffs, and result.
 - **Slash commands:** answers show inline and in full, never folded or grouped with tool calls. `/tr` renders as Markdown, like a reply.
 - **History:** opening or reloading a session shows the newest turns; scrolling up loads earlier ones, back to the start of the conversation. Full detail covers the latest 2,000 events; before a marked point, only messages are kept, without tool activity.
-- **Folding:** every step folds by its chevron. Results longer than 12 lines start folded; failures and running calls start open. Three or more consecutive tool calls fold into one row.
+- **Folding:** use a step’s chevron to toggle its details. Results longer than 12 lines start folded; failures and running calls start open. Three or more consecutive tool calls fold into one row.
+- **Shell commands:** select **Show command** on an `exec_command` row to read the full, wrapped command and its options. The command is available before any output arrives and has its own copy button.
 - **Long output:** a tool call keeps the newest 200,000 characters of its command output and says how many earlier lines it no longer shows.
 - **Message times:** each message and notification shows when it was sent (replies: when they started), with the date for earlier days; hover for the full time. Sessions saved before message timestamps existed show none.
 - **Reasoning:** folded; while streaming it previews the newest lines. Unfold it at any time to read the whole thought so far.
@@ -227,6 +229,7 @@ Open a process from **Processes** or from the link under its `start_process` cal
 | --- | --- |
 | Ctrl/Cmd+K | Search sessions (Enter opens or attaches the first match) |
 | Ctrl/Cmd+B | Collapse or expand the sidebar (open or close it on phones) |
+| Alt+Up/Down | On a sidebar session: move it up or down in its group |
 | Ctrl/Cmd+F | Find in conversation |
 | Ctrl/Cmd+P | Find files in the workspace |
 | Ctrl/Cmd+Shift+F | Search text in workspace files |

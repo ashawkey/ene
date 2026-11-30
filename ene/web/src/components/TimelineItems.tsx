@@ -53,6 +53,7 @@ function Step({
   children,
   autoOpen,
   preview,
+  disclosure,
   className = '',
 }: {
   icon: ReactNode
@@ -61,6 +62,7 @@ function Step({
   autoOpen: boolean
   /** Shown in place of the body while folded. */
   preview?: ReactNode
+  disclosure?: { show: string; hide: string }
   className?: string
 }) {
   const [manual, setManual] = useState<boolean | null>(null)
@@ -71,6 +73,7 @@ function Step({
       <span className="step-chev">{foldable ? <ChevronRight size={14} className="chev" /> : null}</span>
       <span className="step-icon">{icon}</span>
       <span className="step-label">{label}</span>
+      {foldable && disclosure ? <span className="step-disclosure">{open ? disclosure.hide : disclosure.show}</span> : null}
     </>
   )
   return (
@@ -265,14 +268,15 @@ export const ToolCall = memo(function ToolCall({
     : failed
       ? <CircleX size={14} className="fail" />
       : <CircleCheck size={14} className="ok" />
+  const command = item.name === 'exec_command' ? item.primary : ''
   const primaryRef = useRef<HTMLSpanElement>(null)
-  const clipped = useClipped(primaryRef, item.primary)
+  const clipped = useClipped(primaryRef, command ? '' : item.primary)
   const label = (
     <span className="tool-head">
       <span className="tool-name">{item.name || 'tool'}</span>
-      {item.primary ? <span className="tool-primary" ref={primaryRef}>{item.primary}</span> : null}
+      {item.primary ? <span className="tool-primary" ref={command ? undefined : primaryRef}>{item.primary}</span> : null}
       {!item.name && item.text ? <span className="tool-primary">{item.text}</span> : null}
-      {item.qualifiers.map((qualifier) => <span className="tool-qual" key={qualifier}>{qualifier}</span>)}
+      {!command ? item.qualifiers.map((qualifier) => <span className="tool-qual" key={qualifier}>{qualifier}</span>) : null}
     </span>
   )
   const output = item.output?.text.trim() ? item.output : null
@@ -280,16 +284,27 @@ export const ToolCall = memo(function ToolCall({
   const launched = useLaunchedProcess(item)
   const links = useContext(OpenProcessContext)
   const image = item.result?.image ?? null
-  const empty = !clipped && !output && !result && !image && item.diffs.length === 0
-  // File edits start folded; text folds past a few lines. Failures stay open.
+  const empty = !command && !clipped && !output && !result && !image && item.diffs.length === 0
+  // Show live output and failures; fold command-only history and long results.
   const lines = lineCount(output?.text ?? '') + lineCount(result)
-  const autoOpen = failed || (item.diffs.length === 0 && (running || lines <= AUTO_FOLD_LINES))
+  const commandOnly = command && !lines && !image
+  const autoOpen = failed || (item.diffs.length === 0 && (running || (!commandOnly && lines <= AUTO_FOLD_LINES)))
   return (
-    <Step className={`tool ${failed ? 'failed' : ''}`} icon={icon} label={label} autoOpen={autoOpen}>
+    <Step
+      className={`tool ${failed ? 'failed' : ''}`}
+      icon={icon}
+      label={label}
+      autoOpen={autoOpen}
+      disclosure={command ? { show: 'Show command', hide: 'Hide command' } : undefined}
+    >
       {empty ? null : (
         <>
-          {/* The header clips long arguments; the body shows them whole. */}
-          {clipped ? <OutputBlock text={item.primary} className="tool-full" copyLabel="Copy full text" /> : null}
+          {/* Commands stay expandable even before the tool has produced output. */}
+          {command ? <OutputBlock text={command} className="tool-command" copyLabel="Copy command" />
+            : clipped ? <OutputBlock text={item.primary} className="tool-full" copyLabel="Copy full text" /> : null}
+          {command && item.qualifiers.length > 0 ? (
+            <div className="tool-command-meta step-note">{item.qualifiers.join(' · ')}</div>
+          ) : null}
           {output ? <TrimmedNote lines={output.trimmed} /> : null}
           {output ? <OutputBlock text={output.text} ansi={output.ansi} follow={running} /> : null}
           {item.diffs.map((diff, index) => <DiffCard diff={diff} key={index} onOpenFile={onOpenFile} />)}

@@ -1,10 +1,11 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { Bell, BellOff, Link2, LogOut, Moon, Monitor, PanelLeftClose, PanelLeftOpen, Plus, Power, Search, Sun, SunMoon, Terminal, Unlink, X } from 'lucide-react'
-import type { RefObject } from 'react'
+import type { HTMLAttributes, PointerEvent, RefObject } from 'react'
 
 import { basename, sessionTitle } from '../lib/format'
 import { MOD_KEY } from '../lib/platform'
 import type { SessionSummary } from '../lib/protocol'
+import { moveWithinGroup } from '../lib/sessionOrder'
 import type { LinkStatus } from '../lib/socket'
 import type { ThemeChoice } from '../lib/theme'
 import { IconButton, LinkDot, Spinner, STATE_LABEL, StateIcon } from './ui'
@@ -13,6 +14,11 @@ import { NO_AUTOFILL } from '../lib/noAutofill'
 
 // The rail does not scroll (it would clip tooltips); the rest is a click away.
 const RAIL_LIMIT = 10
+// Pointer travel before a press on a row becomes a drag rather than a click.
+const DRAG_THRESHOLD = 4
+
+/** A row drag in progress: `gap` is the insertion point (0..rows) within the group. */
+type Drag = { group: number; from: number; gap: number }
 
 function matches(session: SessionSummary, needle: string) {
   if (!needle) return true
@@ -29,6 +35,9 @@ function SessionRow({
   onAttach,
   onDetach,
   onEnd,
+  onMove,
+  rowClass = '',
+  rowProps,
 }: {
   session: SessionSummary
   active: boolean
@@ -38,6 +47,10 @@ function SessionRow({
   onAttach: () => void
   onDetach: () => void
   onEnd: () => void
+  /** Move the row one place up (-1) or down (1) in its group; absent when it cannot move. */
+  onMove?: (delta: number) => void
+  rowClass?: string
+  rowProps?: HTMLAttributes<HTMLDivElement>
 }) {
   const [armed, setArmed] = useState(false)
   // Each arm restarts the disarm delay; an earlier arm's timer must not cut it short.
@@ -48,12 +61,19 @@ function SessionRow({
   const title = sessionTitle(session)
   const tasks = (session.watchers ?? 0) + (session.background ?? 0)
   return (
-    <div className={`session-row ${active ? 'active' : ''} ${owned ? 'owned' : ''} ${terminal ? 'locked' : ''}`}>
+    <div {...rowProps} className={`session-row ${active ? 'active' : ''} ${owned ? 'owned' : ''} ${terminal ? 'locked' : ''} ${rowClass}`}>
       <button
         type="button"
         className="session-main"
         disabled={busy || terminal}
         onClick={owned ? onSelect : onAttach}
+        aria-keyshortcuts={onMove ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
+        onKeyDown={(event) => {
+          if (!onMove || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+          if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+          event.preventDefault()
+          onMove(event.key === 'ArrowUp' ? -1 : 1)
+        }}
         data-tip={terminal ? 'Attached in a terminal — detach there first' : owned ? undefined : 'Attach'}
       >
         <StateIcon state={session.state} />
@@ -121,6 +141,7 @@ export function Sidebar({
   onAttach,
   onDetach,
   onEnd,
+  onReorder,
   onNew,
   onTheme,
   sound,
@@ -145,6 +166,8 @@ export function Sidebar({
   onAttach: (id: string) => void
   onDetach: (id: string) => void
   onEnd: (id: string) => void
+  /** The full new session order (every id) after a row was moved. */
+  onReorder: (ids: string[]) => void
   onNew: () => void
   onTheme: () => void
   /** Chime when a session finishes out of view. */
@@ -160,6 +183,107 @@ export function Sidebar({
     ['Available', visible.filter((session) => !session.attached_by)],
     ['In a terminal', visible.filter((session) => session.attached_by && session.attached_by !== 'web')],
   ]
+  const [drag, setDrag] = useState<Drag | null>(null)
+  // The press that may become a drag; `active` once it has moved far enough,
+  // `cancelled` after Escape (the release then only swallows the click).
+  const press = useRef<{ group: number; from: number; x: number; y: number; gap: number; active: boolean; cancelled: boolean } | null>(null)
+  // A drag ends with a click on the row, which must not attach or select.
+  const swallowClick = useRef(false)
+  const sections = useRef<Array<HTMLElement | null>>([])
+  // The row moved from the keyboard, refocused once it re-renders in place.
+  const refocus = useRef<string | null>(null)
+  useEffect(() => {
+    const id = refocus.current
+    if (!id) return
+    refocus.current = null
+    sections.current
+      .map((section) => section?.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"] .session-main`))
+      .find(Boolean)
+      ?.focus()
+  }, [sessions])
+  // Groups are rearranged whole: not while filtered or busy, and never in a terminal.
+  const movable = (group: number) => group < 2 && !needle && busyId === null && groups[group][1].length > 1
+  const move = (group: number, from: number, to: number) => {
+    if (from === to) return
+    const items = groups[group][1].map((session) => session.id)
+    onReorder(moveWithinGroup(sessions.map((session) => session.id), items, from, to))
+  }
+  useEffect(() => {
+    if (!drag) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || !press.current) return
+      event.preventDefault()
+      event.stopPropagation()
+      press.current.cancelled = true
+      setDrag(null)
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [drag])
+  const dragRow = (group: number, index: number) => {
+    const count = groups[group][1].length
+    // No marker where the drop would leave the row in place.
+    const marked = drag && drag.group === group && drag.gap !== drag.from && drag.gap !== drag.from + 1
+    const rowClass = [
+      drag && drag.group === group && drag.from === index ? 'dragging' : '',
+      marked && drag.gap === index ? 'drop-before' : '',
+      marked && drag.gap === count && index === count - 1 ? 'drop-after' : '',
+    ].join(' ')
+    const rowProps: HTMLAttributes<HTMLDivElement> & { 'data-id': string } = {
+      'data-id': groups[group][1][index].id,
+      onPointerDown: (event: PointerEvent<HTMLDivElement>) => {
+        if (event.pointerType !== 'mouse' || event.button !== 0 || !movable(group)) return
+        if ((event.target as Element).closest('.row-action')) return
+        press.current = { group, from: index, x: event.clientX, y: event.clientY, gap: index, active: false, cancelled: false }
+      },
+      onPointerMove: (event: PointerEvent<HTMLDivElement>) => {
+        const current = press.current
+        if (!current || current.cancelled || current.group !== group) return
+        // Released outside the rows before the drag started.
+        if (!(event.buttons & 1)) {
+          press.current = null
+          return
+        }
+        if (!current.active) {
+          if (Math.hypot(event.clientX - current.x, event.clientY - current.y) < DRAG_THRESHOLD) return
+          current.active = true
+          event.currentTarget.setPointerCapture?.(event.pointerId)
+        }
+        const rows = [...(sections.current[group]?.querySelectorAll('.session-row') ?? [])]
+        let gap = rows.length
+        for (const [i, row] of rows.entries()) {
+          const rect = row.getBoundingClientRect()
+          if (event.clientY < rect.top + rect.height / 2) {
+            gap = i
+            break
+          }
+        }
+        current.gap = gap
+        setDrag((value) => (value?.gap === gap ? value : { group, from: current.from, gap }))
+      },
+      onPointerUp: () => {
+        const current = press.current
+        press.current = null
+        setDrag(null)
+        if (!current?.active) return
+        swallowClick.current = true
+        // A release that produces no click must not swallow a later one.
+        window.setTimeout(() => { swallowClick.current = false }, 0)
+        if (!current.cancelled) move(group, current.from, current.gap > current.from ? current.gap - 1 : current.gap)
+      },
+      onPointerCancel: () => {
+        press.current = null
+        setDrag(null)
+      },
+      onClickCapture: (event) => {
+        if (!swallowClick.current) return
+        swallowClick.current = false
+        event.preventDefault()
+        event.stopPropagation()
+      },
+    }
+    return { rowClass, rowProps }
+  }
   const ThemeIcon = theme === 'light' ? Sun : theme === 'dark' ? Moon : SunMoon
   if (rail) {
     const listed = [
@@ -249,7 +373,7 @@ export function Sidebar({
             }}
           />
         </label>
-        <div className="session-groups">
+        <div className={`session-groups ${drag ? 'reordering' : ''}`}>
           {sessions.length === 0 ? (
             <div className="sidebar-empty">
               <Monitor size={22} strokeWidth={1.4} />
@@ -257,11 +381,16 @@ export function Sidebar({
               <button type="button" className="btn primary" onClick={onNew}><Plus size={15} />New session</button>
             </div>
           ) : null}
-          {groups.map(([label, items]) => items.length ? (
-            <section key={label}>
+          {groups.map(([label, items], group) => items.length ? (
+            <section key={label} ref={(node) => { sections.current[group] = node }}>
               <h3>{label}<span>{items.length}</span></h3>
-              {items.map((session) => (
+              {items.map((session, index) => (
                 <SessionRow
+                  {...dragRow(group, index)}
+                  onMove={movable(group) ? (delta) => {
+                    refocus.current = session.id
+                    move(group, index, Math.max(0, Math.min(items.length - 1, index + delta)))
+                  } : undefined}
                   key={session.id}
                   session={session}
                   active={session.id === activeId}

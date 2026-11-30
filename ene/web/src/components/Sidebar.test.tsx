@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { createRef } from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { SessionSummary } from '../lib/protocol'
 import { Sidebar } from './Sidebar'
@@ -27,6 +27,7 @@ function renderSidebar(sessions: SessionSummary[], Component = Sidebar) {
     onAttach: vi.fn(),
     onDetach: vi.fn(),
     onEnd: vi.fn(),
+    onReorder: vi.fn(),
     onNew: vi.fn(),
     onTheme: vi.fn(),
     sound: false,
@@ -46,6 +47,100 @@ const search = (text: string) => {
 afterEach(() => {
   vi.restoreAllMocks()
   vi.resetModules()
+  vi.unstubAllGlobals()
+})
+
+// jsdom has no PointerEvent, so pointer events would lose their coordinates and type.
+class TestPointerEvent extends MouseEvent {
+  pointerId: number
+  pointerType: string
+  constructor(type: string, init: PointerEventInit = {}) {
+    super(type, init)
+    this.pointerId = init.pointerId ?? 0
+    this.pointerType = init.pointerType ?? ''
+  }
+}
+
+const row = (id: string) => document.querySelector(`.session-row[data-id="${id}"]`) as HTMLElement
+const main = (id: string) => row(id).querySelector('.session-main') as HTMLElement
+
+/** Stack rows 40px tall from the top, as the browser would lay them out. */
+function layoutRows(ids: string[]) {
+  ids.forEach((id, index) => {
+    row(id).getBoundingClientRect = () => ({ top: index * 40, height: 40 } as DOMRect)
+  })
+}
+
+function dragRow(id: string, toY: number, pointerType = 'mouse') {
+  const start = row(id).getBoundingClientRect().top + 20
+  fireEvent.pointerDown(main(id), { button: 0, clientX: 10, clientY: start, pointerType })
+  fireEvent.pointerMove(main(id), { buttons: 1, clientX: 10, clientY: start + 10, pointerType })
+  fireEvent.pointerMove(main(id), { buttons: 1, clientX: 10, clientY: toY, pointerType })
+  fireEvent.pointerUp(main(id), { clientX: 10, clientY: toY, pointerType })
+  // The browser follows a release over the row with a click.
+  fireEvent.click(main(id))
+}
+
+describe('session order', () => {
+  beforeEach(() => {
+    vi.stubGlobal('PointerEvent', TestPointerEvent)
+    HTMLElement.prototype.setPointerCapture = () => {}
+  })
+
+  it('drags a row within its group without attaching it', () => {
+    // Interleaved groups: moving within Available keeps Open here in its slots.
+    const props = renderSidebar([session('a', ''), session('w', 'web'), session('b', ''), session('c', '')])
+    layoutRows(['a', 'b', 'c'])
+    dragRow('a', 110)
+    expect(props.onReorder).toHaveBeenCalledExactlyOnceWith(['b', 'w', 'c', 'a'])
+    expect(props.onAttach).not.toHaveBeenCalled()
+  })
+
+  it('marks the drop point while dragging', () => {
+    renderSidebar([session('a', ''), session('b', ''), session('c', '')])
+    layoutRows(['a', 'b', 'c'])
+    fireEvent.pointerDown(main('c'), { button: 0, clientX: 10, clientY: 100, pointerType: 'mouse' })
+    fireEvent.pointerMove(main('c'), { buttons: 1, clientX: 10, clientY: 10, pointerType: 'mouse' })
+    expect(row('c')).toHaveClass('dragging')
+    expect(row('a')).toHaveClass('drop-before')
+    fireEvent.keyDown(window, { key: 'Escape' })
+    fireEvent.pointerUp(main('c'), { clientX: 10, clientY: 10, pointerType: 'mouse' })
+    expect(row('a')).not.toHaveClass('drop-before')
+  })
+
+  it('treats a short press as a click', () => {
+    const props = renderSidebar([session('a', ''), session('b', '')])
+    layoutRows(['a', 'b'])
+    fireEvent.pointerDown(main('a'), { button: 0, clientX: 10, clientY: 20, pointerType: 'mouse' })
+    fireEvent.pointerMove(main('a'), { buttons: 1, clientX: 12, clientY: 21, pointerType: 'mouse' })
+    fireEvent.pointerUp(main('a'), { clientX: 12, clientY: 21, pointerType: 'mouse' })
+    fireEvent.click(main('a'))
+    expect(props.onReorder).not.toHaveBeenCalled()
+    expect(props.onAttach).toHaveBeenCalledExactlyOnceWith('a')
+  })
+
+  it('ignores touch, terminal rows, and filtered lists', () => {
+    const props = renderSidebar([session('a', ''), session('b', ''), session('t', 'terminal'), session('u', 'terminal')])
+    layoutRows(['a', 'b'])
+    dragRow('a', 70, 'touch')
+    fireEvent.pointerDown(row('t'), { button: 0, clientX: 10, clientY: 20, pointerType: 'mouse' })
+    fireEvent.pointerMove(row('t'), { buttons: 1, clientX: 10, clientY: 90, pointerType: 'mouse' })
+    fireEvent.pointerUp(row('t'), { clientX: 10, clientY: 90, pointerType: 'mouse' })
+    fireEvent.change(screen.getByPlaceholderText(/Search sessions/), { target: { value: 'proj' } })
+    layoutRows(['a', 'b'])
+    dragRow('a', 70)
+    fireEvent.keyDown(main('a'), { key: 'ArrowDown', altKey: true })
+    expect(props.onReorder).not.toHaveBeenCalled()
+  })
+
+  it('moves the focused row with Alt+Arrow keys', () => {
+    const props = renderSidebar([session('w', 'web'), session('x', 'web'), session('a', '')])
+    fireEvent.keyDown(main('w'), { key: 'ArrowDown', altKey: true })
+    expect(props.onReorder).toHaveBeenLastCalledWith(['x', 'w', 'a'])
+    // Already at the top: nothing to move.
+    fireEvent.keyDown(main('w'), { key: 'ArrowUp', altKey: true })
+    expect(props.onReorder).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('end session button', () => {

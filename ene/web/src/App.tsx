@@ -10,11 +10,12 @@ import { SessionPane } from './components/SessionPane'
 import { Sidebar } from './components/Sidebar'
 import { IconButton, LinkBanner, Spinner, Toasts, useMedia } from './components/ui'
 import { armChime, loadSound, playChime, saveSound } from './lib/chime'
-import { attachSession, detachSession, endSession, errorMessage, logout, setCsrf } from './lib/api'
+import { attachSession, detachSession, endSession, errorMessage, listSessions, logout, reorderSessions, setCsrf } from './lib/api'
 import { sessionTitle } from './lib/format'
 import { hasShortcutModifier } from './lib/platform'
 import type { SessionSummary } from './lib/protocol'
 import { requestFilesFocus } from './lib/search'
+import { sortByOrder } from './lib/sessionOrder'
 import { useSocket } from './lib/socket'
 import { store } from './lib/storage'
 import type { ThemeChoice } from './lib/theme'
@@ -65,6 +66,9 @@ export default function App() {
   const searchRef = useRef<HTMLInputElement>(null)
   const previousStates = useRef(new Map<string, string>())
   const listSignature = useRef('')
+  // An order sent to the hub but not yet confirmed; lists that predate it
+  // must not snap the sidebar back.
+  const pendingOrder = useRef<string[] | null>(null)
   // Local edits diverge from the last list the hub sent; forget it so the
   // hub's next list is always applied.
   const updateSessions = useCallback((update: SessionSummary[] | ((current: SessionSummary[]) => SessionSummary[])) => {
@@ -126,7 +130,8 @@ export default function App() {
       if (typeof message.csrf === 'string') setCsrf(message.csrf)
       if (typeof message.host === 'string' && message.host) setHost(message.host)
       setAuth(true)
-      const list = Array.isArray(message.sessions) ? (message.sessions as SessionSummary[]) : []
+      const received = Array.isArray(message.sessions) ? (message.sessions as SessionSummary[]) : []
+      const list = pendingOrder.current ? sortByOrder(received, pendingOrder.current) : received
       // A session that finishes while not in view gets an unread marker.
       const finished: string[] = []
       for (const session of list) {
@@ -200,6 +205,27 @@ export default function App() {
     store.set(`ene.draft.${id}`, null)
     toast('Session ended.', 'success', 2500)
   }), [run, updateSessions])
+
+  const reorder = useCallback(async (ids: string[]) => {
+    pendingOrder.current = ids
+    updateSessions((current) => sortByOrder(current, ids))
+    try {
+      const list = await reorderSessions(ids)
+      // A later move owns the sidebar now.
+      if (pendingOrder.current !== ids) return
+      updateSessions(list)
+    } catch (exc) {
+      if (pendingOrder.current !== ids) return
+      toast(errorMessage(exc))
+      pendingOrder.current = null
+      // Show the order the hub actually kept.
+      listSessions().then((list) => {
+        if (!pendingOrder.current) updateSessions(list)
+      }, () => undefined)
+    } finally {
+      if (pendingOrder.current === ids) pendingOrder.current = null
+    }
+  }, [updateSessions])
 
   const signOut = useCallback(async () => {
     try {
@@ -294,6 +320,7 @@ export default function App() {
         onAttach={attach}
         onDetach={detach}
         onEnd={end}
+        onReorder={reorder}
         onNew={() => {
           setCreating(true)
           setSidebarOpen(false)

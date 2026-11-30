@@ -8,11 +8,12 @@ type ToolItem = Extract<TimelineItem, { kind: 'tool' }>
 
 const command = 'python -m pytest tests/test_backend.py tests/test_context.py -q -k "long and expression"'
 
-function tool(): ToolItem {
+function tool(overrides: Partial<ToolItem> = {}): ToolItem {
   return {
-    kind: 'tool', key: 't', seq: 1, ts: null, name: 'exec_command', primary: command,
-    qualifiers: [], text: '', result: { text: '', success: true, image: null }, output: null, diffs: [],
-  } as unknown as ToolItem
+    kind: 'tool', key: 't', seq: 1, ts: 0, name: 'exec_command', primary: command,
+    qualifiers: [], text: '', result: { text: '', success: true }, output: null, diffs: [],
+    ...overrides,
+  }
 }
 
 function stubWidths(scroll: number, client: number) {
@@ -25,7 +26,7 @@ afterEach(() => vi.restoreAllMocks())
 describe('tool call arguments', () => {
   it('shows a clipped command in full in the body', () => {
     stubWidths(800, 200)
-    const { container } = render(<ToolCall item={tool()} live={false} />)
+    const { container } = render(<ToolCall item={tool({ name: 'start_process' })} live={false} />)
     expect(container.querySelector('.tool-full')?.textContent).toBe(command)
     fireEvent.click(container.querySelector('.step-head')!)
     expect(container.querySelector('.tool-full')).toBeNull()
@@ -33,9 +34,38 @@ describe('tool call arguments', () => {
 
   it('stays a plain row when the command fits', () => {
     stubWidths(200, 200)
-    const { container } = render(<ToolCall item={tool()} live={false} />)
+    const { container } = render(<ToolCall item={tool({ name: 'start_process' })} live={false} />)
     expect(container.querySelector('.tool-full')).toBeNull()
     expect(container.querySelector('button.step-head')).toBeNull()
+  })
+})
+
+describe('exec command disclosure', () => {
+  it('keeps the full command accessible before any output arrives and while output streams', () => {
+    const primary = `"cd ${'/long/path'.repeat(40)} && npm test 2>&1 | tail -15"`
+    const item = tool({ primary, qualifiers: ['timeout 920s'], result: null })
+    const { container, getByRole, getByText, queryByRole, rerender } = render(<ToolCall item={item} live />)
+    expect(container.querySelector('.tool-command')?.textContent).toBe(primary)
+    expect(getByText('timeout 920s')).toBeVisible()
+    expect(getByRole('button', { name: 'Copy command' })).toBeVisible()
+
+    fireEvent.click(getByRole('button', { name: /Hide command/ }))
+    expect(getByRole('button', { name: /Show command/ })).toHaveAttribute('aria-expanded', 'false')
+    expect(queryByRole('button', { name: 'Copy command' })).not.toBeInTheDocument()
+
+    rerender(<ToolCall item={{ ...item, output: { text: 'first line', ansi: null } }} live />)
+    fireEvent.click(getByRole('button', { name: /Show command/ }))
+    expect(getByRole('button', { name: /Hide command/ })).toHaveAttribute('aria-expanded', 'true')
+    expect(container.querySelector('.tool-command')?.textContent).toBe(primary)
+    expect(getByText('first line')).toBeVisible()
+  })
+
+  it('offers to show the command even when long output starts folded', () => {
+    const item = tool({ output: { text: 'log\n'.repeat(30), ansi: null } })
+    const { container, getByRole } = render(<ToolCall item={item} live={false} />)
+    expect(container.querySelector('.tool-command')).toBeNull()
+    fireEvent.click(getByRole('button', { name: /Show command/ }))
+    expect(container.querySelector('.tool-command')?.textContent).toBe(command)
   })
 })
 

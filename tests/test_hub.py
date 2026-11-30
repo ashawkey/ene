@@ -25,6 +25,14 @@ def make_hub():
     return Hub(token="correct-token")
 
 
+@pytest.fixture(autouse=True)
+def isolated_order(tmp_path, monkeypatch):
+    """Keep the saved sidebar order away from the developer's real one."""
+    path = tmp_path / "hub-order.json"
+    monkeypatch.setattr(hub_module, "HUB_ORDER_PATH", path)
+    return path
+
+
 class FakeWorker:
     """A real worker control listener with a stubbed agent.
 
@@ -762,6 +770,89 @@ def test_session_list_merges_attached_and_unattached_records():
 
 def login(client):
     return client.post("/api/login", json={"token": "correct-token"}).json()["csrf"]
+
+
+def test_session_list_follows_the_saved_order():
+    hub = make_hub()
+    hub._records = [
+        {"runtime_id": rid, "status": "ready", "attached": False}
+        for rid in ("old", "mid", "new")
+    ]
+    add_session(hub, "mine")
+    hub._order = ["new", "gone", "mine"]
+
+    # Arranged sessions first; the rest keep registry order after them.
+    assert [s["id"] for s in hub._session_list()] == ["new", "mine", "old", "mid"]
+
+
+def test_reorder_endpoint_saves_and_publishes_the_order(isolated_order, monkeypatch):
+    hub = make_hub()
+    monkeypatch.setattr(hub_module, "list_records", lambda: [])
+    for name in ("a", "b", "c"):
+        add_session(hub, name)
+    with TestClient(hub.app) as client:
+        csrf = login(client)
+        hub._order = ["c", "gone"]
+        seq = hub._control.latest_seq
+        reply = client.post(
+            "/api/sessions/order", json={"ids": ["b", "b", "a"]},
+            headers={"x-csrf-token": csrf},
+        )
+        assert reply.status_code == 200
+        # Given ids first, earlier order after them, ended sessions dropped.
+        assert [s["id"] for s in reply.json()["sessions"]] == ["b", "a", "c"]
+        assert json.loads(isolated_order.read_text()) == {"order": ["b", "a", "c"]}
+        assert hub._control.latest_seq > seq
+
+
+def test_reorder_endpoint_validates_requests():
+    hub = make_hub()
+    with TestClient(hub.app) as client:
+        assert client.post("/api/sessions/order", json={"ids": []}).status_code == 403
+        csrf = login(client)
+        headers = {"x-csrf-token": csrf}
+        assert client.post(
+            "/api/sessions/order", json={"ids": []}, headers={"x-csrf-token": "wrong"}
+        ).status_code == 403
+        for body in ({}, {"ids": "a"}, {"ids": ["a", 1]}, {"ids": ["x"] * 1001}):
+            assert client.post(
+                "/api/sessions/order", json=body, headers=headers
+            ).status_code == 400
+        assert client.post(
+            "/api/sessions/order", content="x" * (64 * 1024 + 1), headers=headers
+        ).status_code == 413
+
+
+def test_reorder_reports_a_failed_save(monkeypatch):
+    hub = make_hub()
+    add_session(hub, "a")
+    add_session(hub, "b")
+
+    def fail(*_args):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(hub_module, "atomic_write_json", fail)
+    with TestClient(hub.app) as client:
+        csrf = login(client)
+        reply = client.post(
+            "/api/sessions/order", json={"ids": ["b", "a"]},
+            headers={"x-csrf-token": csrf},
+        )
+        assert reply.status_code == 500
+        # The order still applies until the hub stops.
+        assert [s["id"] for s in client.get("/api/sessions").json()["sessions"]] == ["b", "a"]
+
+
+def test_saved_order_is_restored_at_startup(isolated_order):
+    isolated_order.write_text(json.dumps({"order": ["b", 3, "a", "b"]}))
+    hub = make_hub()
+    with TestClient(hub.app):
+        assert hub._order == ["b", "a"]
+    for content in ("not json", "[]", '{"order": "a"}'):
+        isolated_order.write_text(content)
+        hub = make_hub()
+        with TestClient(hub.app):
+            assert hub._order == []
 
 
 def test_mutating_endpoints_require_a_csrf_token():

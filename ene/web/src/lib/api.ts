@@ -100,6 +100,9 @@ export const createSession = (body: NewSessionRequest) =>
   post<{ session: SessionSummary }>('/api/sessions', body, 120_000).then((data) => data.session)
 export const attachSession = (id: string) =>
   post<{ session: SessionSummary }>(`${sid(id)}/attach`, undefined, 60_000).then((data) => data.session)
+export const listSessions = () => get<{ sessions: SessionSummary[] }>('/api/sessions').then((data) => data.sessions)
+export const reorderSessions = (ids: string[]) =>
+  post<{ sessions: SessionSummary[] }>('/api/sessions/order', { ids }).then((data) => data.sessions)
 export const detachSession = (id: string) => post<{ ok: boolean }>(`${sid(id)}/detach`, undefined, 60_000)
 export const endSession = (id: string) => post<{ ok: boolean }>(`${sid(id)}/end`, undefined, 60_000)
 

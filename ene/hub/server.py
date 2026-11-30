@@ -56,6 +56,7 @@ from ene.live import (
 )
 from ene.terminal import AtFileCompleter
 from ene.utils.io import EventHub
+from ene.utils.persistence import atomic_write_json
 
 
 COOKIE_NAME = "ene_web_session"
@@ -80,6 +81,8 @@ EVENT_WAIT_TIMEOUT = 1.0        # fallback re-check interval for browser readers
 HISTORY_PAGE_EVENTS = 300
 PREVIEW_LIMIT = 160             # longest last-user-message preview sent to browsers
 MAX_BODY_BYTES = 4096
+MAX_ORDER_IDS = 1000            # session ids kept in the saved sidebar order
+MAX_ORDER_BODY_BYTES = 64 * 1024
 MAX_ANSWER_BYTES = 128 * 1024
 LOOPBACK_HOST = "127.0.0.1"
 HUB_BIND_HOST = "0.0.0.0"
@@ -119,6 +122,24 @@ _SUMMARY_EVENTS = frozenset({
 # Discovery file: written by the hub so a second ``ene hub`` can detect that
 # one is already running on this machine.
 HUB_INFO_PATH = Path.home() / ".ene" / "hub.json"
+# The browser-arranged sidebar order, kept across hub restarts.
+HUB_ORDER_PATH = Path.home() / ".ene" / "hub-order.json"
+
+
+def _clean_order(ids: object) -> list[str]:
+    """Distinct non-empty string ids, in order, capped at MAX_ORDER_IDS."""
+    if not isinstance(ids, list):
+        return []
+    return list(dict.fromkeys(i for i in ids if isinstance(i, str) and i))[:MAX_ORDER_IDS]
+
+
+def _load_order() -> list[str]:
+    """The saved sidebar order; a missing or malformed file is no order."""
+    try:
+        data = json.loads(HUB_ORDER_PATH.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return []
+    return _clean_order(data.get("order")) if isinstance(data, dict) else []
 
 
 def _local_ipv4() -> str:
@@ -598,6 +619,10 @@ class Hub:
         # both open a link to the same worker (the second would take the slot
         # the first just registered, and leak a connection).
         self._attach_lock = threading.Lock()
+        # Sidebar order shared by every browser (runtime ids; guarded by the
+        # registry lock). Loaded at app startup; writes are serialized.
+        self._order: list[str] = []
+        self._order_lock = threading.Lock()
         # Published on every registry change so control-channel browsers refresh.
         self._control = EventHub()
         self._control_notify = asyncio.Event()
@@ -667,6 +692,7 @@ class Hub:
         with self._registry_lock:
             attached = {sid: s.summary() for sid, s in self._sessions.items()}
             records = list(self._records)
+            order = list(self._order)
         listing: list[dict] = []
         seen: set[str] = set()
         for record in records:
@@ -708,7 +734,27 @@ class Hub:
         for runtime_id, summary in attached.items():
             if runtime_id not in seen:
                 listing.append(summary)
+        # Arranged sessions first, in their saved order; the rest keep
+        # registry (creation) order after them.
+        rank = {runtime_id: index for index, runtime_id in enumerate(order)}
+        listing.sort(key=lambda item: rank.get(item["id"], len(rank)))
         return listing
+
+    def reorder_sessions(self, ids: list[str]) -> None:
+        """Put ``ids`` first in the shared order and save it.
+
+        Ids not given keep their relative order after them; sessions no
+        longer live are dropped. Raises :class:`OSError` when saving fails,
+        in which case the new order still applies until the hub stops.
+        """
+        live = {item["id"] for item in self._session_list()}
+        with self._order_lock:
+            with self._registry_lock:
+                merged = _clean_order([*ids, *self._order])
+                self._order = [i for i in merged if i in live]
+                order = list(self._order)
+            self._notify_control()
+            atomic_write_json(HUB_ORDER_PATH, {"order": order})
 
     def refresh_records(self) -> list[dict]:
         """Re-poll the live-session registry and publish any change.
@@ -1011,9 +1057,11 @@ class Hub:
             # Cross-thread wakeups (from worker links or the registry poller)
             # are scheduled onto this loop via call_soon_threadsafe.
             self._loop = asyncio.get_running_loop()
+            order = _load_order()
             with self._registry_lock:
                 for session in self._sessions.values():
                     session._loop = self._loop
+                self._order = order
             self._start_poller()
             try:
                 yield
@@ -1486,6 +1534,26 @@ class Hub:
             except LiveError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             return {"session": session.summary()}
+
+        @app.post("/api/sessions/order")
+        async def reorder(request: Request):
+            require_csrf(request)
+            body = await read_json_body(request, MAX_ORDER_BODY_BYTES)
+            ids = body.get("ids")
+            if (
+                not isinstance(ids, list)
+                or len(ids) > MAX_ORDER_IDS
+                or not all(isinstance(i, str) for i in ids)
+            ):
+                raise HTTPException(status_code=400, detail="Invalid session order.")
+            loop = asyncio.get_running_loop()
+            try:
+                await loop.run_in_executor(None, self.reorder_sessions, ids)
+            except OSError as exc:
+                raise HTTPException(
+                    status_code=500, detail="Could not save the session order."
+                ) from exc
+            return {"sessions": self._session_list()}
 
         @app.post("/api/sessions/{session_id}/attach")
         async def attach(session_id: str, request: Request):
