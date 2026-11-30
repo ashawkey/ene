@@ -117,7 +117,7 @@ def test_unanchored_estimator_falls_back_to_the_ratio():
 
 def test_compaction_trigger_reserves_output_headroom():
     # Large window: the ratio governs, not the (relatively tiny) reserve.
-    assert compaction_trigger_tokens(1_000_000, max_output_tokens=32_000) == 850_000
+    assert compaction_trigger_tokens(1_000_000, max_output_tokens=32_000) == 600_000
     # Typical window: reserve keeps the trigger below the flat ratio.
     assert compaction_trigger_tokens(200_000, max_output_tokens=32_000) == 160_000
     # Small window with a huge output cap: the floor prevents constant compaction.
@@ -125,7 +125,19 @@ def test_compaction_trigger_reserves_output_headroom():
     # A huge output cap reserves at most 32k: gpt-5 no longer compacts at half
     # its window, and a 1M window is governed by the ratio alone.
     assert compaction_trigger_tokens(258_000, max_output_tokens=128_000) == 218_000
-    assert compaction_trigger_tokens(1_000_000, max_output_tokens=128_000) == 850_000
+    assert compaction_trigger_tokens(1_000_000, max_output_tokens=128_000) == 600_000
+
+
+def test_default_compaction_ratio_changes_only_above_500k():
+    assert compaction_trigger_tokens(500_000, 32_000) == 425_000
+    assert compaction_trigger_tokens(500_001, 32_000) == 300_000
+    assert compaction_trigger_tokens(1_050_000, 128_000) == 630_000
+    assert compaction_trigger_tokens(1_050_000, 128_000, ratio=0.80) == 840_000
+
+
+def test_early_compaction_still_respects_headroom_and_the_floor():
+    assert compaction_trigger_tokens(90_000, 32_000, ratio=0.60) == 50_000
+    assert compaction_trigger_tokens(32_000, 16_000, ratio=0.60) == 16_000
 
 
 def test_request_output_cap_shrinks_only_when_it_would_overrun_the_window():

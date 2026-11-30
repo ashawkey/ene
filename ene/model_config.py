@@ -7,6 +7,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ene.config import CONFIG_PATH
+from ene.context import resolve_compaction_ratio
 from ene.models import resolve_model_alias, resolve_model_profile
 from ene.providers import provider_names
 
@@ -68,6 +69,7 @@ def resolve_session_model(options: dict[str, Any], config: dict) -> dict[str, An
         "base_url": model_conf.get("base_url", ""),
         "api": api,
         "model_profile": profile,
+        "compaction_ratio": resolve_compaction_ratio(model_conf.get("compaction_ratio")),
         "reasoning_effort": options.get("reasoning_effort") or model_conf.get("reasoning_effort", "high"),
     }
     for field in ("context_length", "max_output_tokens"):

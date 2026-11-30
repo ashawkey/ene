@@ -63,6 +63,7 @@ from ene.context import (
     estimate_context_chars,
     needs_compaction,
     request_output_tokens,
+    resolve_compaction_ratio,
     tool_result_char_budget,
 )
 from ene.messages import ImagePart, Message, TextPart
@@ -279,6 +280,7 @@ class LLMAgent(
     INITIAL_BACKOFF = 1.0   # seconds
     MAX_BACKOFF = 64.0      # seconds
     MAX_AUTO_CONTINUES = 3
+    compaction_ratio: float | None = None
 
     def __init__(
         self, 
@@ -304,8 +306,9 @@ class LLMAgent(
         session_name: str = "",
         api: str = "chat_completions",
         model_profile: str | None = None,
+        compaction_ratio: float | None = None,
     ):
-
+        self.compaction_ratio = resolve_compaction_ratio(compaction_ratio)
         self.model = model
         self.model_alias = model_alias
         self.profile = resolve_model_profile(model, model_profile)
@@ -666,6 +669,7 @@ class LLMAgent(
                 self.context.messages, self.context_length, cpt,
                 used_tokens=used_tokens,
                 max_output_tokens=self.max_output_tokens,
+                ratio=self.compaction_ratio,
             ):
                 floor = self._compaction_floor_tokens
                 if floor is not None and used_tokens < floor:

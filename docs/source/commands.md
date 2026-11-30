@@ -155,12 +155,23 @@ Input whose first word contains another `/`, such as `/data/run/ckpt`, is sent t
 
 ### Context compaction
 
-Compaction runs on `/compact`, or automatically at the lower of:
+No configuration is required: Ene uses a default ratio of **60%** for context windows larger than **500,000 tokens**, and **85%** for windows of 500,000 tokens or less. The ratio is based on the effective window, including detected server limits or explicit budget overrides.
 
-- 85% of the context window.
+Ene checks for automatic compaction before a model request, once estimated context usage exceeds the lower of:
+
+- The default ratio, or `compaction_ratio` if set on the model alias under `openai` in `~/.ene.yaml` (from `0.50` to `0.85`).
 - The window minus an output reserve of `min(max output, 32,000) + 8,000` tokens.
 
-It never triggers below 50% of the window.
+The automatic threshold is never below 50% of the window. `/compact` requests compaction manually, regardless of the ratio.
+
+| Model profile | Default threshold (input tokens) | Share of window |
+| --- | ---: | ---: |
+| GPT-6 Astra / Sol / Luna, GPT-6.1 Sol | 630,000 | 60% |
+| GPT-5 family | 218,000 | 84.50% |
+| Claude (including Opus 5.5), Gemini, DeepSeek, GLM, Kimi, other GPT and unknown profiles | 600,000 | 60% |
+| Qwen3.8 and Qwen3-VL | 222,144 | 84.74% |
+
+These values use built-in budgets. Detected server limits and explicit budget overrides can change the actual threshold.
 
 Until then, history is append-only, so every request reuses the provider's prompt cache. Large tool results are still shortened when they first arrive.
 

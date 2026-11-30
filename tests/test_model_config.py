@@ -73,6 +73,7 @@ def test_connection_overrides_require_explicit_endpoint(option, value):
 def test_profile_and_budget_overrides_work_with_configured_aliases():
     configured = {"openai": {"local": {
         "model": "qwen-sft", "context_length": 32768, "max_output_tokens": 8192,
+        "compaction_ratio": 0.60,
     }}}
     resolved = resolve_session_model({"model": "loc", "model_profile": "qwen3.8-27b",
                                       "max_output_tokens": 4096}, configured)
@@ -81,6 +82,13 @@ def test_profile_and_budget_overrides_work_with_configured_aliases():
     assert resolved["model_profile"] == "qwen3.8-27b"
     assert resolved["context_length"] == 32768
     assert resolved["max_output_tokens"] == 4096
+    assert resolved["compaction_ratio"] == 0.60
+
+
+@pytest.mark.parametrize("invalid", ["60%", "0.6", True, 60, 0.49, 0.86, float("nan"), float("inf")])
+def test_configured_compaction_ratio_must_be_a_number_in_range(invalid):
+    with pytest.raises(ValueError, match="compaction_ratio must be a number"):
+        resolve_session_model({}, {"openai": {"invalid": {"compaction_ratio": invalid}}})
 
 
 @pytest.mark.parametrize("budgets", [{}, {"context_length": 32768, "max_output_tokens": 4096}])

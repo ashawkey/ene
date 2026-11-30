@@ -368,7 +368,7 @@ def test_gpt6_sol_and_luna_model_profiles(model):
         assert reasoning_kwargs(profile.reasoning, effort) == {"reasoning_effort": effort}
     assert reasoning_kwargs(profile.reasoning, "minimal") == {"reasoning_effort": "low"}
     trigger = compaction_trigger_tokens(profile.context_length, profile.max_output_tokens)
-    assert trigger == 892_500
+    assert trigger == 630_000
     assert trigger < 922_000
     assert trigger + profile.max_output_tokens < profile.context_length
 

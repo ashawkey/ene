@@ -11,6 +11,7 @@ from rich.markup import escape
 from ene.context import (
     SUMMARY_MARKER,
     build_tool_name_index,
+    resolve_compaction_ratio,
 )
 from ene.messages import Message
 from ene.models import REASONING_EFFORTS, resolve_model_alias, resolve_model_profile
@@ -1102,6 +1103,7 @@ class AgentCommandsMixin:
             reasoning_style=profile.reasoning,
         )
         try:
+            compaction_ratio = resolve_compaction_ratio(model_conf.get("compaction_ratio"))
             provider = create_provider(provider_name, settings)
         except ValueError as e:
             self.console.error(str(e))
@@ -1120,6 +1122,7 @@ class AgentCommandsMixin:
         self._configure_model_limits(
             model_conf.get("context_length"), model_conf.get("max_output_tokens"),
         )
+        self.compaction_ratio = compaction_ratio
         self.reasoning_effort = model_conf.get("reasoning_effort", self.reasoning_effort)
         self.show_thinking = True
         self._reasoning_observed = False

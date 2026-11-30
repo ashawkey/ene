@@ -281,6 +281,42 @@ def test_qwen_effort_query_distinguishes_control_from_server_reasoning(agent_fac
     assert "detected (server default)" in notices[1]
 
 
+def test_auto_compaction_uses_the_ratio_for_the_active_alias(agent_factory, monkeypatch):
+    models = {
+        "default": {"model": "gpt-6-sol"},
+        "override": {"model": "gpt-6-sol", "compaction_ratio": 0.80},
+    }
+    agent, _, _ = agent_factory(limit=1_050_000)
+    monkeypatch.setitem(config.conf, "openai", models)
+    compactions = []
+    monkeypatch.setattr(agent, "_run_compaction", lambda reason: compactions.append(reason))
+
+    agent._cmd_model("/model default")
+    assert agent.compaction_ratio is None
+    monkeypatch.setattr(agent, "_context_tokens", lambda: 629_999)
+    agent.call_api()
+    assert not compactions
+
+    monkeypatch.setattr(agent, "_context_tokens", lambda: 630_001)
+    agent.call_api()
+    assert len(compactions) == 1
+
+    agent._cmd_model("/model override")
+    assert agent.compaction_ratio == 0.80
+    agent.call_api()
+    assert len(compactions) == 1
+
+
+def test_default_compaction_uses_detected_window_not_model_profile(agent_factory, monkeypatch):
+    # The profile has a 262,144-token window, but the server advertises a larger one.
+    agent, _, _ = agent_factory(limit=600_000)
+    compactions = []
+    monkeypatch.setattr(agent, "_run_compaction", compactions.append)
+    monkeypatch.setattr(agent, "_context_tokens", lambda: 360_001)
+    agent.call_api()
+    assert len(compactions) == 1
+
+
 def test_model_switch_resets_discovery(agent_factory, monkeypatch):
     agent, queries, requests = agent_factory()
     agent.call_api()

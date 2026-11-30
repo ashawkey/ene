@@ -100,6 +100,7 @@ def run_agent(
         or model_conf.get("reasoning_effort", "high"),
         context_length=model_conf.get("context_length"),
         max_output_tokens=model_conf.get("max_output_tokens"),
+        compaction_ratio=model_conf.get("compaction_ratio"),
         persona=persona,
         exec_mode=True,
         work_dir=str(work_dir) if work_dir is not None else None,

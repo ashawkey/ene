@@ -235,6 +235,8 @@ _TOOL_RESULT_GUIDANCE = {
 # and compacts absurdly early on a very large one, so the trigger also reserves
 # space for the model's own output plus the compaction round-trip.
 COMPACTION_RATIO = 0.85
+COMPACTION_LARGE_WINDOW_TOKENS = 500_000
+COMPACTION_LARGE_WINDOW_RATIO = 0.60
 COMPACTION_RESERVE_TOKENS = 8_000
 # The output share of that reserve is capped: a reply rarely uses a 128k output
 # cap, and reserving all of it dragged gpt-5's trigger down to half its window.
@@ -835,7 +837,24 @@ or work they already finished is not a next step.
 </kept-verbatim>"""
 
 
-def compaction_trigger_tokens(context_length: int, max_output_tokens: int = 0) -> int:
+def resolve_compaction_ratio(value: object) -> float | None:
+    """Validate an optional per-model early-compaction ratio."""
+    if value is None:
+        return None
+    if (
+        not isinstance(value, (int, float))
+        or not COMPACTION_MIN_TRIGGER_RATIO <= value <= COMPACTION_RATIO
+    ):
+        raise ValueError(
+            f"compaction_ratio must be a number between "
+            f"{COMPACTION_MIN_TRIGGER_RATIO} and {COMPACTION_RATIO}"
+        )
+    return float(value)
+
+
+def compaction_trigger_tokens(
+    context_length: int, max_output_tokens: int = 0, *, ratio: float | None = None,
+) -> int:
     """Token usage at which compaction has to run.
 
     Reserves room for the model's own output (capped, see
@@ -843,13 +862,18 @@ def compaction_trigger_tokens(context_length: int, max_output_tokens: int = 0) -
     of a plain ratio, so the trigger stays safe on a small window without firing
     absurdly early on a very large one.
     """
+    if ratio is None:
+        ratio = (
+            COMPACTION_LARGE_WINDOW_RATIO if context_length > COMPACTION_LARGE_WINDOW_TOKENS
+            else COMPACTION_RATIO
+        )
     reserve = (
         min(max_output_tokens, COMPACTION_OUTPUT_RESERVE_MAX_TOKENS)
         + COMPACTION_RESERVE_TOKENS
     )
     return int(max(
         context_length * COMPACTION_MIN_TRIGGER_RATIO,
-        min(context_length * COMPACTION_RATIO, context_length - reserve),
+        min(context_length * ratio, context_length - reserve),
     ))
 
 
@@ -884,12 +908,14 @@ def needs_compaction(
     chars_per_token: float = DEFAULT_CHARS_PER_TOKEN,
     used_tokens: int | None = None,
     max_output_tokens: int = 0,
+    *,
+    ratio: float | None = None,
 ) -> bool:
     if context_length <= 0:
         return False
     if used_tokens is None:
         used_tokens = int(_context_budget_chars(messages, chars_per_token) / chars_per_token)
-    return used_tokens > compaction_trigger_tokens(context_length, max_output_tokens)
+    return used_tokens > compaction_trigger_tokens(context_length, max_output_tokens, ratio=ratio)
 
 
 def _safe_split_index(messages: list[Message], idx: int) -> int:
