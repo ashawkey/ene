@@ -288,6 +288,23 @@ describe('file viewer', () => {
     expect(await screen.findByText(/Restart `ene hub`/)).toBeInTheDocument()
   })
 
+  it('plays video and audio from the hub, and says when the browser cannot', async () => {
+    vi.mocked(fileDiff).mockRejectedValue(new ApiError('Not a repo', 400))
+    vi.mocked(readFile).mockResolvedValue({ path: 'clip.mp4', name: 'clip.mp4', size: 10, mtime: 0, kind: 'video', mime: 'video/mp4' })
+    const { container, unmount } = render(<FileViewer sessionId="s1" path="clip.mp4" onClose={() => {}} onMention={() => {}} />)
+    await waitFor(() => expect(container.querySelector('.viewer-media video')).not.toBeNull())
+    const video = container.querySelector('.viewer-media video')!
+    expect(video.getAttribute('src')).toContain('/raw?path=clip.mp4')
+    expect(video).toHaveAttribute('controls')
+    fireEvent.error(video)
+    expect(await screen.findByText('This browser cannot play this file (video/mp4).')).toBeInTheDocument()
+    unmount()
+
+    vi.mocked(readFile).mockResolvedValue({ path: 'a.mp3', name: 'a.mp3', size: 10, mtime: 0, kind: 'audio', mime: 'audio/mpeg' })
+    const audio = render(<FileViewer sessionId="s1" path="a.mp3" onClose={() => {}} onMention={() => {}} />)
+    await waitFor(() => expect(audio.container.querySelector('.viewer-media audio')).not.toBeNull())
+  })
+
   it('switches views with labeled tabs and keeps file actions in a menu', async () => {
     serveText('README.md', '# Title\n')
     const { container } = render(<FileViewer sessionId="s1" path="README.md" onClose={() => {}} onMention={() => {}} />)

@@ -16,8 +16,10 @@ import {
   File,
   FileCode,
   FileDiff,
+  FileAudio,
   FileImage,
   FileText,
+  FileVideo,
   FlaskConical,
   Folder,
   FolderGit2,
@@ -72,11 +74,15 @@ import { Empty, IconButton, LoadingHint, Modal, Spinner, copyText } from './ui'
 import { NO_AUTOFILL } from '../lib/noAutofill'
 
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|ico|avif|svg)$/i
+const VIDEO_EXT = /\.(mp4|m4v|webm|ogv|mov|mkv|avi)$/i
+const AUDIO_EXT = /\.(mp3|wav|ogg|oga|opus|flac|m4a|aac|weba)$/i
 const CODE_EXT = /\.(py|pyi|js|jsx|ts|tsx|mjs|cjs|json|ya?ml|toml|ini|cfg|sh|bash|zsh|rs|go|java|c|h|cc|cpp|hpp|cu|css|scss|html|xml|sql|lua|rb|php|swift|kt)$/i
 
 export function fileIcon(name: string, type: 'dir' | 'file') {
   if (type === 'dir') return Folder
   if (IMAGE_EXT.test(name)) return FileImage
+  if (VIDEO_EXT.test(name)) return FileVideo
+  if (AUDIO_EXT.test(name)) return FileAudio
   if (CODE_EXT.test(name)) return FileCode
   if (/\.(md|txt|rst|log|csv)$/i.test(name)) return FileText
   return File
@@ -1123,6 +1129,20 @@ function jumpToChange(body: HTMLElement | null, direction: 1 | -1) {
   body.scrollTop += offsets[index] - 32
 }
 
+/** A video or audio player streaming the file from the hub; says so when the browser cannot play it. */
+function MediaPreview({ sessionId, path, kind, mime }: { sessionId: string; path: string; kind: 'video' | 'audio'; mime?: string }) {
+  const [failed, setFailed] = useState(false)
+  if (failed) return <Empty icon={kind === 'video' ? FileVideo : FileAudio}>This browser cannot play this file{mime ? ` (${mime})` : ''}.</Empty>
+  const src = rawFileUrl(sessionId, path)
+  return (
+    <div className={`viewer-media ${kind}`}>
+      {kind === 'video'
+        ? <video src={src} controls preload="metadata" onError={() => setFailed(true)} />
+        : <audio src={src} controls preload="metadata" onError={() => setFailed(true)} />}
+    </div>
+  )
+}
+
 export const FileViewer = memo(function FileViewer({
   sessionId,
   path,
@@ -1556,6 +1576,9 @@ export const FileViewer = memo(function FileViewer({
             {!file && !error ? <div className="center-pad"><Spinner /></div> : null}
             {file?.kind === 'image' ? (
               <div className="viewer-image"><img src={rawFileUrl(sessionId, path)} alt={path} /></div>
+            ) : null}
+            {file?.kind === 'video' || file?.kind === 'audio' ? (
+              <MediaPreview key={`${path}:${tick}`} sessionId={sessionId} path={path} kind={file.kind} mime={file.mime} />
             ) : null}
             {file?.kind === 'binary' ? <Empty icon={File}>Binary file ({file.mime}) — no preview.</Empty> : null}
             {file?.kind === 'text' && rendered && isMarkdown ? (

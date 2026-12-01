@@ -1369,6 +1369,8 @@ def test_workspace_browsing_endpoints(tmp_path):
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "app.py").write_text("print('hi')\n", encoding="utf-8")
     (tmp_path / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
+    (tmp_path / "clip.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 100)
+    (tmp_path / "tone.mp3").write_bytes(b"ID3" + b"\x00" * 32)
     outside = tmp_path.parent / f"{tmp_path.name}-outside.txt"
     outside.write_text("secret", encoding="utf-8")
     hub = make_hub()
@@ -1378,7 +1380,9 @@ def test_workspace_browsing_endpoints(tmp_path):
             assert client.get("/api/sessions/s1/files").status_code == 403
             login(client)
             root = client.get("/api/sessions/s1/files").json()
-            assert [(e["name"], e["type"]) for e in root["entries"]] == [("src", "dir"), ("logo.png", "file")]
+            assert [(e["name"], e["type"]) for e in root["entries"]] == [
+                ("src", "dir"), ("clip.mp4", "file"), ("logo.png", "file"), ("tone.mp3", "file"),
+            ]
             assert client.get("/api/sessions/s1/files", params={"path": "src"}).json()["path"] == "src"
 
             text = client.get("/api/sessions/s1/file", params={"path": "src/app.py"}).json()
@@ -1409,6 +1413,17 @@ def test_workspace_browsing_endpoints(tmp_path):
             assert image.headers["content-type"] == "image/png"
             assert "sandbox" in image.headers["content-security-policy"]
             assert client.get("/api/sessions/s1/raw", params={"path": "src/app.py"}).status_code == 415
+
+            for name, kind, mime in (("clip.mp4", "video", "video/mp4"), ("tone.mp3", "audio", "audio/mpeg")):
+                preview = client.get("/api/sessions/s1/file", params={"path": name}).json()
+                assert (preview["kind"], preview["mime"]) == (kind, mime)
+                media = client.get("/api/sessions/s1/raw", params={"path": name})
+                assert media.status_code == 200
+                assert media.headers["content-type"] == mime
+                assert "sandbox" in media.headers["content-security-policy"]
+            # Players seek with range requests.
+            part = client.get("/api/sessions/s1/raw", params={"path": "clip.mp4"}, headers={"range": "bytes=4-11"})
+            assert part.status_code == 206 and part.content == b"ftypmp42"
 
             assert client.get("/api/sessions/s1/changes").json()["git"] in {True, False}
             assert client.get("/api/sessions/s1/branch").json()["git"] in {True, False}

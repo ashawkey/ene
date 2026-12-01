@@ -178,14 +178,14 @@ Right-click a row, press the context-menu key, or click the `…` button that ap
 
 ### File viewer
 
-- **Views:** tabs under the path switch between **Changes** (a side-by-side diff against `HEAD`, unified on narrow screens), **File** (syntax highlighting, raster images), **Preview** and **Source** for Markdown, and **History** in a Git repository. A changed file opens on **Changes**.
+- **Views:** tabs under the path switch between **Changes** (a side-by-side diff against `HEAD`, unified on narrow screens), **File** (syntax highlighting, raster images, video and audio players), **Preview** and **Source** for Markdown, and **History** in a Git repository. A changed file opens on **Changes**.
 - **Actions:** `@` mentions the file; `…` copies its path or contents, downloads it, or reloads it. Tools for the current view (find, wrap, change navigation) sit at the right of the tabs.
 - **Diff navigation:** the arrow buttons or Alt+Up/Down jump between changed blocks.
 - **History:** the file's last 100 commits, following renames. Click one to see what it changed in the file.
 - **Line references:** click a line number (Shift+click extends), or select text, then **Mention** inserts `@path:12-20`. **Copy lines** copies them.
 - **Find:** Ctrl/Cmd+F finds text in the source or in rendered Markdown (case-insensitive unless the query has capitals); Enter and Shift+Enter step through matches. Type `:120`, or press Ctrl/Cmd+G, to go to a line of the source.
 - **Wrap:** the wrap button toggles long-line wrapping; the choice is remembered.
-- Previews are capped: text shows the first 512 KB, highlighting stops above 200,000 characters, and images over 16 MB are not shown.
+- Previews are capped: text shows the first 512 KB, highlighting stops above 200,000 characters, and images over 16 MB are not shown. Video and audio stream at any size; playback depends on the browser's codecs.
 
 ### Finding files and text
 

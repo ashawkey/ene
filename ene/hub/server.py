@@ -1808,7 +1808,7 @@ class Hub:
         async def workspace_raw(request: Request, session_id: str, path: str = ""):
             require_login(request)
             target, mime = await browse_call(
-                hubfiles.raw_image, session_workspace(session_id), path
+                hubfiles.raw_media, session_workspace(session_id), path
             )
             response = FileResponse(target, media_type=mime)
             # Defense in depth: even a mislabeled file must not run as a page.

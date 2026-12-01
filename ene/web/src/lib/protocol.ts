@@ -220,7 +220,7 @@ export type FilePreview = {
   name: string
   size: number
   mtime: number
-  kind: 'text' | 'image' | 'binary'
+  kind: 'text' | 'image' | 'video' | 'audio' | 'binary'
   mime?: string
   text?: string
   truncated?: boolean
