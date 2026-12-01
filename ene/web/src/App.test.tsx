@@ -71,6 +71,38 @@ afterEach(() => {
 })
 
 describe('App', () => {
+  it('offers clickable conversation search options', async () => {
+    signIn()
+    fireEvent.click(screen.getByRole('button', { name: /^Find in conversation/ }))
+    const find = within(screen.getByRole('search', { name: 'Conversation history' }))
+    const input = find.getByRole('textbox', { name: 'Find in conversation' })
+    expect(input).toHaveFocus()
+    const optionsGroup = find.getByRole('group', { name: 'Search options' })
+    expect(find.getByRole('status')).toBeEmptyDOMElement()
+    const roles = find.getByRole('group', { name: 'Message types' })
+    expect(optionsGroup.nextElementSibling).toBe(roles)
+    expect(roles.nextElementSibling).toBe(find.getByRole('button', { name: 'Previous match (Shift+Enter)' }))
+    for (const [name, letter] of [['Search user messages', 'U'], ['Search assistant replies', 'A']]) {
+      const button = within(roles).getByRole('button', { name })
+      expect(button).toHaveTextContent(letter)
+      expect(button).toHaveAttribute('aria-pressed', 'true')
+      fireEvent.click(button)
+      expect(button).toHaveAttribute('aria-pressed', 'false')
+    }
+    const options = within(optionsGroup)
+    for (const name of ['Match case (Alt+C)', 'Whole word (Alt+W)', 'Regex (Alt+R)']) {
+      const button = options.getByRole('button', { name })
+      expect(button.querySelector('svg')).toBeInTheDocument()
+      expect(button.textContent).toBe('')
+      expect(button).toHaveAttribute('aria-pressed', 'false')
+      fireEvent.click(button)
+      expect(button).toHaveAttribute('aria-pressed', 'true')
+    }
+    fireEvent.change(input, { target: { value: '(' } })
+    expect(await find.findByText('Invalid')).toBeInTheDocument()
+    fireEvent.click(options.getByRole('button', { name: 'Regex (Alt+R)' }))
+    expect(find.queryByText('Invalid')).not.toBeInTheDocument()
+  })
   it('marks the session in view read when the tab is shown again', () => {
     signIn('working')
     visibility = 'hidden'

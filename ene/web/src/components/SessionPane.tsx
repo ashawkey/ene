@@ -7,7 +7,7 @@ import type { GitBranch as GitBranchInfo, ProcessActivity, RoundStats, SessionSu
 import { type FindOptions, compileFind } from '../lib/codeFind'
 import { contextFraction, roundsVersion } from '../lib/session'
 import { store } from '../lib/storage'
-import type { FindStatus } from '../lib/useConversationFind'
+import { ALL_FIND_ROLES, type FindScope, type FindStatus } from '../lib/useConversationFind'
 import { useSession } from '../lib/useSession'
 import { Composer } from './Composer'
 import { FileViewer, type FileView } from './Files'
@@ -96,6 +96,8 @@ export function SessionPane({
   lastProcess.current = viewedProcess
   const [query, setQuery] = useState('')
   const [findOptions, setFindOptions] = useState(loadFindOptions)
+  const [findScope, setFindScope] = useState(ALL_FIND_ROLES)
+  const toggleFindRole = (role: keyof FindScope) => setFindScope((scope) => ({ ...scope, [role]: !scope[role] }))
   const [findStep, setFindStep] = useState(0)
   const [findStatus, setFindStatus] = useState<FindStatus>({ index: -1, count: 0, truncated: false })
   // Only the visible pane searches: highlights are page-wide.
@@ -118,7 +120,10 @@ export function SessionPane({
   }, [active])
 
   useEffect(() => {
-    if (active && findOpen) findInput.current?.select()
+    if (active && findOpen) {
+      findInput.current?.focus()
+      findInput.current?.select()
+    }
     if (!findOpen) setQuery('')
   }, [active, findOpen])
 
@@ -219,48 +224,56 @@ export function SessionPane({
         </header>
 
         {findOpen && active ? (
-          <div className={`find-bar glass ${findError ? 'invalid' : ''}`}>
-            <Search size={14} />
-            <input
-              {...NO_AUTOFILL}
-              ref={findInput}
-              value={query}
-              placeholder="Find in messages"
-              aria-label="Find in conversation"
-              aria-invalid={findError ? true : undefined}
-              data-tip={findError || undefined}
-              onChange={(event) => setQuery(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                  event.preventDefault()
-                  setFindStep((value) => value + (event.shiftKey ? -1 : 1))
-                } else if (event.key === 'Escape') {
-                  event.preventDefault()
-                  onFindOpen(false)
-                } else if (event.altKey && !event.metaKey && !event.ctrlKey) {
-                  // VS Code's Alt+C / Alt+W / Alt+R toggles.
-                  const key = ({ KeyC: 'caseSensitive', KeyW: 'wholeWord', KeyR: 'regex' } as const)[event.code]
-                  if (key) {
+          <div role="search" aria-label="Conversation history" className={`find-bar glass ${findError ? 'invalid' : ''}`}>
+            <div className="find-row">
+              <Search size={14} />
+              <input
+                {...NO_AUTOFILL}
+                ref={findInput}
+                value={query}
+                placeholder="Find in messages"
+                aria-label="Find in conversation"
+                aria-invalid={findError ? true : undefined}
+                data-tip={findError || undefined}
+                onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
                     event.preventDefault()
-                    toggleFind(key)
+                    setFindStep((value) => value + (event.shiftKey ? -1 : 1))
+                  } else if (event.key === 'Escape') {
+                    event.preventDefault()
+                    onFindOpen(false)
+                  } else if (event.altKey && !event.metaKey && !event.ctrlKey) {
+                    // VS Code's Alt+C / Alt+W / Alt+R toggles.
+                    const key = ({ KeyC: 'caseSensitive', KeyW: 'wholeWord', KeyR: 'regex' } as const)[event.code]
+                    if (key) {
+                      event.preventDefault()
+                      toggleFind(key)
+                    }
                   }
-                }
-              }}
-            />
-            <IconButton icon={CaseSensitive} size="sm" label="Match case (Alt+C)" active={findOptions.caseSensitive} onClick={() => toggleFind('caseSensitive')} />
-            <IconButton icon={WholeWord} size="sm" label="Match whole word (Alt+W)" active={findOptions.wholeWord} onClick={() => toggleFind('wholeWord')} />
-            <IconButton icon={Regex} size="sm" label="Use regular expression (Alt+R)" active={findOptions.regex} onClick={() => toggleFind('regex')} />
-            <span className="find-count muted small" role="status">
-              {findError ? 'Invalid' : deferredQuery
-                ? findStatus.count ? `${findStatus.index + 1}/${findStatus.count}${findStatus.truncated ? '+' : ''}` : 'No results'
-                : ''}
-            </span>
-            <IconButton icon={ChevronUp} size="sm" label="Previous match (Shift+Enter)" disabled={!findStatus.count} onClick={() => setFindStep((value) => value - 1)} />
-            <IconButton icon={ChevronDown} size="sm" label="Next match (Enter)" disabled={!findStatus.count} onClick={() => setFindStep((value) => value + 1)} />
-            {view.historyBefore !== null ? (
-              <IconButton icon={History} size="sm" label="Load earlier history to search it" onClick={() => timeline.current?.loadOlder()} />
-            ) : null}
-            <IconButton icon={X} size="sm" label="Close (Escape)" onClick={() => onFindOpen(false)} />
+                }}
+              />
+              <span className="find-count muted small" role="status">
+                {findError ? 'Invalid' : deferredQuery
+                  ? findStatus.count ? `${findStatus.index + 1}/${findStatus.count}${findStatus.truncated ? '+' : ''}` : 'No results'
+                  : ''}
+              </span>
+              <div className="find-options" role="group" aria-label="Search options">
+                <IconButton icon={CaseSensitive} size="sm" label="Match case (Alt+C)" active={findOptions.caseSensitive} onClick={() => toggleFind('caseSensitive')} />
+                <IconButton icon={WholeWord} size="sm" label="Whole word (Alt+W)" active={findOptions.wholeWord} onClick={() => toggleFind('wholeWord')} />
+                <IconButton icon={Regex} size="sm" label="Regex (Alt+R)" active={findOptions.regex} onClick={() => toggleFind('regex')} />
+              </div>
+              <div className="find-options" role="group" aria-label="Message types">
+                <button type="button" className={`icon-btn sm find-role ${findScope.user ? 'active' : ''}`} aria-label="Search user messages" aria-pressed={findScope.user} data-tip="Search user messages" onClick={() => toggleFindRole('user')}>U</button>
+                <button type="button" className={`icon-btn sm find-role ${findScope.assistant ? 'active' : ''}`} aria-label="Search assistant replies" aria-pressed={findScope.assistant} data-tip="Search assistant replies" onClick={() => toggleFindRole('assistant')}>A</button>
+              </div>
+              <IconButton icon={ChevronUp} size="sm" label="Previous match (Shift+Enter)" disabled={!findStatus.count} onClick={() => setFindStep((value) => value - 1)} />
+              <IconButton icon={ChevronDown} size="sm" label="Next match (Enter)" disabled={!findStatus.count} onClick={() => setFindStep((value) => value + 1)} />
+              {view.historyBefore !== null ? (
+                <IconButton icon={History} size="sm" label="Load earlier history to search it" onClick={() => timeline.current?.loadOlder()} />
+              ) : null}
+              <IconButton icon={X} size="sm" label="Close (Escape)" onClick={() => onFindOpen(false)} />
+            </div>
           </div>
         ) : null}
 
@@ -271,6 +284,7 @@ export function SessionPane({
           handle={timeline}
           memoryKey={summary.id}
           find={findPattern}
+          findScope={findScope}
           findStep={findStep}
           onFindStatus={setFindStatus}
           onOpenFile={openFile}

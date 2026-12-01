@@ -7,7 +7,11 @@ export type FindStatus = { index: number; count: number; truncated: boolean }
 
 // Only what was written and replied: tool calls, reasoning, notices, and
 // notifications are not searched.
-const BODIES = '.t-item.k-user .user-text, .t-item.k-assistant .markdown'
+const USER_BODY = '.t-item.k-user .user-text'
+const ASSISTANT_BODY = '.t-item.k-assistant .markdown'
+
+export type FindScope = { user: boolean; assistant: boolean }
+export const ALL_FIND_ROLES: FindScope = { user: true, assistant: true }
 // Streamed replies re-render many times a second; rescan at most this often.
 const RESCAN_DELAY = 200
 // The header and find bar float over the top of the transcript.
@@ -44,9 +48,10 @@ function firstInView(root: HTMLElement, hits: Hit[]): number {
  * match (+1 next, -1 previous). A new pattern starts at the first match at or
  * below the top of the view, like VS Code from the cursor; else the newest.
  */
-export function useConversationFind({ scroller, pattern, content, step, onReveal }: {
+export function useConversationFind({ scroller, pattern, scope = ALL_FIND_ROLES, content, step, onReveal }: {
   scroller: RefObject<HTMLElement | null>
   pattern: RegExp | null
+  scope?: FindScope
   content: unknown
   step: number
   /** Called before scrolling to a match (to stop following the tail). */
@@ -59,6 +64,7 @@ export function useConversationFind({ scroller, pattern, content, step, onReveal
   const index = useRef(-1)
   const patternRef = useRef(pattern)
   patternRef.current = pattern
+  const bodies = [scope.user && USER_BODY, scope.assistant && ASSISTANT_BODY].filter(Boolean).join(', ')
 
   const select = useCallback((next: number, reveal: boolean) => {
     index.current = next
@@ -70,8 +76,8 @@ export function useConversationFind({ scroller, pattern, content, step, onReveal
     const current = patternRef.current
     const list: Hit[] = []
     let truncated = false
-    if (root && current) {
-      for (const body of root.querySelectorAll<HTMLElement>(BODIES)) {
+    if (root && current && bodies) {
+      for (const body of root.querySelectorAll<HTMLElement>(bodies)) {
         const key = body.closest<HTMLElement>('.t-item')?.dataset.key
         if (!key) continue
         const result = findInElement(body, current, MAX_FIND_MATCHES - list.length)
@@ -90,18 +96,24 @@ export function useConversationFind({ scroller, pattern, content, step, onReveal
     hits.current = list
     setFound(list.length || truncated ? { hits: list, truncated } : NONE)
     select(next, fresh)
-  }, [scroller, select])
-
-  useEffect(() => { scan(true) }, [pattern, scan])
+  }, [scroller, select, bodies])
 
   const timer = useRef<number | null>(null)
   useEffect(() => {
-    if (!patternRef.current || timer.current !== null) return
+    if (timer.current !== null) {
+      window.clearTimeout(timer.current)
+      timer.current = null
+    }
+    scan(true)
+  }, [pattern, scan])
+
+  useEffect(() => {
+    if (!patternRef.current || !bodies || timer.current !== null) return
     timer.current = window.setTimeout(() => {
       timer.current = null
       scan(false)
     }, RESCAN_DELAY)
-  }, [content, scan])
+  }, [content, scan, bodies])
 
   const lastStep = useRef(step)
   useEffect(() => {
@@ -126,7 +138,9 @@ export function useConversationFind({ scroller, pattern, content, step, onReveal
   useEffect(() => {
     if (!canHighlight()) return
     if (hit) {
-      CSS.highlights.set(CURRENT, new Highlight(hit.range))
+      const current = new Highlight(hit.range)
+      current.priority = 1
+      CSS.highlights.set(CURRENT, current)
       owner = token
     } else if (owner === token) {
       CSS.highlights.delete(CURRENT)

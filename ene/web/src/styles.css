@@ -609,15 +609,20 @@ button.chip:hover { color: var(--text); background: var(--hover); }
   z-index: 19;
   top: 56px;
   right: 8px;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 4px 4px 12px;
+  width: 600px;
+  max-width: calc(100% - 16px);
+  padding: 4px 6px;
   border-radius: 14px;
   color: var(--text-3);
 }
-.find-bar input { width: 220px; border: 0; outline: 0; background: transparent; color: var(--text); }
+.find-row { display: flex; align-items: center; gap: 3px; }
+.find-row > svg { flex: none; }
+.find-bar input { flex: 1 0 40px; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--text); }
 .find-bar.invalid { box-shadow: 0 0 0 1.5px var(--red); }
+.find-options { display: flex; flex: none; }
+.find-role { font-size: 13px; font-weight: 600; }
+/* Reserve the same space for the count, even when empty, so typing never resizes the input. */
+.find-bar .find-count { flex: 0 1 72px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ---------- timeline ---------- */
 
@@ -644,8 +649,8 @@ button.chip:hover { color: var(--text); background: var(--hover); }
    Containment clips overflow (tooltips), so lift it where the pointer or
    focus is; those items are on screen and rendered anyway. */
 .t-item { content-visibility: auto; contain-intrinsic-size: auto 120px; }
-.t-item:hover, .t-item:focus-within { content-visibility: visible; }
-.t-item.current { box-shadow: 0 0 0 2px var(--orange); }
+.t-item:hover, .t-item:focus-within, .t-item.current { content-visibility: visible; }
+
 .t-item.flash { animation: flash 1.4s; }
 @keyframes flash { 0%, 60% { box-shadow: 0 0 0 2px var(--accent); } 100% { box-shadow: 0 0 0 2px transparent; } }
 
@@ -1406,8 +1411,9 @@ button.step-head:hover { background: var(--hover); }
   .user-bubble { max-width: 88%; }
   .dock { padding: 0 8px max(8px, env(safe-area-inset-bottom)); }
   .composer textarea { font-size: 16px; }
-  .find-bar { left: 8px; right: 8px; top: 64px; }
-  .find-bar input { width: auto; flex: 1; }
+  .find-bar { left: 8px; right: 8px; top: 64px; width: auto; }
+  .find-row > svg { display: none; }
+  .find-row .icon-btn.sm { width: 24px; }
   .inspector { top: auto; left: 0; right: 0; bottom: 0; width: auto; height: 78dvh; border-radius: 24px 24px 0 0; animation: sheet-up 0.22s ease-out; padding-bottom: env(safe-area-inset-bottom); }
   .inspector-width-toggle { display: none; }
   @keyframes sheet-up { from { transform: translateY(30px); opacity: 0; } }
@@ -1596,8 +1602,8 @@ button.step-head:hover { background: var(--hover); }
 .code-line.selected .ln { color: var(--accent); }
 ::highlight(ene-find) { background-color: color-mix(in srgb, var(--orange) 35%, transparent); }
 ::highlight(ene-find-current) { background-color: color-mix(in srgb, var(--orange) 75%, transparent); color: var(--text); }
-::highlight(ene-chat-find) { background-color: color-mix(in srgb, var(--orange) 35%, transparent); }
-::highlight(ene-chat-find-current) { background-color: color-mix(in srgb, var(--orange) 75%, transparent); color: var(--text); }
+::highlight(ene-chat-find) { background-color: #ffe294; color: #201500; }
+::highlight(ene-chat-find-current) { background-color: #ffac33; color: #201500; text-decoration: underline; }
 .code-view.nowrap { width: max-content; min-width: 100%; }
 .code-view.nowrap .code-line { grid-template-columns: 4.2em auto; }
 .code-view.nowrap code { white-space: pre; overflow-wrap: normal; }

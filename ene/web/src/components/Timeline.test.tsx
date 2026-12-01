@@ -1,6 +1,6 @@
 import { fireEvent, render } from '@testing-library/react'
 import { createRef } from 'react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { SessionView, TimelineItem } from '../lib/session'
 import { initialView } from '../lib/session'
@@ -152,6 +152,16 @@ describe('message times', () => {
 })
 
 describe('conversation find', () => {
+  const highlights = new Map<string, Set<Range> & { priority: number }>()
+  beforeEach(() => {
+    highlights.clear()
+    vi.stubGlobal('CSS', { highlights })
+    vi.stubGlobal('Highlight', class extends Set<Range> {
+      priority = 0
+      constructor(...ranges: Range[]) { super(ranges) }
+    })
+  })
+  afterEach(() => vi.unstubAllGlobals())
   const items: TimelineItem[] = [
     { kind: 'user', key: 'u1', seq: 1, ts: 0, at: null, text: 'Fix the Parser', source: 'web', steer: false },
     { kind: 'thinking', key: 't2', seq: 2, ts: 0, text: 'parser thoughts', streaming: false },
@@ -168,17 +178,35 @@ describe('conversation find', () => {
       onOpenFile: () => {},
       onOpenStats: () => {},
     }
-    const { container, rerender } = render(<Timeline {...props} find={/parser/gi} findStep={0} />)
+    const pattern = /parser/gi
+    const { container, rerender } = render(<Timeline {...props} find={pattern} findStep={0} />)
+    const texts = (name: string) => Array.from(highlights.get(name) ?? [], (range) => range.toString())
+    expect(texts('ene-chat-find')).toEqual(['Parser', 'parser', 'parser'])
+    expect(texts('ene-chat-find-current')).toEqual(['parser'])
+    expect(highlights.get('ene-chat-find-current')?.priority).toBeGreaterThan(highlights.get('ene-chat-find')!.priority)
     // Newest first when nothing is in view (jsdom has no layout).
     expect(statuses.at(-1)).toEqual({ index: 2, count: 3 })
     expect(container.querySelector('.t-item.current')?.getAttribute('data-key')).toBe('a3')
-    rerender(<Timeline {...props} find={/parser/gi} findStep={1} />)
+    rerender(<Timeline {...props} find={pattern} findStep={1} />)
     expect(statuses.at(-1)).toEqual({ index: 0, count: 3 })
+    expect(texts('ene-chat-find-current')).toEqual(['Parser'])
     expect(container.querySelector('.t-item.current')?.getAttribute('data-key')).toBe('u1')
     rerender(<Timeline {...props} find={/\bparser\b/g} findStep={1} />)
     expect(statuses.at(-1)).toEqual({ index: 0, count: 1 })
+    rerender(<Timeline {...props} find={pattern} findScope={{ user: true, assistant: false }} findStep={1} />)
+    expect(statuses.at(-1)).toEqual({ index: 0, count: 1 })
+    expect(texts('ene-chat-find')).toEqual(['Parser'])
+    rerender(<Timeline {...props} find={pattern} findScope={{ user: false, assistant: true }} findStep={1} />)
+    expect(statuses.at(-1)).toEqual({ index: 1, count: 2 })
+    expect(texts('ene-chat-find')).toEqual(['parser', 'parser'])
+    rerender(<Timeline {...props} find={pattern} findScope={{ user: false, assistant: false }} findStep={1} />)
+    expect(statuses.at(-1)).toEqual({ index: -1, count: 0 })
+    expect(highlights.size).toBe(0)
+    rerender(<Timeline {...props} find={pattern} findStep={1} />)
+    expect(texts('ene-chat-find')).toEqual(['Parser', 'parser', 'parser'])
     rerender(<Timeline {...props} find={null} findStep={1} />)
     expect(statuses.at(-1)).toEqual({ index: -1, count: 0 })
     expect(container.querySelector('.t-item.current')).toBeNull()
+    expect(highlights.size).toBe(0)
   })
 })

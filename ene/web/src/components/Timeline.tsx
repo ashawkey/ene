@@ -5,7 +5,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import type { RoundStats } from '../lib/protocol'
 import type { SessionView, TimelineItem } from '../lib/session'
 import { groupItems } from '../lib/timeline'
-import { type FindStatus, useConversationFind } from '../lib/useConversationFind'
+import { type FindScope, type FindStatus, useConversationFind } from '../lib/useConversationFind'
 import {
   ActivityGroup,
   AssistantMessage,
@@ -88,6 +88,7 @@ export const Timeline = memo(function Timeline({
   active,
   handle,
   find = null,
+  findScope,
   findStep = 0,
   onFindStatus,
   onOpenFile,
@@ -102,6 +103,7 @@ export const Timeline = memo(function Timeline({
   handle: RefObject<TimelineHandle | null>
   /** Find this in user messages and replies; null when find is closed. */
   find?: RegExp | null
+  findScope?: FindScope
   /** Moves the current match when it changes: +1 next, -1 previous. */
   findStep?: number
   onFindStatus?: (status: FindStatus) => void
@@ -361,7 +363,7 @@ export const Timeline = memo(function Timeline({
     pinned.current = false
   }, [stopSettling])
   const { currentKey, status } = useConversationFind({
-    scroller, pattern: find, content: view.items, step: findStep, onReveal: releaseTail,
+    scroller, pattern: find, scope: findScope, content: view.items, step: findStep, onReveal: releaseTail,
   })
   useEffect(() => { onFindStatus?.(status) }, [status, onFindStatus])
 

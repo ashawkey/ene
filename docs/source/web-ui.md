@@ -86,8 +86,10 @@ The sidebar groups every live session on the machine:
 - **Images:** a `read_image` call shows a thumbnail; click it to open the image in the file viewer. Unreadable or unsupported images show only the text result.
 - **Reply images:** Markdown images with a local raster path (for example `![plot](out/fig.png)`) render inline. Remote, SVG, or unreadable images show their alt text.
 - **Find:** Ctrl/Cmd+F searches your messages and the agent's replies in the loaded history; tool calls, output, and reasoning are skipped.
-  - Every match is highlighted; Enter / Shift+Enter step to the next or previous one.
-  - Toggles (remembered): match case (Alt+C), whole word (Alt+W), regular expression (Alt+R). Off, a search is plain text and ignores case.
+  - Long queries scroll horizontally inside the search field.
+  - Matched text is highlighted in yellow; the current match is orange and underlined. Enter / Shift+Enter step to the next or previous match.
+  - Click the **Match case**, **Whole word**, or **Regex** icons next to the search box (or press Alt+C / Alt+W / Alt+R). With all three off, search matches plain text and ignores case. The options are remembered.
+  - **U** includes user messages; **A** includes model replies. Both are on by default. Turn one off to search only the other, or turn both off to exclude all messages.
   - The history button loads earlier messages so they are searched too.
 - **Questions:** long choice lists (such as `/fork` and `/rewind`) scroll inside the question panel. Click a choice or press its number key (when the composer is empty); Escape dismisses.
 
