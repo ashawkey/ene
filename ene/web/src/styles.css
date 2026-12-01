@@ -617,6 +617,7 @@ button.chip:hover { color: var(--text); background: var(--hover); }
   color: var(--text-3);
 }
 .find-bar input { width: 220px; border: 0; outline: 0; background: transparent; color: var(--text); }
+.find-bar.invalid { box-shadow: 0 0 0 1.5px var(--red); }
 
 /* ---------- timeline ---------- */
 
@@ -644,7 +645,6 @@ button.chip:hover { color: var(--text); background: var(--hover); }
    focus is; those items are on screen and rendered anyway. */
 .t-item { content-visibility: auto; contain-intrinsic-size: auto 120px; }
 .t-item:hover, .t-item:focus-within { content-visibility: visible; }
-.t-item.hit { box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--orange) 45%, transparent); }
 .t-item.current { box-shadow: 0 0 0 2px var(--orange); }
 .t-item.flash { animation: flash 1.4s; }
 @keyframes flash { 0%, 60% { box-shadow: 0 0 0 2px var(--accent); } 100% { box-shadow: 0 0 0 2px transparent; } }
@@ -1596,6 +1596,8 @@ button.step-head:hover { background: var(--hover); }
 .code-line.selected .ln { color: var(--accent); }
 ::highlight(ene-find) { background-color: color-mix(in srgb, var(--orange) 35%, transparent); }
 ::highlight(ene-find-current) { background-color: color-mix(in srgb, var(--orange) 75%, transparent); color: var(--text); }
+::highlight(ene-chat-find) { background-color: color-mix(in srgb, var(--orange) 35%, transparent); }
+::highlight(ene-chat-find-current) { background-color: color-mix(in srgb, var(--orange) 75%, transparent); color: var(--text); }
 .code-view.nowrap { width: max-content; min-width: 100%; }
 .code-view.nowrap .code-line { grid-template-columns: 4.2em auto; }
 .code-view.nowrap code { white-space: pre; overflow-wrap: normal; }

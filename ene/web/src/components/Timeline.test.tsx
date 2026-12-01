@@ -42,9 +42,6 @@ function setup() {
   const props = {
     active: true,
     handle: createRef<TimelineHandle>(),
-    query: '',
-    matchIndex: 0,
-    onMatches: () => {},
     onOpenFile: () => {},
     onOpenStats: () => {},
   }
@@ -111,9 +108,6 @@ describe('Timeline history', () => {
   const props = {
     active: true,
     handle: createRef<TimelineHandle>(),
-    query: '',
-    matchIndex: 0,
-    onMatches: () => {},
     onOpenFile: () => {},
     onOpenStats: () => {},
     onLoadOlder: () => {},
@@ -148,14 +142,43 @@ describe('message times', () => {
         view={{ ...initialView(), items }}
         active
         handle={createRef<TimelineHandle>()}
-        query=""
-        matchIndex={0}
-        onMatches={() => {}}
         onOpenFile={() => {}}
         onOpenStats={() => {}}
       />,
     )
     expect(container.querySelectorAll('.msg-time')).toHaveLength(0)
     expect(container.querySelectorAll('.reply-time')).toHaveLength(1)
+  })
+})
+
+describe('conversation find', () => {
+  const items: TimelineItem[] = [
+    { kind: 'user', key: 'u1', seq: 1, ts: 0, at: null, text: 'Fix the Parser', source: 'web', steer: false },
+    { kind: 'thinking', key: 't2', seq: 2, ts: 0, text: 'parser thoughts', streaming: false },
+    { kind: 'assistant', key: 'a3', seq: 3, ts: 0, at: null, text: 'The **parser** is fixed; parsers pass.', streaming: false },
+  ]
+
+  it('finds only messages and replies, and steps through matches', () => {
+    const statuses: Array<{ index: number; count: number }> = []
+    const props = {
+      view: { ...initialView(), items },
+      active: true,
+      handle: createRef<TimelineHandle>(),
+      onFindStatus: ({ index, count }: { index: number; count: number }) => statuses.push({ index, count }),
+      onOpenFile: () => {},
+      onOpenStats: () => {},
+    }
+    const { container, rerender } = render(<Timeline {...props} find={/parser/gi} findStep={0} />)
+    // Newest first when nothing is in view (jsdom has no layout).
+    expect(statuses.at(-1)).toEqual({ index: 2, count: 3 })
+    expect(container.querySelector('.t-item.current')?.getAttribute('data-key')).toBe('a3')
+    rerender(<Timeline {...props} find={/parser/gi} findStep={1} />)
+    expect(statuses.at(-1)).toEqual({ index: 0, count: 3 })
+    expect(container.querySelector('.t-item.current')?.getAttribute('data-key')).toBe('u1')
+    rerender(<Timeline {...props} find={/\bparser\b/g} findStep={1} />)
+    expect(statuses.at(-1)).toEqual({ index: 0, count: 1 })
+    rerender(<Timeline {...props} find={null} findStep={1} />)
+    expect(statuses.at(-1)).toEqual({ index: -1, count: 0 })
+    expect(container.querySelector('.t-item.current')).toBeNull()
   })
 })

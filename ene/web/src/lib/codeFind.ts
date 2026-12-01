@@ -36,17 +36,58 @@ function matchStarts(text: string, query: string, limit: number): number[] {
   return starts
 }
 
+/** Find toggles, as in VS Code: all off is a case-insensitive plain-text search. */
+export type FindOptions = { caseSensitive: boolean; wholeWord: boolean; regex: boolean }
+
+/** A global pattern for *query* under *options*, or why it is not a valid one; null when empty. */
+export function compileFind(query: string, options: FindOptions): { pattern: RegExp } | { error: string } | null {
+  if (!query) return null
+  const source = options.regex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const flags = options.caseSensitive ? 'g' : 'gi'
+  try {
+    // Unicode mode: `.` spans emoji, and word characters are letters in any script.
+    const word = options.wholeWord ? ['(?<![\\p{L}\\p{N}_])(?:', ')(?![\\p{L}\\p{N}_])'] : ['', '']
+    return { pattern: new RegExp(word[0] + source + word[1], `${flags}u`) }
+  } catch {
+    // Some patterns are valid only outside Unicode mode (`\-`, say).
+    try {
+      const word = options.wholeWord ? ['(?<!\\w)(?:', ')(?!\\w)'] : ['', '']
+      return { pattern: new RegExp(word[0] + source + word[1], flags) }
+    } catch (exc) {
+      return { error: exc instanceof Error ? exc.message : 'Invalid regular expression' }
+    }
+  }
+}
+
+/** Non-empty matches of global *pattern* in *text* as [start, end), at most *limit*. */
+export function patternMatches(text: string, pattern: RegExp, limit: number): Array<[number, number]> {
+  const found: Array<[number, number]> = []
+  pattern.lastIndex = 0
+  for (let match = pattern.exec(text); match && found.length < limit; match = pattern.exec(text)) {
+    if (match[0]) found.push([match.index, match.index + match[0].length])
+    // An empty match (`^`, `a*`) would repeat forever; step past it.
+    else pattern.lastIndex = match.index + (pattern.unicode && (text.codePointAt(match.index) ?? 0) > 0xffff ? 2 : 1)
+  }
+  return found
+}
+
+// Labels around rendered content that are not part of it.
+const FIND_SKIP = '.code-head'
+
 /**
- * Matches of *query* in the rendered text of *root* (rendered Markdown, say),
- * as DOM ranges; a match may span elements (`foo **bar**`).
+ * Matches of *query* (smart-cased text, or a global pattern) in the rendered
+ * text of *root* (rendered Markdown, say), as DOM ranges; a match may span
+ * elements (`foo **bar**`).
  */
-export function findInElement(root: Node, query: string, limit = MAX_FIND_MATCHES): { ranges: Range[]; truncated: boolean } {
+export function findInElement(root: Node, query: string | RegExp, limit = MAX_FIND_MATCHES): { ranges: Range[]; truncated: boolean } {
   const ranges: Range[] = []
   if (!query) return { ranges, truncated: false }
   const nodes: Text[] = []
   const offsets: number[] = []
   let text = ''
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode: (node) => (node.parentElement?.closest(FIND_SKIP) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+  })
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     nodes.push(node as Text)
     offsets.push(text.length)
@@ -64,14 +105,17 @@ export function findInElement(root: Node, query: string, limit = MAX_FIND_MATCHE
     }
     return [nodes[low], at - offsets[low]]
   }
-  const starts = matchStarts(text, query, limit + 1)
-  for (const start of starts.slice(0, limit)) {
+  if (!nodes.length) return { ranges, truncated: false }
+  const spans = typeof query === 'string'
+    ? matchStarts(text, query, limit + 1).map((start): [number, number] => [start, start + query.length])
+    : patternMatches(text, query, limit + 1)
+  for (const [start, end] of spans.slice(0, limit)) {
     const range = document.createRange()
     range.setStart(...locate(start, false))
-    range.setEnd(...locate(start + query.length, true))
+    range.setEnd(...locate(end, true))
     ranges.push(range)
   }
-  return { ranges, truncated: starts.length > limit }
+  return { ranges, truncated: spans.length > limit }
 }
 
 /** The 1-based line a `:123` query asks for, or null. */

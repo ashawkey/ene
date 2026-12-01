@@ -1,10 +1,13 @@
-import { ChevronDown, ChevronUp, Folder, GitBranch, PanelLeft, Pencil, PanelRightClose, PanelRightOpen, Search, Unlink, X } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { CaseSensitive, ChevronDown, ChevronUp, Folder, GitBranch, History, PanelLeft, Pencil, PanelRightClose, PanelRightOpen, Regex, Search, Unlink, WholeWord, X } from 'lucide-react'
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 
 import { gitBranch } from '../lib/api'
 import { basename, sessionTitle, compactNumber, percent } from '../lib/format'
 import type { GitBranch as GitBranchInfo, ProcessActivity, RoundStats, SessionSummary } from '../lib/protocol'
+import { type FindOptions, compileFind } from '../lib/codeFind'
 import { contextFraction, roundsVersion } from '../lib/session'
+import { store } from '../lib/storage'
+import type { FindStatus } from '../lib/useConversationFind'
 import { useSession } from '../lib/useSession'
 import { Composer } from './Composer'
 import { FileViewer, type FileView } from './Files'
@@ -20,6 +23,20 @@ import { OpenProcessContext } from './TimelineItems'
 import { ContextRing, IconButton, LinkBanner, LinkDot, StateIcon } from './ui'
 import { NO_AUTOFILL } from '../lib/noAutofill'
 import { MOD_KEY } from '../lib/platform'
+
+const FIND_OPTIONS_KEY = 'ene.find'
+
+/** Find toggles, shared by every session and kept across reloads. */
+function loadFindOptions(): FindOptions {
+  const options: FindOptions = { caseSensitive: false, wholeWord: false, regex: false }
+  try {
+    const saved = JSON.parse(store.get(FIND_OPTIONS_KEY) ?? '{}')
+    for (const key of Object.keys(options) as Array<keyof FindOptions>) options[key] = saved?.[key] === true
+  } catch {
+    // A corrupt entry just resets the toggles.
+  }
+  return options
+}
 
 export function SessionPane({
   summary,
@@ -78,8 +95,19 @@ export function SessionPane({
       ?? (lastProcess.current?.process_id === processId ? lastProcess.current : null)
   lastProcess.current = viewedProcess
   const [query, setQuery] = useState('')
-  const [matchIndex, setMatchIndex] = useState(0)
-  const [matchCount, setMatchCount] = useState(0)
+  const [findOptions, setFindOptions] = useState(loadFindOptions)
+  const [findStep, setFindStep] = useState(0)
+  const [findStatus, setFindStatus] = useState<FindStatus>({ index: -1, count: 0, truncated: false })
+  // Only the visible pane searches: highlights are page-wide.
+  const deferredQuery = useDeferredValue(findOpen && active ? query : '')
+  const compiled = useMemo(() => compileFind(deferredQuery, findOptions), [deferredQuery, findOptions])
+  const findPattern = compiled && 'pattern' in compiled ? compiled.pattern : null
+  const findError = compiled && 'error' in compiled ? compiled.error : ''
+  const toggleFind = (key: keyof FindOptions) => setFindOptions((value) => {
+    const next = { ...value, [key]: !value[key] }
+    store.set(FIND_OPTIONS_KEY, JSON.stringify(next))
+    return next
+  })
   const [focusSignal, setFocusSignal] = useState(0)
   const findInput = useRef<HTMLInputElement>(null)
   const busy = view.operationId !== null
@@ -90,11 +118,9 @@ export function SessionPane({
   }, [active])
 
   useEffect(() => {
-    if (active && findOpen) findInput.current?.focus()
+    if (active && findOpen) findInput.current?.select()
     if (!findOpen) setQuery('')
   }, [active, findOpen])
-
-  useEffect(() => setMatchIndex(0), [query])
 
   // Refresh the file browser whenever a round finishes (the agent may have
   // written files).
@@ -193,28 +219,48 @@ export function SessionPane({
         </header>
 
         {findOpen && active ? (
-          <div className="find-bar glass">
+          <div className={`find-bar glass ${findError ? 'invalid' : ''}`}>
             <Search size={14} />
             <input
               {...NO_AUTOFILL}
               ref={findInput}
               value={query}
-              placeholder="Find in conversation"
+              placeholder="Find in messages"
+              aria-label="Find in conversation"
+              aria-invalid={findError ? true : undefined}
+              data-tip={findError || undefined}
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === 'Enter') {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
                   event.preventDefault()
-                  setMatchIndex((value) => value + (event.shiftKey ? -1 : 1))
+                  setFindStep((value) => value + (event.shiftKey ? -1 : 1))
                 } else if (event.key === 'Escape') {
                   event.preventDefault()
                   onFindOpen(false)
+                } else if (event.altKey && !event.metaKey && !event.ctrlKey) {
+                  // VS Code's Alt+C / Alt+W / Alt+R toggles.
+                  const key = ({ KeyC: 'caseSensitive', KeyW: 'wholeWord', KeyR: 'regex' } as const)[event.code]
+                  if (key) {
+                    event.preventDefault()
+                    toggleFind(key)
+                  }
                 }
               }}
             />
-            <span className="muted small">{query ? (matchCount ? `${(((matchIndex % matchCount) + matchCount) % matchCount) + 1}/${matchCount}` : '0') : ''}</span>
-            <IconButton icon={ChevronUp} size="sm" label="Previous" disabled={!matchCount} onClick={() => setMatchIndex((value) => value - 1)} />
-            <IconButton icon={ChevronDown} size="sm" label="Next" disabled={!matchCount} onClick={() => setMatchIndex((value) => value + 1)} />
-            <IconButton icon={X} size="sm" label="Close" onClick={() => onFindOpen(false)} />
+            <IconButton icon={CaseSensitive} size="sm" label="Match case (Alt+C)" active={findOptions.caseSensitive} onClick={() => toggleFind('caseSensitive')} />
+            <IconButton icon={WholeWord} size="sm" label="Match whole word (Alt+W)" active={findOptions.wholeWord} onClick={() => toggleFind('wholeWord')} />
+            <IconButton icon={Regex} size="sm" label="Use regular expression (Alt+R)" active={findOptions.regex} onClick={() => toggleFind('regex')} />
+            <span className="find-count muted small" role="status">
+              {findError ? 'Invalid' : deferredQuery
+                ? findStatus.count ? `${findStatus.index + 1}/${findStatus.count}${findStatus.truncated ? '+' : ''}` : 'No results'
+                : ''}
+            </span>
+            <IconButton icon={ChevronUp} size="sm" label="Previous match (Shift+Enter)" disabled={!findStatus.count} onClick={() => setFindStep((value) => value - 1)} />
+            <IconButton icon={ChevronDown} size="sm" label="Next match (Enter)" disabled={!findStatus.count} onClick={() => setFindStep((value) => value + 1)} />
+            {view.historyBefore !== null ? (
+              <IconButton icon={History} size="sm" label="Load earlier history to search it" onClick={() => timeline.current?.loadOlder()} />
+            ) : null}
+            <IconButton icon={X} size="sm" label="Close (Escape)" onClick={() => onFindOpen(false)} />
           </div>
         ) : null}
 
@@ -224,9 +270,9 @@ export function SessionPane({
           active={active}
           handle={timeline}
           memoryKey={summary.id}
-          query={findOpen ? query : ''}
-          matchIndex={matchIndex}
-          onMatches={setMatchCount}
+          find={findPattern}
+          findStep={findStep}
+          onFindStatus={setFindStatus}
           onOpenFile={openFile}
           onOpenStats={openStats}
           onLoadOlder={session.loadOlder}

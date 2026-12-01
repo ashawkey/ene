@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { findInElement, findInLines, gotoLine, lineRef, lineSpan, textRange } from './codeFind'
+import { compileFind, findInElement, findInLines, patternMatches, gotoLine, lineRef, lineSpan, textRange } from './codeFind'
 
 describe('find in file', () => {
   it('matches smart-cased, non-overlapping, and capped', () => {
@@ -42,5 +42,39 @@ describe('find in file', () => {
     expect(findInElement(root, 'SETUP').ranges.map((range) => range.toString())).toEqual(['SETUP'])
     expect(findInElement(root, 'setup', 2).truncated).toBe(true)
     expect(findInElement(root, 'missing').ranges).toEqual([])
+  })
+
+  it('finds regular expressions and skips code block labels', () => {
+    const root = document.createElement('div')
+    root.innerHTML = '<div class="code-head"><span>python</span></div><pre><code>py_test pytest</code></pre>'
+    const pattern = /py\w+/g
+    expect(findInElement(root, pattern).ranges.map((range) => range.toString())).toEqual(['py_test', 'pytest'])
+  })
+})
+
+describe('find options', () => {
+  const find = (query: string, options: Partial<{ caseSensitive: boolean; wholeWord: boolean; regex: boolean }>, text: string) => {
+    const compiled = compileFind(query, { caseSensitive: false, wholeWord: false, regex: false, ...options })
+    if (!compiled || !('pattern' in compiled)) return compiled
+    return patternMatches(text, compiled.pattern, 100).map(([start, end]) => text.slice(start, end))
+  }
+
+  it('matches plain text case-insensitively unless asked', () => {
+    expect(find('a.b', {}, 'A.B axb a.b')).toEqual(['A.B', 'a.b'])
+    expect(find('a.b', { caseSensitive: true }, 'A.B axb a.b')).toEqual(['a.b'])
+    expect(compileFind('', { caseSensitive: false, wholeWord: false, regex: false })).toBeNull()
+  })
+
+  it('matches whole words, in any script', () => {
+    expect(find('cat', { wholeWord: true }, 'cat concat cat_ Cat.')).toEqual(['cat', 'Cat'])
+    expect(find('日志', { wholeWord: true }, '日志 日志文件')).toEqual(['日志'])
+  })
+
+  it('supports regular expressions and reports invalid ones', () => {
+    expect(find('fo+\\b', { regex: true }, 'fooo fob FO')).toEqual(['fooo', 'FO'])
+    expect(find('err.*?:', { regex: true }, 'Error: x error2: y')).toEqual(['Error:', 'error2:'])
+    expect(find('(', { regex: true }, 'x')).toHaveProperty('error')
+    // Empty matches neither loop nor count.
+    expect(find('x*', { regex: true }, 'axxb😀')).toEqual(['xx'])
   })
 })

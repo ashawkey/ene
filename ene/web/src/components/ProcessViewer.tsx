@@ -236,9 +236,6 @@ function ChatView({
           view={shown}
           active
           handle={handle}
-          query=""
-          matchIndex={0}
-          onMatches={noop}
           onOpenFile={onOpenFile}
           onOpenStats={noop}
         />

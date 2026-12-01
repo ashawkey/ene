@@ -85,7 +85,10 @@ The sidebar groups every live session on the machine:
 - **Diffs:** click the file name to open the file.
 - **Images:** a `read_image` call shows a thumbnail; click it to open the image in the file viewer. Unreadable or unsupported images show only the text result.
 - **Reply images:** Markdown images with a local raster path (for example `![plot](out/fig.png)`) render inline. Remote, SVG, or unreadable images show their alt text.
-- **Find:** Ctrl/Cmd+F; Enter / Shift+Enter step through matches in the loaded history.
+- **Find:** Ctrl/Cmd+F searches your messages and the agent's replies in the loaded history; tool calls, output, and reasoning are skipped.
+  - Every match is highlighted; Enter / Shift+Enter step to the next or previous one.
+  - Toggles (remembered): match case (Alt+C), whole word (Alt+W), regular expression (Alt+R). Off, a search is plain text and ignores case.
+  - The history button loads earlier messages so they are searched too.
 - **Questions:** long choice lists (such as `/fork` and `/rewind`) scroll inside the question panel. Click a choice or press its number key (when the composer is empty); Escape dismisses.
 
 ### Composer

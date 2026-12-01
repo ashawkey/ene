@@ -4,7 +4,8 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 
 import type { RoundStats } from '../lib/protocol'
 import type { SessionView, TimelineItem } from '../lib/session'
-import { groupItems, itemText } from '../lib/timeline'
+import { groupItems } from '../lib/timeline'
+import { type FindStatus, useConversationFind } from '../lib/useConversationFind'
 import {
   ActivityGroup,
   AssistantMessage,
@@ -25,6 +26,8 @@ export type TimelineHandle = {
   /** Jump to where a round began; rounds from saved history match by prompt. */
   scrollToRound: (round: RoundStats) => void
   scrollToBottom: (smooth?: boolean) => void
+  /** Request older history, keeping the view where it is. */
+  loadOlder: () => void
 }
 
 // Following the tail is decided by the direction of travel, not by a
@@ -84,9 +87,9 @@ export const Timeline = memo(function Timeline({
   view,
   active,
   handle,
-  query,
-  matchIndex,
-  onMatches,
+  find = null,
+  findStep = 0,
+  onFindStatus,
   onOpenFile,
   onOpenStats,
   onLoadOlder,
@@ -97,9 +100,11 @@ export const Timeline = memo(function Timeline({
   /** Remember the scroll position under this key (the session ID). */
   memoryKey?: string
   handle: RefObject<TimelineHandle | null>
-  query: string
-  matchIndex: number
-  onMatches: (count: number) => void
+  /** Find this in user messages and replies; null when find is closed. */
+  find?: RegExp | null
+  /** Moves the current match when it changes: +1 next, -1 previous. */
+  findStep?: number
+  onFindStatus?: (status: FindStatus) => void
   onOpenFile: (path: string) => void
   onOpenStats: () => void
   /** Request the page of history before the oldest loaded item. */
@@ -131,18 +136,6 @@ export const Timeline = memo(function Timeline({
   const [canDown, setCanDown] = useState(false)
   const live = view.operationId !== null
   const nodes = useMemo(() => groupItems(view.items, live), [view.items, live])
-  const matches = useMemo(() => {
-    const needle = query.trim().toLowerCase()
-    if (!needle) return [] as string[]
-    return nodes.flatMap((node) => {
-      const items = node.kind === 'item' ? [node.item] : node.items
-      const hit = items.some((item) => itemText(item).toLowerCase().includes(needle))
-      return hit ? [node.kind === 'item' ? node.item.key : node.key] : []
-    })
-  }, [nodes, query])
-  const highlightKeys = useMemo(() => new Set(matches), [matches])
-  const currentKey = matches.length ? matches[((matchIndex % matches.length) + matches.length) % matches.length] : null
-  useEffect(() => onMatches(matches.length), [matches.length, onMatches])
 
   // Show each jump button only while the view is away from that edge.
   const measure = useCallback(() => {
@@ -202,9 +195,16 @@ export const Timeline = memo(function Timeline({
     }
   }, [items, reveal, scrollToSeq])
 
+  const loadOlder = useCallback(() => {
+    const element = scroller.current
+    if (!element || !onLoadOlder) return
+    olderAnchor.current = pinned.current ? null : keyedTopItem(element)
+    onLoadOlder()
+  }, [onLoadOlder])
+
   useEffect(() => {
-    handle.current = { scrollToSeq, scrollToRound, scrollToBottom: toBottom }
-  }, [handle, scrollToSeq, scrollToRound, toBottom])
+    handle.current = { scrollToSeq, scrollToRound, scrollToBottom: toBottom, loadOlder }
+  }, [handle, scrollToSeq, scrollToRound, toBottom, loadOlder])
 
   /** Record the current position; skipped while hidden (display: none reads as 0). */
   const save = useCallback(() => {
@@ -304,13 +304,11 @@ export const Timeline = memo(function Timeline({
     if (!active || !onLoadOlder || historyBefore === null || !element || !target) return
     if (typeof IntersectionObserver === 'undefined') return
     const observer = new IntersectionObserver((entries) => {
-      if (!entries.some((entry) => entry.isIntersecting)) return
-      olderAnchor.current = pinned.current ? null : keyedTopItem(element)
-      onLoadOlder()
+      if (entries.some((entry) => entry.isIntersecting)) loadOlder()
     }, { root: element, rootMargin: `${PRELOAD_DISTANCE}px 0px 0px 0px` })
     observer.observe(target)
     return () => observer.disconnect()
-  }, [active, onLoadOlder, historyBefore])
+  }, [active, onLoadOlder, historyBefore, loadOlder])
 
   // Keep the bottom in view when the composer grows or the viewport shrinks
   // (mobile keyboards); content resizes (expanding cards) can change which
@@ -358,15 +356,14 @@ export const Timeline = memo(function Timeline({
     }, SAVE_DELAY)
   }, [measure, save, memoryKey])
 
-  useEffect(() => {
-    if (!currentKey) return
-    const element = scroller.current?.querySelector(`[data-key="${CSS.escape(currentKey)}"]`)
-    if (element) {
-      stopSettling()
-      pinned.current = false
-      element.scrollIntoView({ block: 'center' })
-    }
-  }, [currentKey, stopSettling])
+  const releaseTail = useCallback(() => {
+    stopSettling()
+    pinned.current = false
+  }, [stopSettling])
+  const { currentKey, status } = useConversationFind({
+    scroller, pattern: find, content: view.items, step: findStep, onReveal: releaseTail,
+  })
+  useEffect(() => { onFindStatus?.(status) }, [status, onFindStatus])
 
   const renderItem = useCallback((item: TimelineItem, isLive: boolean, round?: RoundStats) => {
     switch (item.kind) {
@@ -382,8 +379,7 @@ export const Timeline = memo(function Timeline({
     }
   }, [onOpenFile, onOpenStats])
 
-  const mark = (key: string) =>
-    `${highlightKeys.has(key) ? 'hit' : ''} ${currentKey === key ? 'current' : ''}`
+  const mark = (key: string) => (currentKey === key ? 'current' : '')
 
   return (
     <OpenFileContext.Provider value={onOpenFile}>

@@ -72,20 +72,3 @@ export function summarize(items: TimelineItem[]): GroupSummary {
   }
   return { tools, failed, names: [...counts.entries()].sort((a, b) => b[1] - a[1]), latest }
 }
-
-/** All visible text of an item, for in-conversation search. */
-export function itemText(item: TimelineItem): string {
-  switch (item.kind) {
-    case 'tool':
-      return [
-        item.name, item.primary, item.text, ...item.qualifiers, item.result?.text ?? '', item.output?.text ?? '',
-        ...item.diffs.flatMap((diff) => [diff.path, diff.oldText, diff.newText]),
-      ].join('\n')
-    case 'diff':
-      return [item.path, item.oldText, item.newText].join('\n')
-    case 'round':
-      return item.round.prompt
-    default:
-      return item.text
-  }
-}
