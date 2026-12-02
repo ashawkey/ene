@@ -138,6 +138,11 @@ export const existingUploads = (id: string, dir: string, names: string[]) =>
   post<{ existing: string[] }>(`${sid(id)}/upload/check`, { dir, names }).then((data) => data.existing)
 export const uploadUrl = (id: string, dir: string, name: string, overwrite: boolean) =>
   `${sid(id)}/upload?${new URLSearchParams({ dir, name, overwrite: overwrite ? '1' : '' }).toString()}`
+export const createFolder = (id: string, dir: string, name: string) =>
+  request<{ path: string }>(`${sid(id)}/upload?${new URLSearchParams({ dir, name, folder: '1' })}`, {
+    method: 'POST',
+    headers: { 'x-csrf-token': csrfToken },
+  })
 export const attachmentUrl = (id: string, name: string) =>
   `${sid(id)}/attachments?${new URLSearchParams({ name }).toString()}`
 export const deleteAttachment = (id: string, path: string) =>

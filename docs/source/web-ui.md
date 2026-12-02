@@ -144,7 +144,7 @@ Open the side panel with the panel icon in the session header (it reopens the la
 - **Mention:** hover a row and click `@` to insert its workspace-relative path into the message box.
 - **Changes:** lists changed files in **Staged**, **Changes** (including partially staged), and **Untracked** groups, with lines added and removed. The caption shows commits ahead (↑) and behind (↓) the upstream branch.
 - **Select:** Ctrl/Cmd+click toggles rows, Shift+click selects a range; Escape clears. Right-click a selected row to act on all of them.
-- Listing, find, search, diffs, history, and downloads stay inside the workspace; opening a file link or image may preview any file the hub user can read. [Uploads](#uploading-and-downloading) are the only writes.
+- Listing, find, search, diffs, history, and downloads stay inside the workspace; opening a file link or image may preview any file the hub user can read. Only uploads and subfolder creation write to the workspace.
 
 ### File actions
 
@@ -159,6 +159,7 @@ Right-click a row, press the context-menu key, or click the `…` button that ap
 | Copy relative path, Copy absolute path, Copy contents | Copy to the clipboard (contents: text files, first 512 KB). |
 | Download | Save the file through the browser. On a folder or a selection: **Download as zip**. |
 | Upload files here | On a folder: pick files to upload into it. |
+| New subfolder… | On a folder: enter a name to create an empty folder inside it. Existing items are never replaced. |
 | Open in terminal | Open a new [terminal](#terminal) in the folder (a file's parent). |
 
 ### Uploading and downloading
@@ -166,7 +167,7 @@ Right-click a row, press the context-menu key, or click the `…` button that ap
 - **Upload:** drop files or folders on a folder row, the list (the open folder), or a breadcrumb. The toolbar's upload button picks files for the open folder.
 - **Existing files:** a dialog offers **Replace**, **Skip existing**, or **Cancel**. Folders are never replaced.
 - **Progress:** the **Uploads** list under the tree shows each file's progress, speed, and time left, with a cancel button; **Cancel all** stops the batch. Two files upload at a time.
-- **Finished:** saved files stay listed with a check mark; `@` mentions one in the message box. × dismisses a row; the header's × closes the list.
+- **Finished:** saved files stay listed with a check mark. `@` mentions a file in the message box, × dismisses a row, and the header's × closes the list. Hover over a button for its label.
 - Uploads continue while you switch panels or sessions; closing the page asks first, since it cancels them.
 - **Safety:** a file is written under a hidden temporary name and renamed into place only when complete. A cancelled or failed upload leaves nothing behind.
 - **Downloads** use the browser's download manager, which shows progress and can cancel. Zips are built while they download, so they show no total size.

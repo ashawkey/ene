@@ -1632,6 +1632,38 @@ def test_upload_refuses_escapes_bad_names_and_missing_csrf(tmp_path):
     assert not (tmp_path / "x").exists()
 
 
+def test_create_workspace_subfolder(tmp_path):
+    hub, workspace = _upload_hub(tmp_path)
+    with TestClient(hub.app) as client:
+        csrf = login(client)
+        params = {"dir": "sub", "name": "new folder", "folder": "1"}
+        assert client.post("/api/sessions/s1/upload", params=params).status_code == 403
+        assert not (workspace / "sub/new folder").exists()
+
+        response = _upload(client, csrf, b"", **params)
+        assert response.status_code == 200
+        assert response.json() == {"path": "sub/new folder"}
+        assert (workspace / "sub/new folder").is_dir()
+        assert not list((workspace / "sub/new folder").iterdir())
+        listing = client.get("/api/sessions/s1/files", params={"path": "sub"})
+        assert [(entry["name"], entry["type"]) for entry in listing.json()["entries"]] == [("new folder", "dir")]
+        assert _upload(client, csrf, b"", **params).status_code == 409
+        assert _upload(client, csrf, b"", folder="1", name="keep.txt", overwrite="1").status_code == 409
+        assert (workspace / "keep.txt").read_text(encoding="utf-8") == "old"
+
+def test_create_workspace_subfolder_requires_safe_names_and_parent(tmp_path):
+    hub, workspace = _upload_hub(tmp_path)
+    (workspace / "out").symlink_to(tmp_path, target_is_directory=True)
+    with TestClient(hub.app) as client:
+        csrf = login(client)
+        for name in ("", " ", ".", "..", "inner/child", "inner\\child", "bad\x01"):
+            assert _upload(client, csrf, b"", folder="1", dir="sub", name=name).status_code == 400
+        for directory, status in [("..", 403), ("out", 403), ("missing", 404), ("keep.txt", 400)]:
+            assert _upload(client, csrf, b"", folder="1", dir=directory, name="new").status_code == status
+        assert _upload(client, csrf, b"", folder="1", name="out").status_code == 409
+    assert not (tmp_path / "new").exists()
+    assert not list((workspace / "sub").iterdir())
+
 def test_upload_limits_and_incomplete_bodies_leave_nothing(tmp_path, monkeypatch):
     from ene.hub import transfers as hubtransfers
 

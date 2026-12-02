@@ -155,6 +155,26 @@ def _sweep_parts(folder: Path) -> None:
         pass
 
 
+def create_folder(root: str | Path, directory: str, name: str) -> dict:
+    """Create one empty folder in an existing workspace directory, without replacing anything."""
+    try:
+        _check_segment(name)
+    except WorkspaceError as exc:
+        raise WorkspaceError("Invalid folder name.") from exc
+    if not name.strip() or Path(name).name != name:
+        raise WorkspaceError("Invalid folder name.")
+    base, target = resolve_in_workspace(root, directory)
+    if not target.is_dir():
+        raise WorkspaceError("Not a directory.")
+    child = target / name
+    try:
+        child.mkdir()
+    except FileExistsError as exc:
+        raise WorkspaceError("An item with that name already exists.", 409) from exc
+    except OSError as exc:
+        raise WorkspaceError("Cannot create a folder here.", 403) from exc
+    return {"path": child.relative_to(base).as_posix()}
+
 def prepare_upload(root: str | Path, directory: str, name: str, overwrite: bool) -> Upload:
     """Open an upload of *name* (which may include subfolders) into workspace *directory*."""
     segments = upload_segments(name)

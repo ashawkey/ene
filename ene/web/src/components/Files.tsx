@@ -24,6 +24,7 @@ import {
   Folder,
   FolderGit2,
   FolderOpen,
+  FolderPlus,
   FolderTree,
   GitBranch,
   History,
@@ -54,7 +55,7 @@ import {
   useState,
 } from 'react'
 
-import { ApiError, checkZip, downloadUrl, errorMessage, fileDiff, fileLog, findFiles, listChanges, listFiles, rawFileUrl, readFile, zipUrl } from '../lib/api'
+import { ApiError, checkZip, createFolder, downloadUrl, errorMessage, fileDiff, fileLog, findFiles, listChanges, listFiles, rawFileUrl, readFile, zipUrl } from '../lib/api'
 import { type LineMatch, canHighlight, findInElement, findInLines, gotoLine, lineRef, lineSpan, textRange } from '../lib/codeFind'
 import { bytes, relativeTime } from '../lib/format'
 import { highlight, languageForPath, splitHighlightedLines } from '../lib/highlight'
@@ -278,6 +279,51 @@ function onTreeKey(event: ReactKeyboardEvent<HTMLElement>, toggle: (path: string
   }
 }
 
+function NewFolderDialog({ sessionId, dir, onClose, onCreated }: {
+  sessionId: string
+  dir: string
+  onClose: () => void
+  onCreated: () => void
+}) {
+  const [name, setName] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const input = useRef<HTMLInputElement>(null)
+  useEffect(() => { input.current?.focus() }, [])
+
+  const submit = async () => {
+    if (busy || !name.trim()) return
+    setBusy(true)
+    setError('')
+    try {
+      await createFolder(sessionId, dir, name.trim())
+      onCreated()
+    } catch (exc) {
+      setError(errorMessage(exc, 'Could not create the folder.'))
+      setBusy(false)
+      input.current?.focus()
+    }
+  }
+
+  return (
+    <Modal onClose={() => { if (!busy) onClose() }} label="New subfolder">
+      <form onSubmit={(event) => { event.preventDefault(); void submit() }}>
+        <div className="modal-head"><FolderPlus size={18} /><h2>New subfolder</h2></div>
+        <div className="conflict-body"><p>In <span className="mono">{dir}</span></p></div>
+        <label className="field">
+          <span className="field-label">Folder name</span>
+          <input {...NO_AUTOFILL} ref={input} value={name} readOnly={busy} onChange={(event) => setName(event.target.value)} />
+        </label>
+        {error ? <p className="form-error" role="alert">{error}</p> : null}
+        <div className="modal-foot">
+          <button type="button" className="btn" onClick={onClose} disabled={busy}>Cancel</button>
+          <button type="submit" className="btn primary" disabled={busy || !name.trim()}>{busy ? 'Creating…' : 'Create'}</button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
 // Memoized: the inspector re-renders on every streamed update, and a large
 // folder listing must not re-render with it.
 // Workspace find answers per session and query, shared across remounts.
@@ -344,6 +390,7 @@ export const FileBrowser = memo(function FileBrowser({
   const pickTarget = useRef('')
   const refresh = useCallback(() => setTick((value) => value + 1), [])
   const { upload, dialog: uploadDialog } = useWorkspaceUpload(sessionId, refresh)
+  const [newFolder, setNewFolder] = useState<{ dir: string; inTree: boolean } | null>(null)
   useEffect(() => {
     setSelection(new Map())
     anchor.current = null
@@ -720,6 +767,7 @@ export const FileBrowser = memo(function FileBrowser({
       items.push(
         { label: 'Download as zip', icon: Download, onSelect: () => void downloadPaths(sessionId, [{ path: target, type }]) },
         { label: 'Upload files here', icon: Upload, onSelect: () => pickFiles(target) },
+        { label: 'New subfolder…', icon: FolderPlus, onSelect: () => setNewFolder({ dir: target, inTree }) },
       )
     }
     if (onTerminal) {
@@ -1027,6 +1075,18 @@ export const FileBrowser = memo(function FileBrowser({
       {mode === 'browse' ? <TransferList sessionId={sessionId} onMention={onMention} /> : null}
       {menu ? <ContextMenu menu={menu} onClose={closeMenu} /> : null}
       {uploadDialog}
+      {newFolder ? (
+        <NewFolderDialog
+          sessionId={sessionId}
+          dir={newFolder.dir}
+          onClose={() => setNewFolder(null)}
+          onCreated={() => {
+            if (newFolder.inTree) toggle(newFolder.dir, true)
+            refresh()
+            setNewFolder(null)
+          }}
+        />
+      ) : null}
     </div>
   )
 })

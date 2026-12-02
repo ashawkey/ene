@@ -48,6 +48,7 @@ export function TransferList({ sessionId, onMention }: { sessionId: string; onMe
   const total = active.reduce((sum, item) => sum + item.size, 0)
   const loaded = active.reduce((sum, item) => sum + item.loaded, 0)
   const saved = items.filter((item) => item.state === 'done').length
+  // Native tooltips stay outside the scrollable list and are positioned by the browser.
   return (
     <div className="transfers" role="region" aria-label="Uploads">
       <div className="transfers-head">
@@ -61,7 +62,7 @@ export function TransferList({ sessionId, onMention }: { sessionId: string; onMe
           <button type="button" className="link-btn" onClick={() => active.forEach((item) => cancelTransfer(item.id))}>Cancel all</button>
         ) : null}
         {!active.length ? (
-          <IconButton icon={X} size="sm" label="Close uploads" onClick={() => finished.forEach((item) => dismissTransfer(item.id))} />
+          <IconButton icon={X} size="sm" label="Close uploads" title="Close uploads" data-tip={undefined} onClick={() => finished.forEach((item) => dismissTransfer(item.id))} />
         ) : null}
       </div>
       <div className="transfers-list">
@@ -76,12 +77,14 @@ export function TransferList({ sessionId, onMention }: { sessionId: string; onMe
                 <span className="transfer-detail">{transferDetail(item)}</span>
               </div>
               {item.state === 'done' && item.path ? (
-                <IconButton icon={AtSign} size="sm" label={`Mention ${item.path} in message`} onClick={() => onMention(item.path!)} />
+                <IconButton icon={AtSign} size="sm" label={`Mention ${item.path} in message`} title="Mention in message" data-tip={undefined} onClick={() => onMention(item.path!)} />
               ) : null}
               <IconButton
                 icon={X}
                 size="sm"
                 label={running ? `Cancel upload of ${item.name}` : `Dismiss ${item.name}`}
+                title={running ? 'Cancel upload' : 'Dismiss upload'}
+                data-tip={undefined}
                 onClick={() => (running ? cancelTransfer(item.id) : dismissTransfer(item.id))}
               />
             </div>

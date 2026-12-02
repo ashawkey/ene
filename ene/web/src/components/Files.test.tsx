@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { ApiError, checkZip, existingUploads, fileDiff, fileLog, findFiles, listChanges, listFiles, readFile, uploadRaw } from '../lib/api'
+import { ApiError, checkZip, createFolder, existingUploads, fileDiff, fileLog, findFiles, listChanges, listFiles, readFile, uploadRaw } from '../lib/api'
 import { resetTransfers } from '../lib/transfers'
 import type { DirEntry, DirListing, GitChange, GitChanges } from '../lib/protocol'
 import { FileBrowser, FileViewer } from './Files'
@@ -16,6 +16,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
   listFiles: vi.fn(),
   readFile: vi.fn(),
   checkZip: vi.fn(),
+  createFolder: vi.fn(),
   existingUploads: vi.fn(),
   uploadRaw: vi.fn(),
 }))
@@ -374,6 +375,51 @@ const fileDrop = (...files: File[]) => ({
   dataTransfer: { types: ['Files'], items: files.map(() => ({ kind: 'file' })), files, dropEffect: 'none' },
 })
 
+describe('creating a subfolder', () => {
+  it('creates under the right-clicked directory and refreshes its children', async () => {
+    serveFolders()
+    vi.mocked(createFolder).mockImplementation(async () => {
+      vi.mocked(listFiles).mockImplementation(async (_session, path) => (
+        path === 'src' ? folder('src', [...FOLDERS.src.entries, entry('new folder', 'dir')]) : FOLDERS[path]
+      ))
+      return { path: 'src/new folder' }
+    })
+    render(<Browser />)
+    const src = await screen.findByText('src')
+    expect(src.closest('button')).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.contextMenu(src)
+    fireEvent.click(screen.getByRole('menuitem', { name: 'New subfolder…' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'New subfolder' }))
+    const name = dialog.getByRole('textbox', { name: 'Folder name' })
+    expect(name).toHaveFocus()
+    expect(dialog.getByRole('button', { name: 'Create' })).toBeDisabled()
+    fireEvent.change(name, { target: { value: 'new folder' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Create' }))
+    expect(await screen.findByText('new folder')).toBeInTheDocument()
+    expect(createFolder).toHaveBeenCalledWith('s1', 'src', 'new folder')
+    expect(src.closest('button')).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('offers creation only for directories and keeps the dialog open on conflict', async () => {
+    serveFolders()
+    vi.mocked(createFolder).mockRejectedValue(new ApiError('An item with that name already exists.', 409))
+    render(<Browser />)
+    fireEvent.contextMenu(await screen.findByText('README.md'))
+    expect(screen.queryByRole('menuitem', { name: 'New subfolder…' })).toBeNull()
+    fireEvent.contextMenu(screen.getByText('src'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'New subfolder…' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'New subfolder' }))
+    const name = dialog.getByRole('textbox', { name: 'Folder name' })
+    fireEvent.change(name, { target: { value: 'main.py' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Create' }))
+    expect(await dialog.findByRole('alert')).toHaveTextContent('An item with that name already exists.')
+    expect(name).toHaveValue('main.py')
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+})
+
 describe('file browser transfers', () => {
   it('uploads files dropped on a folder there, asking before replacing', async () => {
     serveFolders()
@@ -393,9 +439,17 @@ describe('file browser transfers', () => {
     // Finished uploads stay listed (no toast) until closed, and can be mentioned.
     const region = await screen.findByRole('region', { name: 'Uploads' })
     expect(await within(region).findByText('Uploaded 1 of 1 file')).toBeInTheDocument()
-    fireEvent.click(within(region).getByRole('button', { name: 'Mention src/new.py in message' }))
+    const mention = within(region).getByRole('button', { name: 'Mention src/new.py in message' })
+    const dismiss = within(region).getByRole('button', { name: 'Dismiss src/new.py' })
+    const close = within(region).getByRole('button', { name: 'Close uploads' })
+    // The CSS tooltip would contribute to scroll overflow around these icons.
+    expect(mention).toHaveAttribute('title', 'Mention in message')
+    expect(dismiss).toHaveAttribute('title', 'Dismiss upload')
+    expect(close).toHaveAttribute('title', 'Close uploads')
+    for (const button of [mention, dismiss, close]) expect(button).not.toHaveAttribute('data-tip')
+    fireEvent.click(mention)
     expect(onMention).toHaveBeenCalledWith('src/new.py')
-    fireEvent.click(within(region).getByRole('button', { name: 'Close uploads' }))
+    fireEvent.click(close)
     expect(screen.queryByRole('region', { name: 'Uploads' })).toBeNull()
   })
 

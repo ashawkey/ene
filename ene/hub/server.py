@@ -1851,7 +1851,7 @@ class Hub:
             response.headers["Content-Security-Policy"] = "sandbox; default-src 'none'"
             return response
 
-        # -- uploads (the only workspace writes; see ene/hub/transfers.py) ---
+        # -- uploads and empty folders (workspace writes; see ene/hub/transfers.py) ---
 
         async def stream_upload(request: Request, open_upload) -> dict:
             """Stream the raw request body into an upload from *open_upload*.
@@ -1915,11 +1915,13 @@ class Hub:
 
         @app.post("/api/sessions/{session_id}/upload")
         async def workspace_upload(
-            request: Request, session_id: str, dir: str = "", name: str = "", overwrite: str = ""
+            request: Request, session_id: str, dir: str = "", name: str = "", overwrite: str = "", folder: str = ""
         ):
-            """Save the raw body as *name* (may contain ``/``) in workspace folder *dir*."""
+            """Save a raw file body, or create a single empty folder with ``folder=1``."""
             require_csrf(request)
             workspace = session_workspace(session_id)
+            if flag(folder):
+                return await browse_call(hubtransfers.create_folder, workspace, dir, name)
             result = await stream_upload(
                 request,
                 lambda: hubtransfers.prepare_upload(workspace, dir, name, flag(overwrite)),
