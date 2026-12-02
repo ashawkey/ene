@@ -62,7 +62,7 @@ The sidebar groups every live session on the machine:
 - **Rename:** click the session name in the header; Enter saves (same as `/name <name>`), Escape cancels.
 - **Fork:** `/fork [name]` opens the new session here and switches to it; the original stays open under **Open here**.
 - **Detach:** the unlink icon in the session header or on an "Open here" sidebar row; one click. The worker keeps running.
-- **Git branch:** in a Git workspace, a header chip next to the session name shows the current branch (or short commit when detached); it refreshes after each round.
+- **Git branch:** the header chip shows the current branch (or short commit when detached) and refreshes after each round. Click **Refresh Git branch** beside the chip to check immediately after switching branches outside the Web UI.
 - **End:** the power icon on a sidebar row; click twice to confirm. Terminal-owned sessions cannot be ended from the browser.
 - **State icon:** spinner = working (model call or command); hourglass = idle in the foreground while background processes run or queued input remains; check = waiting for your input. A blue dot marks sessions that finished while you were elsewhere.
 - **Sound:** a wind chime plays when a session gets that blue dot. Toggle it with the bell icon next to the theme button; the choice is remembered per browser. Browsers allow sound only after you click or type on the page once.

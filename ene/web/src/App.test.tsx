@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import App from './App'
+import { gitBranch } from './lib/api'
 
 vi.mock('./lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./lib/api')>()),
@@ -71,6 +72,28 @@ afterEach(() => {
 })
 
 describe('App', () => {
+  it('refreshes the branch chip on demand and keeps it available after a failed request', async () => {
+    const branch = vi.mocked(gitBranch)
+    branch.mockResolvedValueOnce({ git: true, branch: 'main', detached: false })
+    signIn()
+    expect(await screen.findByRole('button', { name: 'main' })).toBeInTheDocument()
+    const refresh = screen.getByRole('button', { name: 'Refresh Git branch' })
+
+    let fail!: (error: Error) => void
+    branch.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+    fireEvent.click(refresh)
+    expect(refresh).toBeDisabled()
+    await act(async () => { fail(new Error('Network error')) })
+    expect(refresh).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'main' })).toBeInTheDocument()
+
+    branch.mockResolvedValueOnce({ git: true, branch: 'feature', detached: false })
+    fireEvent.click(refresh)
+    expect(await screen.findByRole('button', { name: 'feature' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'main' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Files, statistics, tasks, info' })).toHaveAttribute('aria-pressed', 'false')
+  })
+
   it('offers clickable conversation search options', async () => {
     signIn()
     fireEvent.click(screen.getByRole('button', { name: /^Find in conversation/ }))

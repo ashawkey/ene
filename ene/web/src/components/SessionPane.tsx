@@ -1,4 +1,4 @@
-import { CaseSensitive, ChevronDown, ChevronUp, Folder, GitBranch, History, PanelLeft, Pencil, PanelRightClose, PanelRightOpen, Regex, Search, Unlink, WholeWord, X } from 'lucide-react'
+import { CaseSensitive, ChevronDown, ChevronUp, Folder, GitBranch, History, PanelLeft, Pencil, PanelRightClose, PanelRightOpen, RefreshCw, Regex, Search, Unlink, WholeWord, X } from 'lucide-react'
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 
 import { gitBranch } from '../lib/api'
@@ -134,15 +134,18 @@ export function SessionPane({
 
   // The agent may switch branches, so re-check after each round as well.
   const [branch, setBranch] = useState<GitBranchInfo | null>(null)
+  const [branchRefresh, setBranchRefresh] = useState(0)
+  const [completedBranchRefresh, setCompletedBranchRefresh] = useState(0)
+  const branchLoading = branchRefresh !== completedBranchRefresh
   useEffect(() => {
     if (!active) return
     let cancelled = false
     gitBranch(summary.id).then(
       (info) => { if (!cancelled) setBranch(info.git && info.branch ? info : null) },
-      () => { if (!cancelled) setBranch(null) },
-    )
+      () => { /* Keep the last branch visible so the user can retry. */ },
+    ).finally(() => { if (!cancelled) setCompletedBranchRefresh(branchRefresh) })
     return () => { cancelled = true }
-  }, [active, summary.id, summary.cwd, filesRefresh])
+  }, [active, summary.id, summary.cwd, filesRefresh, branchRefresh])
 
   const openStats = useCallback(() => onInspector('stats'), [onInspector])
   const { command } = session
@@ -201,9 +204,20 @@ export function SessionPane({
                 <Folder size={12} /><span className="clamp">{basename(summary.cwd)}</span>
               </button>
               {branch ? (
-                <button type="button" className="chip chip-branch" onClick={() => onInspector('files')} data-tip={branch.detached ? 'Detached HEAD' : 'Git branch'}>
-                  <GitBranch size={12} /><span className="clamp">{branch.branch}</span>
-                </button>
+                <>
+                  <button type="button" className="chip chip-branch" onClick={() => onInspector('files')} data-tip={branch.detached ? 'Detached HEAD' : 'Git branch'}>
+                    <GitBranch size={12} /><span className="clamp">{branch.branch}</span>
+                  </button>
+                  <IconButton
+                    icon={RefreshCw}
+                    size="sm"
+                    className="branch-refresh"
+                    label="Refresh Git branch"
+                    busy={branchLoading}
+                    disabled={branchLoading}
+                    onClick={() => setBranchRefresh((value) => value + 1)}
+                  />
+                </>
               ) : null}
             </div>
           </div>
