@@ -16,6 +16,7 @@ import { Inspector, lastInspectorTab } from './Inspector'
 import { ProcessViewer } from './ProcessViewer'
 import { PromptSheet } from './PromptSheet'
 import type { TimelineHandle } from './Timeline'
+import type { TurnAction } from './TimelineItems'
 import { ResizeHandle } from './ResizeHandle'
 import { Timeline } from './Timeline'
 import { SessionIdContext } from './Markdown'
@@ -144,6 +145,8 @@ export function SessionPane({
   }, [active, summary.id, summary.cwd, filesRefresh])
 
   const openStats = useCallback(() => onInspector('stats'), [onInspector])
+  const { command } = session
+  const runTurn = useCallback((action: TurnAction, at: number) => { command(`/${action} --reply ${at}`) }, [command])
   const jumpRound = useCallback((round: RoundStats) => {
     timeline.current?.scrollToRound(round)
     if (window.matchMedia?.('(max-width: 1100px)').matches) onInspector(null)
@@ -288,7 +291,7 @@ export function SessionPane({
           findStep={findStep}
           onFindStatus={setFindStatus}
           onOpenFile={openFile}
-          onOpenStats={openStats}
+          onTurn={connected ? runTurn : undefined}
           onLoadOlder={session.loadOlder}
         />
         </OpenProcessContext.Provider>

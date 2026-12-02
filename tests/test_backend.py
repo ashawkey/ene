@@ -2423,17 +2423,49 @@ def test_inbox_round_is_not_user_input(monkeypatch, tmp_path):
         store = agent._session_store
         assert store._summary_from_head()["last_user_message"] == "build it"
         rounds = [c for c in store.candidates() if not c["current"]]
-        assert [(c["prompt"], c["inbox"]) for c in rounds] == [
-            ("build it", False),
-            ("↻ 1 job finished", True),
-        ]
+        # Notification rounds are not user turns: /rewind and /fork skip them.
+        assert [c["prompt"] for c in rounds] == ["build it"]
+    finally:
+        agent.close()
 
-        # Rewinding past a notification round leaves the editor alone.
-        agent._rewind_draft = None
-        agent._restore_candidate_draft(rounds[-1])
-        assert agent._rewind_draft is None
-        agent._restore_candidate_draft(rounds[0])
-        assert agent._rewind_draft == "build it"
+
+def test_retry_drops_later_rounds_and_resends_the_prompt(monkeypatch, tmp_path):
+    agent, requests = _inbox_agent(
+        monkeypatch, tmp_path,
+        [Message.assistant("first"), Message.assistant("noted"), Message.assistant("again")],
+    )
+    try:
+        agent.input_broker.submit("build it", source="terminal")
+        agent._process_next_submission()
+        reply = agent.context.messages[-1]
+        agent.input_broker.post_event("job finished", "process:1")
+        agent._process_next_submission()
+
+        agent._dispatch_command(f"/retry --reply {reply.created_at}")
+
+        texts = [message.text for message in agent.context.messages]
+        assert texts == ["build it", "again"]
+        assert agent.round_id == 1
+        # The retried prompt reached the model without the dropped rounds.
+        assert [m.text for m in requests[-1].messages if m.role != "system"] == ["build it"]
+    finally:
+        agent.close()
+
+
+def test_retry_without_a_reply_retries_the_latest_prompt(monkeypatch, tmp_path):
+    agent, _requests = _inbox_agent(
+        monkeypatch, tmp_path,
+        [Message.assistant("one"), Message.assistant("two"), Message.assistant("two again")],
+    )
+    try:
+        for prompt in ("first", "second"):
+            agent.input_broker.submit(prompt, source="terminal")
+            agent._process_next_submission()
+
+        agent._dispatch_command("/retry")
+
+        assert [m.text for m in agent.context.messages] == ["first", "one", "second", "two again"]
+        assert agent.round_id == 2
     finally:
         agent.close()
 

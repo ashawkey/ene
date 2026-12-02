@@ -438,3 +438,69 @@ def test_no_file_changes_only_offers_conversation_rewind(tmp_path: Path):
         "2. Cancel",
     ]
     assert len(agent.context.messages) == 3
+
+
+def _answer_second_round(agent) -> Message:
+    """Close round 2 with a timed reply, as the Web UI's buttons name it."""
+    reply = Message.assistant("floats handled")
+    reply.created_at = 1700000000.125
+    agent.context.messages.append(reply)
+    agent.save_session(reason="round")
+    return reply
+
+
+def test_rewind_to_a_reply_skips_the_picker(tmp_path: Path):
+    agent, work, console = _build(tmp_path, ["1."])
+    reply = _answer_second_round(agent)
+
+    agent._cmd_rewind(f"/rewind --reply {reply.created_at}")
+
+    # Only the mode question: the reply names its turn.
+    assert console.prompt_messages == ["Choose rewind mode"]
+    assert len(agent.context.messages) == 1
+    assert agent._rewind_draft == "make the parser handle floats and drop util"
+    assert (work / "parser.py").read_text() == "def parse():\n    return 1\n"
+
+
+def test_fork_through_a_reply_keeps_its_round_and_leaves_the_editor_empty(tmp_path: Path):
+    agent, _, console = _build(tmp_path, [])
+    reply = _answer_second_round(agent)
+    launched = []
+    agent._fork_launcher = lambda session_id, name, draft: (
+        launched.append((session_id, name, draft)) or "alt"
+    )
+
+    agent._cmd_fork(f"/fork --reply {reply.created_at} alt")
+
+    assert console.prompts == []
+    assert launched == [("fork", "alt", "")]
+    fork = SessionStore(tmp_path / "sessions", "fork").materialize()
+    assert [m.text for m in fork["messages"]][-1] == "floats handled"
+    assert fork["round_id"] == 2
+
+
+def test_unknown_reply_changes_nothing(tmp_path: Path):
+    agent, _, console = _build(tmp_path, [])
+    _answer_second_round(agent)
+
+    agent._cmd_rewind("/rewind --reply 12.5")
+    agent._cmd_fork("/fork --reply 12.5")
+
+    assert console.prompts == []
+    assert "not part of this conversation" in console.text
+    assert len(agent.context.messages) == 4
+    assert not (tmp_path / "sessions" / "fork").exists()
+
+
+def test_inbox_rounds_are_not_turns(tmp_path: Path):
+    agent, _, console = _build(tmp_path, [" 1.", "4."])
+    agent.round_id = 3
+    agent.context.messages += [Message.assistant("done"), Message.inbox("job finished")]
+    agent.save_session(reason="round")
+
+    agent._cmd_rewind()
+
+    picker = console.prompts[0]
+    assert len(picker) == 2
+    assert "make the parser handle floats" in picker[0]
+    assert all("job finished" not in option for option in picker)

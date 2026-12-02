@@ -81,7 +81,7 @@ The sidebar groups every live session on the machine:
 - **Message times:** each message and notification shows when it was sent (replies: when they started), with the date for earlier days; hover for the full time. Sessions saved before message timestamps existed show none.
 - **Reasoning:** folded; while streaming it previews the newest lines. Unfold it at any time to read the whole thought so far.
 - **Links:** web URLs open in a new tab. File paths in replies (for example `src/app.py:42`) open in the file viewer; only paths that resolve to a readable file become links. Only the display changes, never the reply text.
-- **Round summary:** next to the copy button under the reply that ends a round, a chip shows its time split into model and tool time, mean time to first token (TTFT), output speed (tokens/s), tokens, cache hit rate, and tool calls; click it for statistics.
+- **Round summary:** after the time under the reply that ends a round, a line shows its time split into model and tool time, mean time to first token (TTFT), output speed (tokens/s), tokens, cache hit rate, and tool calls. The context ring in the header opens full statistics.
 - **Diffs:** click the file name to open the file.
 - **Images:** a `read_image` call shows a thumbnail; click it to open the image in the file viewer. Unreadable or unsupported images show only the text result.
 - **Reply images:** Markdown images with a local raster path (for example `![plot](out/fig.png)`) render inline. Remote, SVG, or unreadable images show their alt text.
@@ -91,6 +91,7 @@ The sidebar groups every live session on the machine:
   - Click the **Match case**, **Whole word**, or **Regex** icons next to the search box (or press Alt+C / Alt+W / Alt+R). With all three off, search matches plain text and ignores case. The options are remembered.
   - **U** includes user messages; **A** includes model replies. Both are on by default. Turn one off to search only the other, or turn both off to exclude all messages.
   - The history button loads earlier messages so they are searched too.
+- **Reply actions:** beside each finished reply's copy button, **Retry**, **Rewind**, and **Fork** run `/retry`, `/rewind`, and `/fork` for that reply's turn without a picker. Fork keeps the conversation through that reply. They are hidden while the agent is working.
 - **Questions:** long choice lists (such as `/fork` and `/rewind`) scroll inside the question panel. Click a choice or press its number key (when the composer is empty); Escape dismisses.
 
 ### Composer

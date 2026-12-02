@@ -11,16 +11,20 @@ import {
   Cpu,
   FileDiff,
   Gauge,
+  GitFork,
   Hourglass,
   Info,
   Layers,
   Monitor,
+  RotateCcw,
   ScrollText,
   Terminal,
   Timer,
   TriangleAlert,
+  Undo2,
   Wrench,
 } from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { createContext, memo, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
@@ -148,23 +152,40 @@ export const UserMessage = memo(function UserMessage({ item }: { item: ItemOf<'u
   )
 })
 
+/** Conversation commands a reply offers; each runs `/<action> --reply <reply time>`. */
+export type TurnAction = 'retry' | 'rewind' | 'fork'
+
+const TURN_ACTIONS: Array<{ action: TurnAction; icon: LucideIcon; label: string }> = [
+  { action: 'retry', icon: RotateCcw, label: 'Retry: drop this turn and send its prompt again (/retry)' },
+  { action: 'rewind', icon: Undo2, label: 'Rewind to the prompt of this turn (/rewind)' },
+  { action: 'fork', icon: GitFork, label: 'Fork the conversation through this turn (/fork)' },
+]
+
 export const AssistantMessage = memo(function AssistantMessage({
   item,
   round,
-  onOpenStats,
+  onTurn,
 }: {
   item: ItemOf<'assistant'>
   round?: RoundStats
-  onOpenStats?: () => void
+  /** Absent while the agent is working: the commands act on settled turns. */
+  onTurn?: (action: TurnAction, at: number) => void
 }) {
+  // Replies saved without a time cannot be named to the agent.
+  const at = item.at ?? null
   return (
     <div className={`assistant ${item.streaming ? 'streaming' : ''}`}>
       <Markdown text={item.text} streaming={item.streaming} />
       {!item.streaming && (item.text || round) ? (
         <div className="reply-foot">
           {item.text ? <CopyButton text={item.text} label="Copy reply" /> : null}
+          {onTurn && at !== null ? TURN_ACTIONS.map(({ action, icon: Icon, label }) => (
+            <button key={action} type="button" className="copy-btn" aria-label={label} data-tip={label} onClick={() => onTurn(action, at)}>
+              <Icon size={14} />
+            </button>
+          )) : null}
           {item.text ? <MessageTime item={item} className="reply-time" /> : null}
-          {round ? <RoundChip round={round} onOpen={onOpenStats} /> : null}
+          {round ? <RoundChip round={round} /> : null}
         </div>
       ) : null}
     </div>
@@ -471,10 +492,11 @@ export function roundTokens(round: RoundStats) {
   return round.input_tokens + round.output_tokens
 }
 
-export const RoundChip = memo(function RoundChip({ round, onOpen }: { round: RoundStats; onOpen?: () => void }) {
+/** A round's statistics, shown as plain text beside the reply time. */
+export const RoundChip = memo(function RoundChip({ round }: { round: RoundStats }) {
   const hit = round.input_tokens > 0 ? round.cached_tokens / round.input_tokens : 0
   return (
-    <button type="button" className={`round-chip ${round.cancelled ? 'cancelled' : ''}`} onClick={onOpen} data-tip="Round statistics">
+    <span className="round-chip">
         <span><Timer size={12} />{duration(round.duration)}</span>
         {round.model_calls ? <span><Cpu size={12} />model {duration(round.model_time)}</span> : null}
         {round.tool_calls ? (
@@ -488,7 +510,7 @@ export const RoundChip = memo(function RoundChip({ round, onOpen }: { round: Rou
         <span><Coins size={12} />↑{compactNumber(round.input_tokens)} ↓{compactNumber(round.output_tokens)}</span>
         {round.input_tokens > 0 ? <span className="muted">{Math.round(hit * 100)}% cached</span> : null}
         {round.cancelled ? <span className="fail">stopped</span> : null}
-    </button>
+    </span>
   )
 })
 

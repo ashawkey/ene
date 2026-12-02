@@ -18,6 +18,7 @@ import {
   ToolCall,
   UserMessage,
 } from './TimelineItems'
+import type { TurnAction } from './TimelineItems'
 import { OpenFileContext } from './Markdown'
 import { Empty, Spinner } from './ui'
 
@@ -92,7 +93,7 @@ export const Timeline = memo(function Timeline({
   findStep = 0,
   onFindStatus,
   onOpenFile,
-  onOpenStats,
+  onTurn,
   onLoadOlder,
   memoryKey,
 }: {
@@ -108,7 +109,8 @@ export const Timeline = memo(function Timeline({
   findStep?: number
   onFindStatus?: (status: FindStatus) => void
   onOpenFile: (path: string) => void
-  onOpenStats: () => void
+  /** Run a turn command on a reply; omitted when the commands are unavailable. */
+  onTurn?: (action: TurnAction, at: number) => void
   /** Request the page of history before the oldest loaded item. */
   onLoadOlder?: () => void
 }) {
@@ -367,19 +369,21 @@ export const Timeline = memo(function Timeline({
   })
   useEffect(() => { onFindStatus?.(status) }, [status, onFindStatus])
 
+  // Turn commands act on settled conversation, not on a round in flight.
+  const turn = live ? undefined : onTurn
   const renderItem = useCallback((item: TimelineItem, isLive: boolean, round?: RoundStats) => {
     switch (item.kind) {
       case 'user': return <UserMessage item={item} />
-      case 'assistant': return <AssistantMessage item={item} round={round} onOpenStats={onOpenStats} />
+      case 'assistant': return <AssistantMessage item={item} round={round} onTurn={turn} />
       case 'thinking': return <Thinking item={item} />
       case 'tool': return <ToolCall item={item} live={isLive} onOpenFile={onOpenFile} />
       case 'diff': return <DiffCard diff={item} onOpenFile={onOpenFile} />
       case 'output': return <Output item={item} />
       case 'command': return <CommandOutput item={item} />
       case 'notice': return <Notice item={item} />
-      case 'round': return <div className="reply-foot"><RoundChip round={item.round} onOpen={onOpenStats} /></div>
+      case 'round': return <div className="reply-foot"><RoundChip round={item.round} /></div>
     }
-  }, [onOpenFile, onOpenStats])
+  }, [onOpenFile, turn])
 
   const mark = (key: string) => (currentKey === key ? 'current' : '')
 

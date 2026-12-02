@@ -75,7 +75,7 @@ The agent never blocks waiting for background work. Notifications queue in an in
 - The inbox keeps at most 50 events per source and 200 overall. Overflow counts are bounded and may be grouped under `[other sources]` to fit a delivery.
 - JSONL objects larger than 8 KiB arrive as `process_output_file` notifications. Read their `path` for the complete JSON, saved under `.ene/processes/`. Lines over 1 MiB produce an explicit size-limit notice; the process log may contain more, subject to its own limit.
 - JSON notification files have a separate 100 MiB budget per process. Once exhausted, large objects produce a storage-limit notice; small objects still arrive normally.
-- Delivered notifications are inbox messages, not user prompts: `/context inbox` lists them, and `/rewind` to a notification round leaves the editor empty.
+- Delivered notifications are inbox messages, not user prompts: `/context inbox` lists them, and `/rewind`, `/fork`, and `/retry` treat notification rounds as part of the preceding user turn.
 - Keep `pattern` simple; it runs on every output line.
 - A line rewritten with carriage returns, such as a progress bar, notifies with its final redraw.
 - Starting or resuming a session stops managed processes and discards queued notifications. `/fork` leaves the current session's processes running.

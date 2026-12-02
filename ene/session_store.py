@@ -17,7 +17,9 @@ from typing import Any
 
 from filelock import FileLock
 
+from ene.context import SUMMARY_MARKER
 from ene.messages import Message
+from ene.utils.presence import PEER_NOTICE
 from ene.utils.persistence import (
     append_jsonl,
     atomic_write_json,
@@ -790,12 +792,76 @@ class SessionStore:
         message = self._round_opener(revision_id)
         return " ".join(message.display.split()) if message is not None else ""
 
-    def _round_opener(self, revision_id: str) -> Message | None:
-        """Last user input or delivered notification in a revision."""
-        for message_id in reversed(self.revisions[revision_id]["messageIds"]):
+    def _round_opener(self, revision_id: str, before_id: str | None = None) -> Message | None:
+        """The user input or delivered notification that opened a revision's round.
+
+        With *before_id* (the state before the round), this is the first such
+        message the round added, so input steered in mid-round does not count;
+        without it, the revision's last one.
+        """
+        message_ids = self.revisions[revision_id]["messageIds"]
+        if before_id is not None:
+            earlier = set(self.revisions[before_id]["messageIds"])
+            added = [
+                message for message_id in message_ids
+                if message_id not in earlier
+                and (message := self.messages.get(message_id)) is not None
+                and message.is_user
+            ]
+            opener = next((
+                message for message in added
+                if (message.is_user_input or message.is_inbox)
+                and message.text != PEER_NOTICE
+                and not message.text.startswith(SUMMARY_MARKER)
+            ), None)
+            # A /continue round adds no input. Only a compaction that folded
+            # the opener into its summary falls back to the latest input.
+            if opener is not None or not any(
+                message.text.startswith(SUMMARY_MARKER) for message in added
+            ):
+                return opener
+        for message_id in reversed(message_ids):
             message = self.messages.get(message_id)
             if message is not None and (message.is_user_input or message.is_inbox):
                 return message
+        return None
+
+    def reply_round(self, created_at: float, revision_id: str | None = None) -> str | None:
+        """Round revision on *revision_id*'s branch that ended with the reply created at *created_at*.
+
+        Replies are identified by their creation time, which clients receive
+        with every ``assistant_message`` event. The answer is the ``round``
+        revision closing the round where the reply first appears; None when
+        the reply is not on the branch or predates this session's rounds
+        (history a fork inherited).
+        """
+        revision_id = revision_id or self.head_id
+        if revision_id is None or revision_id not in self.revisions:
+            return None
+        matches = {
+            message_id
+            for message_id, message in self.messages.items()
+            if message.is_assistant
+            and message.created_at is not None
+            and abs(message.created_at - created_at) < 0.001
+        }
+        if not matches:
+            return None
+        chain = self.revision_ancestors(revision_id)[::-1]
+        first = next(
+            (index for index, revision_id in enumerate(chain)
+             if matches.intersection(self.revisions[revision_id]["messageIds"])),
+            None,
+        )
+        if first is None or self.revisions[chain[first]]["reason"] == "initial":
+            return None
+        round_id = self.revisions[chain[first]]["state"].get("round_id", 0)
+        for revision_id in chain[first:]:
+            revision = self.revisions[revision_id]
+            if revision["state"].get("round_id", 0) != round_id:
+                return None
+            if revision["reason"] == "round":
+                return revision_id
         return None
 
     def revision_ancestors(self, revision_id: str) -> list[str]:
@@ -808,13 +874,14 @@ class SessionStore:
         return chain
 
     def candidates(self) -> list[dict[str, Any]]:
-        """Return prompt boundaries in chronological order, followed by the head.
+        """Return user-prompt boundaries in chronological order, followed by the head.
 
         A round revision is the state *after* its user prompt was answered.  A
         useful rewind point is the earlier state just before that prompt, so the
         picker labels the boundary with the prompt and the files changed while
         answering it.  Intermediate same-round snapshots (for example before
-        compaction) are skipped when finding that boundary.
+        compaction) are skipped when finding that boundary.  Rounds that
+        delivered inbox notifications have no user prompt and are not listed.
         """
         result = []
         for source_id in self.revision_order:
@@ -830,9 +897,11 @@ class SessionStore:
                 target_id = self.revisions[target_id]["parentId"]
             if target_id is None:
                 continue
+            opener = self._round_opener(source_id, target_id)
+            if opener is None or not opener.is_user_input:
+                continue
 
             target = self.revisions[target_id]
-            opener = self._round_opener(source_id)
             deltas = self.code_delta(
                 target.get("codeRevisionId"), source.get("codeRevisionId")
             )
@@ -844,9 +913,9 @@ class SessionStore:
                 "created_at": target["createdAt"],
                 "messages": len(target["messageIds"]),
                 "new_messages": len(source["messageIds"]) - len(target["messageIds"]),
-                "prompt": " ".join(opener.display.split()) if opener is not None else "",
-                # A notification round has no user prompt to restore for editing.
-                "inbox": opener is not None and opener.is_inbox,
+                "prompt": " ".join(opener.display.split()),
+                # The exact prompt, for the editor or a retry.
+                "text": opener.display,
                 "files": len(deltas),
                 "code_revision_id": target.get("codeRevisionId"),
                 "current": False,
@@ -863,7 +932,7 @@ class SessionStore:
                 "messages": len(head["messageIds"]),
                 "new_messages": 0,
                 "prompt": "",
-                "inbox": False,
+                "text": "",
                 "files": 0,
                 "code_revision_id": head.get("codeRevisionId"),
                 "current": True,

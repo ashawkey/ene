@@ -36,7 +36,6 @@ type Mode = 'chat' | 'log'
 
 const LINES_PER_BLOCK = 400
 const PIN_DISTANCE = 80
-const noop = () => {}
 
 /**
  * Full output of one managed process. Subagents (processes that record agent
@@ -237,7 +236,6 @@ function ChatView({
           active
           handle={handle}
           onOpenFile={onOpenFile}
-          onOpenStats={noop}
         />
       )}
       {result ? (

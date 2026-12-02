@@ -43,7 +43,6 @@ function setup() {
     active: true,
     handle: createRef<TimelineHandle>(),
     onOpenFile: () => {},
-    onOpenStats: () => {},
   }
   // Mount empty so the geometry is in place before the first follow.
   const result = render(<Timeline view={viewWith(0)} {...props} />)
@@ -109,7 +108,6 @@ describe('Timeline history', () => {
     active: true,
     handle: createRef<TimelineHandle>(),
     onOpenFile: () => {},
-    onOpenStats: () => {},
     onLoadOlder: () => {},
   }
   const order = (container: HTMLElement) =>
@@ -130,6 +128,61 @@ describe('Timeline history', () => {
   })
 })
 
+describe('turn actions', () => {
+  const items: TimelineItem[] = [
+    { kind: 'user', key: 'u1', seq: 1, ts: 0, at: 10, text: 'go', source: 'web', steer: false },
+    { kind: 'assistant', key: 'a2', seq: 2, ts: 0, at: 12.5, text: 'done', streaming: false },
+    { kind: 'assistant', key: 'a3', seq: 3, ts: 0, at: null, text: 'saved without a time', streaming: false },
+  ]
+  const show = (operationId: string | null, onTurn = vi.fn()) => {
+    const { container } = render(
+      <Timeline
+        view={{ ...initialView(), items, operationId }}
+        active
+        handle={createRef<TimelineHandle>()}
+        onOpenFile={() => {}}
+        onTurn={onTurn}
+      />,
+    )
+    return { container, onTurn }
+  }
+
+  it('names the reply by its time', () => {
+    const { container, onTurn } = show(null)
+    const buttons = (label: string) => container.querySelectorAll<HTMLElement>(`[aria-label^="${label}"]`)
+    expect(buttons('Retry')).toHaveLength(1)
+    buttons('Retry')[0].click()
+    buttons('Rewind')[0].click()
+    buttons('Fork')[0].click()
+    expect(onTurn.mock.calls).toEqual([['retry', 12.5], ['rewind', 12.5], ['fork', 12.5]])
+  })
+
+  it('hides them while the agent is working', () => {
+    const { container } = show('op')
+    expect(container.querySelectorAll('[aria-label^="Retry"]')).toHaveLength(0)
+  })
+
+  it('shows round statistics as text, not a button', () => {
+    const round = {
+      id: 'r1', index: 1, kind: 'user', model: 'm', prompt: 'go', started_at: 10, ended_at: 13, duration: 3,
+      start_seq: 1, input_tokens: 100, output_tokens: 20, cached_tokens: 50, reasoning_tokens: 0,
+      context_tokens: 0, context_limit: 0, tool_calls: 0, tool_failures: 0, edits: 0, cancelled: false,
+      model_calls: 1, model_time: 3, tool_time: 0, ttft: null, tps: null,
+    }
+    const { container } = render(
+      <Timeline
+        view={{ ...initialView(), items: [...items.slice(0, 2), { kind: 'round', key: 'r', seq: 3, ts: 0, round }] }}
+        active
+        handle={createRef<TimelineHandle>()}
+        onOpenFile={() => {}}
+      />,
+    )
+    const stats = container.querySelector('.reply-foot .round-chip')!
+    expect(stats.tagName).toBe('SPAN')
+    expect(stats.textContent).toContain('50% cached')
+  })
+})
+
 describe('message times', () => {
   it('shows a time only for messages that have one', () => {
     const items: TimelineItem[] = [
@@ -143,7 +196,6 @@ describe('message times', () => {
         active
         handle={createRef<TimelineHandle>()}
         onOpenFile={() => {}}
-        onOpenStats={() => {}}
       />,
     )
     expect(container.querySelectorAll('.msg-time')).toHaveLength(0)
@@ -176,7 +228,6 @@ describe('conversation find', () => {
       handle: createRef<TimelineHandle>(),
       onFindStatus: ({ index, count }: { index: number; count: number }) => statuses.push({ index, count }),
       onOpenFile: () => {},
-      onOpenStats: () => {},
     }
     const pattern = /parser/gi
     const { container, rerender } = render(<Timeline {...props} find={pattern} findStep={0} />)

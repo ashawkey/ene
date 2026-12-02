@@ -3,6 +3,7 @@
 import os
 import shutil
 import time
+import uuid
 from dataclasses import asdict
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from ene.context import (
 )
 from ene.personas import get_persona
 from ene.session_store import SessionStore
+from ene.utils.io import UserSubmission
 from ene.utils.rewind import CheckoutPlan
 
 _OP_STYLES = {"create": "green", "modify": "yellow", "delete": "red"}
@@ -28,15 +30,6 @@ _REASON_LABELS = {
     "code-rewind": "(after code rewind)",
     "resume": "(before resuming another session)",
 }
-
-
-def _draft_note(candidate: dict, rest: str = "") -> str:
-    """Closing note after a rewind or fork, naming what reached the editor."""
-    if candidate.get("inbox"):
-        lead = "The selected round was an inbox notification; nothing was placed in the editor"
-    else:
-        lead = "The selected prompt is ready to edit"
-    return f"{lead}; {rest}" if rest else f"{lead}."
 
 
 def _reason_label(reason: str) -> str:
@@ -230,34 +223,140 @@ class SessionMixin:
         else:
             self.console.system("Session name cleared.")
 
-    def _cmd_rewind(self):
-        """Move to the checkpoint before a prompt; subsequent work branches."""
+    def _turn_command_ready(self, action: str) -> bool:
+        """Whether a session exists to move through; *action* names the command."""
         if not self._session_id or not self.changes or self._session_store is None:
-            self.console.warn("Rewind is only available in interactive chat mode with a session.")
+            self.console.warn(
+                f"{action} is only available in interactive chat mode with a session."
+            )
+            return False
+        return True
+
+    def _checkpoint(self, reason: str) -> bool:
+        try:
+            self.save_session(self._session_id, reason=reason)
+        except Exception as e:
+            self.console.error(f"Could not checkpoint current state: {e}")
+            return False
+        return True
+
+    def _reply_target(self, raw: str) -> tuple[float | None, str, bool]:
+        """Split ``/<cmd> [--reply <time>] [rest]`` into the reply time and the rest.
+
+        The Web UI names a reply by its ``created_at``. The last item is false
+        when ``--reply`` is not followed by a time.
+        """
+        parts = raw.split(maxsplit=1)
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        words = rest.split(maxsplit=2)
+        if not words or words[0] != "--reply":
+            return None, rest, True
+        try:
+            created_at = float(words[1])
+        except (IndexError, ValueError):
+            return None, rest, False
+        return created_at, words[2].strip() if len(words) > 2 else "", True
+
+    def _reply_round(self, created_at: float) -> str | None:
+        """The round revision that ended with the reply, or None after reporting why."""
+        revision_id = self._session_store.reply_round(created_at, self._session_revision_id)
+        if revision_id is None:
+            self.console.warn(
+                "That reply is not part of this conversation's saved rounds."
+            )
+        return revision_id
+
+    def _branch_turns(self) -> list[dict]:
+        """User-prompt boundaries on the current branch, oldest first.
+
+        A ``/continue`` round shares its prompt's boundary; it is listed once.
+        """
+        store = self._session_store
+        chain = set(store.revision_ancestors(self._session_revision_id))
+        turns: dict[str, dict] = {}
+        for candidate in store.candidates():
+            if not candidate["current"] and candidate["source_id"] in chain:
+                turns.setdefault(candidate["id"], candidate)
+        return list(turns.values())
+
+    def _turn_for_reply(self, created_at: float | None) -> tuple[dict | None, int]:
+        """The user turn a reply answered (the latest turn without one).
+
+        Returns the turn and how many later turns moving before it drops;
+        notification rounds since that prompt belong to its turn.
+        """
+        turns = self._branch_turns()
+        if created_at is not None:
+            source_id = self._reply_round(created_at)
+            if source_id is None:
+                return None, 0
+            store = self._session_store
+            limit = store.revisions[source_id]["state"].get("round_id", 0)
+            earlier = [
+                turn for turn in turns
+                if store.revisions[turn["source_id"]]["state"].get("round_id", 0) <= limit
+            ]
+            if not earlier:
+                self.console.warn("No user prompt of this session precedes that reply.")
+                return None, 0
+            return earlier[-1], len(turns) - len(earlier)
+        return (turns[-1], 0) if turns else (None, 0)
+
+    def _restorable(self, target_id: str, target: dict) -> bool:
+        """Restoring fails on a persona that no longer exists; check before moving anything."""
+        saved_persona = target.get("persona")
+        if saved_persona:
+            try:
+                get_persona(saved_persona, personas=self.personas, allow_prefix=False)
+            except ValueError as e:
+                self.console.error(f"Cannot rewind to revision {target_id[:10]}: {e}")
+                return False
+        return True
+
+    def _checkout_turn(self, target_id: str, target: dict, plan: CheckoutPlan, *, code: bool) -> None:
+        """Restore the conversation at *target_id*, and its files when *code*, then redraw."""
+        if code:
+            self._apply_code_plan(plan, target_id)
+            data = self._session_store.checkout(target_id)
+            self._session_revision_id = target_id
+            self._restore_session_data(data)
+        else:
+            self._restore_session_data(target)
+            self._session_revision_id = target_id
+            self.save_session(self._session_id, reason="conversation-rewind")
+        self.console.reset_timeline()
+        self._replay_context()
+
+    def _cmd_rewind(self, raw: str = "/rewind"):
+        """Move to the checkpoint before a prompt; subsequent work branches.
+
+        ``/rewind --reply <time>`` goes straight to the prompt that reply answered.
+        """
+        if not self._turn_command_ready("Rewind"):
+            return
+        created_at, _, valid = self._reply_target(raw)
+        if not valid:
+            self.console.warn("Usage: /rewind [--reply <time>]")
+            return
+        if not self._checkpoint("pre-rewind"):
             return
 
         store = self._session_store
-        try:
-            self.save_session(self._session_id, reason="pre-rewind")
-        except Exception as e:
-            self.console.error(f"Could not checkpoint current state: {e}")
-            return
-
-        candidates = store.candidates()
-        if not any(not candidate["current"] for candidate in candidates):
-            self.console.system("No earlier revisions to rewind to.")
-            return
-
-        candidate = self._pick_revision(candidates)
-        if candidate is None:
-            self.console.system("Rewind cancelled.")
-            return
+        if created_at is not None:
+            candidate, _ = self._turn_for_reply(created_at)
+            if candidate is None:
+                return
+        else:
+            candidates = store.candidates()
+            if not any(not candidate["current"] for candidate in candidates):
+                self.console.system("No earlier prompts to rewind to.")
+                return
+            candidate = self._pick_revision(candidates)
+            if candidate is None:
+                self.console.system("Rewind cancelled.")
+                return
 
         target_id = candidate["id"]
-        if candidate["current"]:
-            self.console.system("That revision is already checked out.")
-            return
-
         target = store.materialize(target_id)
         plan = self.changes.plan_checkout(target.get("code_revision_id"))
         self._print_rewind_preview(target_id, target, plan, candidate["prompt"])
@@ -278,63 +377,105 @@ class SessionMixin:
             )
             return
 
-        # Restoring fails on a persona that no longer exists; find out before
-        # files or the durable head move, not halfway through the rewind.
-        saved_persona = target.get("persona")
-        if mode != "code" and saved_persona:
-            try:
-                get_persona(saved_persona, personas=self.personas, allow_prefix=False)
-            except ValueError as e:
-                self.console.error(f"Cannot rewind to revision {target_id[:10]}: {e}")
-                return
-
-        if mode == "both":
-            self._apply_code_plan(plan, target_id)
-            data = store.checkout(target_id)
-            self._session_revision_id = target_id
-            self._restore_session_data(data)
-        else:
-            self._restore_session_data(target)
-            self._session_revision_id = target_id
-            self.save_session(self._session_id, reason="conversation-rewind")
-
-        self._restore_candidate_draft(candidate)
-        self.console.reset_timeline()
-        self._replay_context()
+        if not self._restorable(target_id, target):
+            return
+        self._checkout_turn(target_id, target, plan, code=mode == "both")
+        self._set_rewind_draft(candidate["text"])
         self.console.system(
             f"Checked out revision {self._session_revision_id[:10]} at round {self.round_id}. "
-            + _draft_note(candidate, "new work will branch from here.")
+            "The selected prompt is ready to edit; new work will branch from here."
         )
 
-    def _cmd_fork(self, raw: str) -> None:
-        """Start a new session at an earlier prompt boundary."""
-        if not self._session_id or not self.changes or self._session_store is None:
-            self.console.warn("Fork is only available in interactive chat mode with a session.")
+    def _cmd_retry(self, raw: str = "/retry") -> None:
+        """Drop the latest turn (or the one a reply answered) and send its prompt again."""
+        if not self._turn_command_ready("Retry"):
+            return
+        created_at, rest, valid = self._reply_target(raw)
+        if not valid or rest:
+            self.console.warn("Usage: /retry [--reply <time>]")
+            return
+        if not self._checkpoint("pre-rewind"):
             return
 
-        parts = raw.split(maxsplit=1)
-        requested_name = parts[1].strip() if len(parts) > 1 else ""
+        candidate, later = self._turn_for_reply(created_at)
+        if candidate is None:
+            if created_at is None:
+                self.console.system("There is no prompt to retry yet.")
+            return
+
+        target_id = candidate["id"]
+        target = self._session_store.materialize(target_id)
+        plan = self.changes.plan_checkout(target.get("code_revision_id"))
+        dropped = f" and {later} later prompt(s)" if later else ""
+        prompt = _shorten(candidate["prompt"], self.REWIND_PROMPT_WIDTH)
+        code = False
+        if plan and not plan.dirty and not plan.skipped:
+            choices = [
+                f"1. Revert {plan.files} file(s) (+{plan.added} / -{plan.removed}) and retry",
+                "2. Retry, keeping the files as they are",
+                "3. Cancel",
+            ]
+            picked = self.console.select(
+                message=f"Retry “{prompt}”{dropped}: revert the files it changed?",
+                choices=choices,
+            )
+            if picked is None or picked == choices[2]:
+                self.console.system("Retry cancelled.")
+                return
+            code = picked == choices[0]
+        elif later:
+            choices = [f"1. Drop {later} later prompt(s) and retry", "2. Cancel"]
+            picked = self.console.select(message=f"Retry “{prompt}”?", choices=choices)
+            if picked != choices[0]:
+                self.console.system("Retry cancelled.")
+                return
+
+        if not self._restorable(target_id, target):
+            return
+        self._checkout_turn(target_id, target, plan, code=code)
+        if plan.dirty or plan.skipped:
+            self.console.system(
+                "Files were left as they are: some changed on disk or were not backed up."
+            )
+        self._process_query(UserSubmission(candidate["text"], "retry", uuid.uuid4().hex))
+
+    def _cmd_fork(self, raw: str) -> None:
+        """Start a new session at an earlier prompt boundary.
+
+        ``/fork --reply <time> [name]`` forks the conversation through that
+        reply's round instead, with an empty editor.
+        """
+        if not self._turn_command_ready("Fork"):
+            return
+
+        created_at, requested_name, valid = self._reply_target(raw)
+        if not valid:
+            self.console.warn("Usage: /fork [--reply <time>] [name]")
+            return
         source_store = self._session_store
         source_id = self._session_id
         source_name = getattr(self, "session_name", "")
-        try:
-            self.save_session(source_id, reason="pre-fork")
-        except Exception as exc:
-            self.console.error(f"Could not checkpoint current state: {exc}")
+        if not self._checkpoint("pre-fork"):
             return
 
         source_data = source_store.materialize()
-        candidates = source_store.candidates()
-        if not any(not candidate["current"] for candidate in candidates):
-            self.console.system("No earlier revisions to fork from.")
-            return
+        if created_at is not None:
+            target_id = self._reply_round(created_at)
+            if target_id is None:
+                return
+            draft = ""
+        else:
+            candidates = source_store.candidates()
+            if not any(not candidate["current"] for candidate in candidates):
+                self.console.system("No earlier prompts to fork from.")
+                return
+            candidate = self._pick_revision(candidates, action="fork")
+            if candidate is None:
+                self.console.system("Fork cancelled.")
+                return
+            target_id, draft = candidate["id"], candidate["text"]
 
-        candidate = self._pick_revision(candidates, action="fork")
-        if candidate is None:
-            self.console.system("Fork cancelled.")
-            return
-
-        target = source_store.materialize(candidate["id"])
+        target = source_store.materialize(target_id)
         target.pop("revision_id", None)
         target.pop("code_revision_id", None)
         # The fork's own history starts here, so carry the earlier rounds.
@@ -360,7 +501,6 @@ class SessionMixin:
         launcher = getattr(self, "_fork_launcher", None)
         if launcher is not None:
             # A live session keeps running; the fork becomes its own session.
-            draft = "" if candidate.get("inbox") else candidate["prompt"]
             self.console.system("Starting the forked session…")
             try:
                 handle = launcher(session_id, requested_name, draft)
@@ -368,14 +508,10 @@ class SessionMixin:
                 shutil.rmtree(target_store.path, ignore_errors=True)
                 self.console.error(f"Could not start fork: {exc}")
                 return
-            ready = (
-                "nothing was placed in its editor"
-                if candidate.get("inbox")
-                else "the selected prompt is ready to edit there"
-            )
+            ready = "; the selected prompt is ready to edit there" if draft else ""
             self.console.system(
                 f"Forked round {target.get('round_id', 0)} into new live session "
-                f"'{session_id}'{name_note}; {ready}. This session is unchanged. "
+                f"'{session_id}'{name_note}{ready}. This session is unchanged. "
                 f"Switch to it with /switch or `ene attach {handle}`."
             )
             return
@@ -412,12 +548,14 @@ class SessionMixin:
         self._session_revision_id = target_store.head_id
         self._discard_background_work()
         self._install_change_tracker()
-        self._restore_candidate_draft(candidate)
+        if draft:
+            self._set_rewind_draft(draft)
         self.console.reset_timeline()
         self._replay_context()
         self.console.system(
             f"Forked session '{source_id}' at round {self.round_id} into "
-            f"new session '{session_id}'{name_note}. " + _draft_note(candidate)
+            f"new session '{session_id}'{name_note}."
+            + (" The selected prompt is ready to edit." if draft else "")
         )
 
     def _apply_code_plan(self, plan: CheckoutPlan, target_id: str) -> None:
@@ -434,7 +572,7 @@ class SessionMixin:
     def _pick_revision(
         self, candidates: list[dict], *, action: str = "rewind"
     ) -> dict | None:
-        """Select a prompt boundary, showing the most recent prompt first."""
+        """Select a user-prompt boundary, showing the most recent prompt first."""
         ordered_candidates = list(
             reversed([candidate for candidate in candidates if not candidate["current"]])
         )
@@ -443,8 +581,6 @@ class SessionMixin:
         for index, revision in enumerate(ordered_candidates, start=1):
             round_label = f"round {revision['round_id']}"
             prompt = revision["prompt"]
-            if revision.get("inbox"):
-                prompt = f"[inbox] {prompt}"
             if revision["reason"] == "initial":
                 prompt += f"  {_reason_label('initial')}"
             labels.append(
@@ -472,11 +608,6 @@ class SessionMixin:
         self.tool_executor.shutdown_processes(clear=True)
         if self.input_broker is not None:
             self.input_broker.clear_events()
-
-    def _restore_candidate_draft(self, candidate: dict) -> None:
-        """Return a rewound user prompt to the editors; notifications stay out."""
-        if not candidate.get("inbox"):
-            self._set_rewind_draft(candidate["prompt"])
 
     def _set_rewind_draft(self, prompt: str) -> None:
         """Put the selected, now-removed prompt back in terminal and web editors."""

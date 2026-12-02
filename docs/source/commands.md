@@ -136,8 +136,9 @@ Input whose first word contains another `/`, such as `/data/run/ckpt`, is sent t
 | `/logout [provider\|model-alias]` | Remove stored OAuth credentials |
 | `/auth [provider\|model-alias]` | Show authentication status |
 | `/effort [level]` | Show or set reasoning effort (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`) |
-| `/rewind` | In a terminal or the Web UI, restore conversation, tracked files, or both at an earlier prompt; edit and branch |
-| `/fork [name]` | Fork an earlier prompt into a new live session that starts with the selected prompt in its editor; this session keeps running and tracked files are unchanged. The Web UI opens the fork; in a terminal use `/switch` |
+| `/retry` | Drop the latest user turn, including later notification rounds, and send its prompt again; offers to revert the files it changed |
+| `/rewind` | In a terminal or the Web UI, restore conversation, tracked files, or both at an earlier user prompt; edit and branch |
+| `/fork [name]` | Fork an earlier user prompt into a new live session that starts with the selected prompt in its editor; this session keeps running and tracked files are unchanged. The Web UI opens the fork; in a terminal use `/switch` |
 | `/skills` | List installed skills; `/skills reload` to re-scan; `/skills <name>` to load one |
 | `/<skill-name> [task]` | Invoke a skill for an optional task; without one, run its declared default or ask what to do |
 | `/persona` | List personas; `/persona <name>` to switch (restarts the conversation) |
