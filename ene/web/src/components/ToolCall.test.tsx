@@ -44,27 +44,31 @@ describe('exec command disclosure', () => {
   it('keeps the full command accessible before any output arrives and while output streams', () => {
     const primary = `"cd ${'/long/path'.repeat(40)} && npm test 2>&1 | tail -15"`
     const item = tool({ primary, qualifiers: ['timeout 920s'], result: null })
-    const { container, getByRole, getByText, queryByRole, rerender } = render(<ToolCall item={item} live />)
+    const { container, getByRole, getByText, queryByRole, queryByText, rerender } = render(<ToolCall item={item} live />)
+    const toggle = () => container.querySelector('button.step-head')!
+    expect(toggle()).toHaveAttribute('aria-expanded', 'true')
+    expect(queryByText(/Show command|Hide command/i)).toBeNull()
     expect(container.querySelector('.tool-command')?.textContent).toBe(primary)
     expect(getByText('timeout 920s')).toBeVisible()
     expect(getByRole('button', { name: 'Copy command' })).toBeVisible()
 
-    fireEvent.click(getByRole('button', { name: /Hide command/ }))
-    expect(getByRole('button', { name: /Show command/ })).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(toggle())
+    expect(toggle()).toHaveAttribute('aria-expanded', 'false')
+    expect(queryByText(/Show command|Hide command/i)).toBeNull()
     expect(queryByRole('button', { name: 'Copy command' })).not.toBeInTheDocument()
 
     rerender(<ToolCall item={{ ...item, output: { text: 'first line', ansi: null } }} live />)
-    fireEvent.click(getByRole('button', { name: /Show command/ }))
-    expect(getByRole('button', { name: /Hide command/ })).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(toggle())
+    expect(toggle()).toHaveAttribute('aria-expanded', 'true')
     expect(container.querySelector('.tool-command')?.textContent).toBe(primary)
     expect(getByText('first line')).toBeVisible()
   })
 
   it('offers to show the command even when long output starts folded', () => {
     const item = tool({ output: { text: 'log\n'.repeat(30), ansi: null } })
-    const { container, getByRole } = render(<ToolCall item={item} live={false} />)
+    const { container } = render(<ToolCall item={item} live={false} />)
     expect(container.querySelector('.tool-command')).toBeNull()
-    fireEvent.click(getByRole('button', { name: /Show command/ }))
+    fireEvent.click(container.querySelector('button.step-head')!)
     expect(container.querySelector('.tool-command')?.textContent).toBe(command)
   })
 })

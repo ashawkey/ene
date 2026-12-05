@@ -868,3 +868,39 @@ def test_message_headers_are_dim_except_their_icon():
     # The user marker keeps its accent color.
     assert user_header.index("❯") < user_header.index(dim)
     assert not user_header.startswith(dim)
+
+
+def test_terminal_text_uses_light_gray_instead_of_pure_white(tmp_path):
+    from ene.terminal import TerminalInput
+    from ene.ui import AGENT_THEME, AgentConsole
+
+    output = io.StringIO()
+    console = AgentConsole()
+    console._console = Console(
+        file=output, width=80, force_terminal=True, color_system="256", theme=AGENT_THEME
+    )
+    console.startup_panel(
+        model="gpt-5.5",
+        context="200k",
+        reasoning="medium",
+        persona="default",
+        skills="none",
+        workspace="/tmp/demo",
+    )
+    banner = output.getvalue()
+    assert "\x1b[1;38;5;246m" in banner
+    assert "\x1b[37m" not in banner
+    assert "\x1b[1;37m" not in banner
+
+    output.seek(0)
+    output.truncate(0)
+    console.tool("read_file README.md", name="read_file", primary="README.md")
+    tool_line = output.getvalue()
+    assert "38;5;246m README.md" in tool_line
+
+    terminal = TerminalInput(work_dir=str(tmp_path))
+    try:
+        assert terminal.style.get_attrs_for_style_str("class:status.text").color == "949494"
+        assert terminal.style.get_attrs_for_style_str("class:status.model_name").color == "949494"
+    finally:
+        terminal.close_title()

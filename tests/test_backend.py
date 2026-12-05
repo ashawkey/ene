@@ -1015,8 +1015,8 @@ def test_context_list_highlights_conversation_and_dims_tools():
     rendered = output[0]
     assert "[bold yellow]     user[/bold yellow]" in rendered
     assert "[yellow]please \\[inspect] this[/yellow]" in rendered
-    assert "[bold white]assistant[/bold white]" in rendered
-    assert "[white]I will check[/white]" in rendered
+    assert "[bold color(246)]assistant[/bold color(246)]" in rendered
+    assert "[color(246)]I will check[/color(246)]" in rendered
     assert "[bright_black]     tool[/bright_black]" in rendered
     assert "[bright_black](?)  noisy \\[output][/bright_black]" in rendered
 

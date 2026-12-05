@@ -57,7 +57,6 @@ function Step({
   children,
   autoOpen,
   preview,
-  disclosure,
   className = '',
 }: {
   icon: ReactNode
@@ -66,7 +65,6 @@ function Step({
   autoOpen: boolean
   /** Shown in place of the body while folded. */
   preview?: ReactNode
-  disclosure?: { show: string; hide: string }
   className?: string
 }) {
   const [manual, setManual] = useState<boolean | null>(null)
@@ -77,7 +75,6 @@ function Step({
       <span className="step-chev">{foldable ? <ChevronRight size={14} className="chev" /> : null}</span>
       <span className="step-icon">{icon}</span>
       <span className="step-label">{label}</span>
-      {foldable && disclosure ? <span className="step-disclosure">{open ? disclosure.hide : disclosure.show}</span> : null}
     </>
   )
   return (
@@ -316,7 +313,6 @@ export const ToolCall = memo(function ToolCall({
       icon={icon}
       label={label}
       autoOpen={autoOpen}
-      disclosure={command ? { show: 'Show command', hide: 'Hide command' } : undefined}
     >
       {empty ? null : (
         <>

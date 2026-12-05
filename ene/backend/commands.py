@@ -912,7 +912,7 @@ class AgentCommandsMixin:
             role_style = {
                 "user": "bold yellow",
                 "inbox": "bold magenta",
-                "assistant": "bold white",
+                "assistant": "bold color(246)",
                 "tool": "bright_black",
             }.get(role, "dim")
             head = f"  #{idx:<{id_width}} {role:>9} {chars:>6} ch  "
@@ -931,7 +931,7 @@ class AgentCommandsMixin:
                     ("", f" ({tc_names})"),
                 ]
                 if preview:
-                    segments.append(("white", f"  {preview}"))
+                    segments.append(("color(246)", f"  {preview}"))
             elif role == "tool":
                 tid = m.tool_call_id
                 tool_name = tc_id_to_name.get(tid, "?") if tid else "?"
@@ -940,7 +940,7 @@ class AgentCommandsMixin:
                 preview_style = (
                     "yellow" if role == "user" else
                     "magenta" if role == "inbox" else
-                    "white" if role == "assistant" else ""
+                    "color(246)" if role == "assistant" else ""
                 )
                 segments = [(preview_style, preview)]
 

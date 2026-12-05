@@ -76,7 +76,7 @@ The sidebar groups every live session on the machine:
 - **Slash commands:** answers show inline and in full, never folded or grouped with tool calls. `/tr` renders as Markdown, like a reply.
 - **History:** opening or reloading a session shows the newest turns; scrolling up loads earlier ones, back to the start of the conversation. Full detail covers the latest 2,000 events; before a marked point, only messages are kept, without tool activity.
 - **Folding:** use a step’s chevron to toggle its details. Results longer than 12 lines start folded; failures and running calls start open. Three or more consecutive tool calls fold into one row.
-- **Shell commands:** select **Show command** on an `exec_command` row to read the full, wrapped command and its options. The command is available before any output arrives and has its own copy button.
+- **Shell commands:** unfold an `exec_command` row to read the full, wrapped command and its options. The command is available before any output arrives and has its own copy button.
 - **Long output:** a tool call keeps the newest 200,000 characters of its command output and says how many earlier lines it no longer shows.
 - **Message times:** each message and notification shows when it was sent (replies: when they started), with the date for earlier days; hover for the full time. Sessions saved before message timestamps existed show none.
 - **Reasoning:** folded; while streaming it previews the newest lines. Unfold it at any time to read the whole thought so far.

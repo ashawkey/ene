@@ -88,14 +88,14 @@ DIFF_PREVIEW_LINES = 10  # how many lines to show from each side in summary mode
 AGENT_THEME = Theme({
     "debug": "dim cyan",
     "input": "bold yellow",
-    "response": "white",
+    "response": "color(246)",
     "error": "bold red",
     "warning": "bold yellow",
     "system": "bold blue",
     "thinking": "dim italic color(245)",
     "tool": "color(244)",
     "tool_name": "bold color(75)",
-    "tool_primary": "color(252)",
+    "tool_primary": "color(246)",
     "tool_meta": "color(244)",
     "tool_ok": "dim green",
     "tool_fail": "dim red",
@@ -1154,7 +1154,7 @@ class AgentConsole:
         """Render rich objects/markup with ANSI styles for attached terminals."""
         capture_console = Console(
             width=width, theme=AGENT_THEME, force_terminal=True,
-            color_system="standard",
+            color_system="256",
         )
         with capture_console.capture() as capture:
             capture_console.print(*objects, markup=markup)
@@ -1338,7 +1338,7 @@ class AgentConsole:
         """Render an agent information panel with the kiwi theme."""
         details = Table.grid(padding=(0, 1), expand=True)
         details.add_column(width=12, no_wrap=True, style="dim blue")
-        details.add_column(ratio=1, style="white", overflow="fold")
+        details.add_column(ratio=1, style="color(246)", overflow="fold")
         for label, value in rows:
             details.add_row(label, Text(value, style="bold"))
 
