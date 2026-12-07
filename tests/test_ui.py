@@ -904,3 +904,97 @@ def test_terminal_text_uses_light_gray_instead_of_pure_white(tmp_path):
         assert terminal.style.get_attrs_for_style_str("class:status.model_name").color == "949494"
     finally:
         terminal.close_title()
+
+
+def test_plan_update_prints_the_checklist_and_publishes_state():
+    from ene.ui import AgentConsole
+    from ene.utils.io import EventHub
+
+    output = io.StringIO()
+    console = AgentConsole()
+    console._console = Console(file=output, width=80, no_color=True)
+    console.events = EventHub()
+    sunk = []
+    console.plan_sink = sunk.append
+    plan = [
+        {"step": "Read", "status": "completed"},
+        {"step": "Fix", "status": "in_progress"},
+        {"step": "Test", "status": "pending"},
+    ]
+
+    console.plan_update(plan, "Scope narrowed")
+
+    assert output.getvalue() == "    Scope narrowed\n    ✓ Read\n    ● Fix\n    ○ Test\n"
+    event = console.events.after(0)[-1]
+    assert event.type == "plan_update"
+    assert event.data == {"plan": plan, "explanation": "Scope narrowed", "replay": False}
+    assert sunk == [plan]
+
+    # A replayed plan (rewind, reload) updates state without printing again.
+    console.plan_update(plan, replay=True)
+    assert output.getvalue().count("✓ Read") == 1
+    assert len(sunk) == 2
+
+
+# -- ask_user terminal picker ------------------------------------------------
+
+
+def _run_choice(monkeypatch, prompt, keys, *, grace=0.0):
+    import asyncio
+
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+
+    monkeypatch.setattr(AgentConsole, "CHOICE_KEY_GRACE", grace)
+    console = AgentConsole(render_terminal=False)
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+        async def drive():
+            task = asyncio.create_task(console.ask_choice_terminal_async(prompt))
+            for key in keys:
+                await asyncio.sleep(0.15)
+                pipe.send_text(key)
+            return await asyncio.wait_for(task, 5)
+
+        return asyncio.run(drive())
+
+
+def _choice_prompt(multiple=False, allow_other=True):
+    return SimpleNamespace(
+        message="Which?", options=[{"label": "A"}, {"label": "B"}],
+        multiple=multiple, allow_other=allow_other,
+    )
+
+
+DOWN = "\x1b[B"
+
+
+def test_choice_picker_requires_a_selection_before_submitting(monkeypatch):
+    import json
+
+    # Enter on an empty checkbox is refused instead of dismissing the question.
+    answer = _run_choice(monkeypatch, _choice_prompt(multiple=True, allow_other=False), ["\r", " ", "\r"])
+    assert json.loads(answer) == {"selected": ["A"], "other": None}
+
+
+def test_choice_picker_other_answer_goes_back_on_escape(monkeypatch):
+    import json
+
+    prompt = _choice_prompt()
+    # Escape on the typed answer returns to the options rather than dismissing.
+    assert json.loads(_run_choice(monkeypatch, prompt, [DOWN * 2, "\r", "\x1b", "\r"])) == {
+        "selected": ["A"], "other": None,
+    }
+    # An empty typed answer is refused; a real one is returned.
+    assert json.loads(_run_choice(monkeypatch, prompt, [DOWN * 2, "\r", "\r", "hi", "\r"])) == {
+        "selected": [], "other": "hi",
+    }
+
+
+def test_choice_picker_dismisses_on_escape_and_ignores_early_enter(monkeypatch):
+    import json
+
+    assert _run_choice(monkeypatch, _choice_prompt(), ["\x1b"]) is None
+    # Enter typed right as the question opens (meant for the editor) is ignored.
+    answer = _run_choice(monkeypatch, _choice_prompt(), ["\r", DOWN, "", "\r"], grace=0.3)
+    assert json.loads(answer) == {"selected": ["B"], "other": None}

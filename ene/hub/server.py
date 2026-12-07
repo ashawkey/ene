@@ -54,6 +54,7 @@ from ene.live import (
     merge_indicator_update,
     start_session,
 )
+from ene.plan import normalize_plan
 from ene.terminal import AtFileCompleter
 from ene.utils.io import EventHub
 from ene.utils.persistence import atomic_write_json
@@ -117,6 +118,7 @@ ACTION_THREADS = 8
 _SUMMARY_EVENTS = frozenset({
     "operation_start", "operation_end", "pending_set", "pending_cleared",
     "background_status", "session_meta", "model_changed", "user_message",
+    "prompt_open", "prompt_resolved",
 })
 
 # Discovery file: written by the hub so a second ``ene hub`` can detect that
@@ -217,6 +219,8 @@ def _record_state(record: dict) -> str:
     """Describe a live record the same way the terminal session picker does."""
     if record.get("status", "ready") != "ready":
         return str(record.get("status", "starting"))
+    if record.get("awaiting_input"):
+        return "input"
     if record.get("busy"):
         return "working"
     if record.get("needs_attention", not record.get("busy")):
@@ -248,6 +252,38 @@ def _registry_digest(records: list[dict]) -> list[tuple]:
         )
         for record in records
     ]
+
+
+def _prompt_summary(data: dict) -> dict:
+    """An open agent question, from a status snapshot or ``prompt_open``."""
+    prompt = {
+        "id": data.get("id", ""),
+        "kind": data.get("kind", "text"),
+        "message": data.get("message", ""),
+        "choices": list(data.get("choices", []) or []),
+        "default": data.get("default", ""),
+    }
+    if prompt["kind"] == "choice":
+        prompt["options"] = [
+            {
+                "label": option["label"],
+                **(
+                    {"description": option["description"]}
+                    if isinstance(option.get("description"), str) else {}
+                ),
+            }
+            for option in data.get("options", []) or []
+            if isinstance(option, dict) and isinstance(option.get("label"), str)
+        ]
+        prompt["multiple"] = bool(data.get("multiple"))
+        prompt["allow_other"] = bool(data.get("allow_other"))
+    return prompt
+
+
+def _plan_snapshot(value: object) -> list[dict]:
+    """The live task plan, from untrusted worker data."""
+    plan = normalize_plan(value)
+    return plan if isinstance(plan, list) else []
 
 
 def _pending_summary(data: dict) -> dict:
@@ -318,6 +354,7 @@ class RemoteSession:
         # Derived UI state, tracked from the event stream (mirrors what the
         # single-agent server pulls from its brokers).
         self.prompt: dict | None = None
+        self.plan: list[dict] = []
         self.pending: dict | None = None
         self.operation_id: str | None = None
         self.process_status = ""
@@ -354,6 +391,7 @@ class RemoteSession:
         """Start a fresh event stream (new stream_id) on (re)attach."""
         self.events = EventHub(keep_transcript=True)
         self.prompt = None
+        self.plan = []
         self.pending = None
         self.operation_id = None
         self.process_status = ""
@@ -445,17 +483,8 @@ class RemoteSession:
             else {}
         )
         prompt = status.get("active_prompt")
-        self.prompt = (
-            {
-                "id": prompt.get("id", ""),
-                "kind": prompt.get("kind", "text"),
-                "message": prompt.get("message", ""),
-                "choices": list(prompt.get("choices", []) or []),
-                "default": prompt.get("default", ""),
-            }
-            if isinstance(prompt, dict)
-            else None
-        )
+        self.prompt = _prompt_summary(prompt) if isinstance(prompt, dict) else None
+        self.plan = _plan_snapshot(status.get("plan"))
         pending = status.get("pending")
         self.pending = _pending_summary(pending) if isinstance(pending, dict) else None
         preview = status.get("last_user_message")
@@ -474,15 +503,11 @@ class RemoteSession:
         etype = event.get("type", "")
         data = event.get("data", {}) or {}
         if etype == "prompt_open":
-            self.prompt = {
-                "id": data.get("id", ""),
-                "kind": data.get("kind", "text"),
-                "message": data.get("message", ""),
-                "choices": list(data.get("choices", []) or []),
-                "default": data.get("default", ""),
-            }
+            self.prompt = _prompt_summary(data)
         elif etype == "prompt_resolved":
             self.prompt = None
+        elif etype == "plan_update":
+            self.plan = _plan_snapshot(data.get("plan"))
         elif etype == "pending_set":
             self.pending = _pending_summary(data)
         elif etype == "pending_cleared":
@@ -576,11 +601,12 @@ class RemoteSession:
             "conversation_id": self.meta.get("conversation_id", ""),
             "preview": self.meta.get("preview", ""),
             "attached_by": "web",
-            # Mirrors Worker._derive_state: a round is running; nothing runs in
-            # the foreground but background work or queued input remains; or
-            # the session waits for the user.
+            # Mirrors Worker._derive_state: a question awaits an answer; a
+            # round is running; nothing runs in the foreground but background
+            # work or queued input remains; or the session waits for the user.
             "state": (
-                "working" if self.operation_id is not None
+                "input" if self.prompt is not None
+                else "working" if self.operation_id is not None
                 else "waiting"
                 if self.pending is not None or self.watchers or self.background
                 else "done"
@@ -2247,6 +2273,7 @@ class Hub:
                 "active_indicator": s.active_indicator,
                 "commands": s.commands,
                 "prompt": s.prompt,
+                "plan": s.plan,
                 "pending": s.pending,
                 "replay_from": after_seq + 1,
                 **history,

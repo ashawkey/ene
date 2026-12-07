@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react'
-import { CircleAlert, CircleCheck, Hourglass, Info, LoaderCircle, X } from 'lucide-react'
+import { CircleAlert, CircleCheck, Hourglass, Info, LoaderCircle, MessageCircleQuestionMark, X } from 'lucide-react'
 import type { ButtonHTMLAttributes, ReactNode } from 'react'
 import { useEffect, useRef, useState } from 'react'
 
@@ -46,16 +46,20 @@ export function IconButton({
 }
 
 export const STATE_LABEL: Record<string, string> = {
+  input: 'Needs your answer',
   working: 'Working',
   waiting: 'Background tasks running',
   done: 'Waiting for you',
   starting: 'Starting',
 }
 
-/** Session state: spinner = working, hourglass = background work, check = your turn. */
+/** Session state: question = needs an answer, spinner = working, hourglass = background work, check = your turn. */
 export function StateIcon({ state, size = 14 }: { state: string; size?: number }) {
   const label = STATE_LABEL[state] ?? state
   const common = { size, strokeWidth: 2, 'aria-label': label, role: 'img' as const }
+  if (state === 'input') {
+    return <span className="state-icon input" data-tip={label}><MessageCircleQuestionMark {...common} /></span>
+  }
   if (state === 'working' || state === 'starting') {
     return <span className={`state-icon ${state}`} data-tip={label}><LoaderCircle {...common} className="spin" /></span>
   }

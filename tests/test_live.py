@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from ene import live
+from ene import cli as live_cli
 from ene import live_worker
 from ene.live_terminal import LiveTerminal
 from ene.live_worker import Worker, _active_indicator, _replay_events
@@ -2458,3 +2459,80 @@ def test_fork_launch_inherits_session_options(monkeypatch):
         "session_forked", "session_forked",
     ]
     assert worker.events.snapshot()[0].data["runtime_id"] == "r2"
+
+
+def test_live_worker_reports_an_open_choice_question_as_input_state():
+    events = EventHub()
+    worker = Worker.__new__(Worker)
+    worker.runtime_id = "runtime"
+    worker.record = {"workspace": "/tmp", "created_at": 0}
+    worker.terminal_attached = False
+    worker.attachment_owner = ""
+    worker.events = events
+    worker.inputs = SimpleNamespace(submission=None)
+    worker.prompts = PromptBroker(events)
+    worker.cancellation = SimpleNamespace(operation_id="op")
+    worker.agent = None
+    thread = threading.Thread(target=lambda: worker.prompts.ask(
+        "choice", "Which?", options=[{"label": "A"}, {"label": "B"}], allow_other=True,
+    ))
+    thread.start()
+    deadline = time.monotonic() + 1
+    while worker.prompts.active is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    try:
+        status = worker._status()
+        assert status["awaiting_input"] is True
+        assert status["needs_attention"] is True
+        assert status["active_prompt"]["options"] == [{"label": "A"}, {"label": "B"}]
+        assert status["active_prompt"]["allow_other"] is True
+        assert Worker._derive_state(True, False, False, 0, prompt=True) == "input"
+        assert live_cli._live_state({"busy": True, "awaiting_input": True}) == "input"
+    finally:
+        worker.prompts.cancel(worker.prompts.active.id)
+        thread.join(timeout=1)
+
+
+def test_live_terminal_answers_a_choice_prompt_and_shows_the_plan():
+    from ene.utils.io import encode_choice_answer
+
+    client = LiveTerminal({})
+    client.terminal = _Terminal()
+    asked = []
+
+    def ask_choice(prompt):
+        asked.append(prompt)
+        return encode_choice_answer(["B"])
+
+    plans = []
+    client.terminal.set_plan = plans.append
+    client.console = SimpleNamespace(ask_choice_terminal=ask_choice, plan_update=lambda *a, **k: None)
+    sent = []
+    client._send = sent.append
+    prompt = {
+        "id": "c1", "kind": "choice", "message": "Which?", "choices": [], "default": "",
+        "options": [{"label": "A"}, {"label": "B"}, "junk"], "multiple": False,
+    }
+    client.prompt = prompt
+    client._answer_prompt(prompt)
+    assert [option["label"] for option in asked[0].options] == ["A", "B"]
+    assert sent == [{"type": "prompt_response", "id": "c1", "answer": encode_choice_answer(["B"])}]
+
+    plan = [{"step": "Fix", "status": "in_progress"}]
+    client._event({"type": "plan_update", "data": {"plan": plan}})
+    client._event({"type": "plan_update", "data": {"plan": "junk"}})
+    assert plans == [plan, []]
+
+
+def test_live_terminal_does_not_reprint_a_replayed_plan():
+    client = LiveTerminal({})
+    client.terminal = _Terminal()
+    client.terminal.set_plan = lambda plan: None
+    rendered = []
+    client.console = SimpleNamespace(
+        plan_update=lambda plan, explanation=None, *, replay=False: rendered.append(replay)
+    )
+    plan = [{"step": "Fix", "status": "in_progress"}]
+    client._event({"type": "plan_update", "data": {"plan": plan, "replay": True}})
+    client._event({"type": "plan_update", "data": {"plan": plan}})
+    assert rendered == [True, False]

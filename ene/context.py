@@ -22,6 +22,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Callable
 
 from ene.messages import ContentPart, ImagePart, Message, TextPart, ToolCall
+from ene.plan import plan_from_history
 from ene.ui import AgentConsole
 from ene.utils.interrupt import RequestInterrupted
 
@@ -719,7 +720,13 @@ _ORIGINAL_REQUEST_HEADING = "## Original request"
 _USER_MESSAGES_HEADING = "## Later user messages"
 _FILES_HEADING = "## Files"
 _SKILLS_HEADING = "## Loaded skills"
+_PLAN_HEADING = "## Current plan"
+_PLAN_MARKS = {"completed": "[x]", "in_progress": "[>]", "pending": "[ ]"}
 _TRANSCRIPT_HEADING = "## Full transcript"
+
+
+def _plan_pairs(plan: list[dict[str, str]]) -> tuple[tuple[str, str], ...]:
+    return tuple((item["step"], item["status"]) for item in plan)
 
 # Per-message excerpt limits when building the summarization input. The total
 # is capped by COMPACTION_SUMMARY_INPUT, and recency is handled by
@@ -1189,6 +1196,9 @@ class CompactionState:
     read_files: tuple[str, ...] = ()
     modified_files: tuple[str, ...] = ()
     skills: tuple[str, ...] = ()
+    # Latest update_plan checklist as (step, status) pairs, so the plan
+    # outlives the call that published it.
+    plan: tuple[tuple[str, str], ...] = ()
     # Verbatim transcripts of compacted history, oldest first.
     transcripts: tuple[str, ...] = ()
 
@@ -1226,7 +1236,12 @@ class CompactionState:
             ),
             modified_files=tuple(modified_files),
             skills=tuple(_merge_recent(list(self.skills), skills, _SUMMARY_FILE_LIST_LIMIT)),
+            plan=_plan_pairs(plan_from_history(messages, self.plan_steps())),
         )
+
+    def plan_steps(self) -> list[dict[str, str]]:
+        """The carried plan in ``update_plan`` form."""
+        return [{"step": step, "status": status} for step, status in self.plan]
 
     def handoff(self, summary: str, transcript: str | None) -> CompactionState:
         """Record the summary a pass wrote and where its transcript was saved."""
@@ -1268,6 +1283,10 @@ class CompactionState:
                 f"- Active: {', '.join(self.skills)}",
                 "- Call load_skill again if you need the full instructions.",
             ]
+        if any(status != "completed" for _, status in self.plan):
+            lines += ["", _PLAN_HEADING]
+            lines += [f"- {_PLAN_MARKS.get(status, '[ ]')} {step}" for step, status in self.plan]
+            lines.append("- Keep it current with update_plan; send an empty plan if the work changed.")
         if self.transcripts:
             lines += [
                 "",
@@ -1350,6 +1369,10 @@ def compact_context(
         return messages, state
 
     absorbed = state.absorb(to_compact)
+    # The handoff shows the newest plan, even when its call is in the kept tail.
+    absorbed = replace(
+        absorbed, plan=_plan_pairs(plan_from_history(messages, state.plan_steps()))
+    )
     if context_length > 0 and not _yields_enough(
         to_compact, absorbed, context_length, chars_per_token
     ):

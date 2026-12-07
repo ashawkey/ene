@@ -351,6 +351,11 @@ button.chip:hover { color: var(--text); background: var(--hover); }
 .state-icon.starting { color: var(--purple); }
 .state-icon.waiting { color: var(--orange); }
 .state-icon.done { color: var(--green); }
+.state-icon.input { color: var(--accent); animation: pulse-soft 1.6s ease-in-out infinite; }
+@keyframes pulse-soft { 50% { opacity: 0.45; } }
+@media (prefers-reduced-motion: reduce) {
+  .state-icon.input, .plan-active { animation: none; }
+}
 
 .link-dot { flex: none; display: inline-block; width: 8px; height: 8px; margin: 0 6px; border-radius: 50%; background: var(--green); }
 .link-dot.connecting, .link-dot.reconnecting { background: var(--orange); }
@@ -1055,6 +1060,29 @@ button.step-head:hover { background: var(--hover); }
 .choice.default { border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
 .choice-key { flex: none; display: grid; place-items: center; min-width: 22px; height: 22px; padding: 0 3px; border-radius: 7px; background: var(--hover); font: 600 11.5px var(--mono); color: var(--text-2); }
 .choice > :last-child { min-width: 0; overflow-wrap: anywhere; }
+.choice.picked { border-color: var(--accent); background: var(--accent-soft); }
+.choice.picked .choice-key { background: var(--accent); color: var(--accent-text); }
+.choice-text { display: flex; flex-direction: column; gap: 2px; }
+.choice-desc { color: var(--text-2); font-size: 12px; }
+.prompt-choices + .prompt-text { margin-top: 8px; align-items: center; }
+
+/* Live task plan (update_plan), docked above the question sheet and composer. */
+.plan-card { width: min(calc(var(--conv-width) - 48px), 100%); margin: 0 auto 8px; border-radius: 14px; font-size: 12.5px; }
+.plan-head { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 10px; border: 0; background: transparent; color: var(--text-2); font: inherit; text-align: left; cursor: pointer; }
+.plan-head:hover:not(:disabled) { color: var(--text); }
+.plan-head:disabled { cursor: default; }
+.plan-icon { flex: none; color: var(--accent); }
+.plan-count { flex: none; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+.plan-meter { flex: none; width: 48px; height: 4px; border-radius: 999px; background: var(--hover); overflow: hidden; }
+.plan-meter > span { display: block; height: 100%; background: var(--accent); transition: width 0.3s ease; }
+.plan-current { flex: 1; min-width: 0; }
+.plan-steps { display: flex; flex-direction: column; gap: 3px; max-height: 30dvh; overflow-y: auto; margin: 0; padding: 0 12px 8px 12px; list-style: none; }
+.plan-step { display: flex; align-items: flex-start; gap: 8px; line-height: 1.45; color: var(--text-2); }
+.plan-step > svg { flex: none; margin-top: 2px; }
+.plan-step > span { min-width: 0; overflow-wrap: anywhere; }
+.plan-step.in_progress { color: var(--text); font-weight: 600; }
+.plan-step.completed > span { text-decoration: line-through; text-decoration-color: var(--line); }
+.plan-active { color: var(--accent); animation: spin 2.4s linear infinite; }
 .prompt-text { display: flex; gap: 8px; align-items: flex-end; }
 .prompt-text textarea { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); outline: 0; resize: vertical; }
 
@@ -1405,6 +1433,8 @@ button.step-head:hover { background: var(--hover); }
   .timeline { padding: 74px 12px 16px; }
   .user-bubble { max-width: 88%; }
   .dock { padding: 0 8px max(8px, env(safe-area-inset-bottom)); }
+  .plan-steps { max-height: 18dvh; }
+  .prompt-sheet { max-height: 40dvh; }
   .composer textarea { font-size: 16px; }
   .find-bar { left: 8px; right: 8px; top: 64px; width: auto; }
   .find-row > svg { display: none; }

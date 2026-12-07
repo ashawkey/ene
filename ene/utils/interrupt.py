@@ -93,6 +93,79 @@ else:
         return False
 
 
+class _SharedKeyboardWatcher:
+    """Reference-counted single-thread keyboard watcher.
+
+    Prevents concurrent ``CancelWatcher`` users (such as parallel ``web_fetch``
+    calls) from racing on ``sys.stdin`` and ``termios`` terminal modes.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._callbacks: set[Callable[[], None]] = set()
+        self._stop: threading.Event | None = None
+        self._thread: threading.Thread | None = None
+
+    def register(self, callback: Callable[[], None]) -> None:
+        old_thread: threading.Thread | None = None
+        with self._lock:
+            self._callbacks.add(callback)
+            if self._thread is not None and not self._thread.is_alive():
+                self._thread = None
+                self._stop = None
+            if self._thread is None:
+                stop = threading.Event()
+                self._stop = stop
+                self._thread = threading.Thread(
+                    target=self._run, args=(stop,), daemon=True
+                )
+                self._thread.start()
+            elif self._stop is not None and self._stop.is_set():
+                # A previous watcher is tearing down; wait for it to restore
+                # terminal settings before starting a fresh one.
+                old_thread = self._thread
+        if old_thread is not None:
+            old_thread.join(timeout=0.3)
+            with self._lock:
+                if callback in self._callbacks and (
+                    self._thread is None or not self._thread.is_alive()
+                ):
+                    stop = threading.Event()
+                    self._stop = stop
+                    self._thread = threading.Thread(
+                        target=self._run, args=(stop,), daemon=True
+                    )
+                    self._thread.start()
+
+    def unregister(self, callback: Callable[[], None]) -> None:
+        thread_to_join: threading.Thread | None = None
+        with self._lock:
+            self._callbacks.discard(callback)
+            if not self._callbacks and self._thread is not None:
+                if self._stop is not None:
+                    self._stop.set()
+                thread_to_join = self._thread
+        if thread_to_join is not None:
+            thread_to_join.join(timeout=0.3)
+            with self._lock:
+                if self._thread is thread_to_join and not thread_to_join.is_alive():
+                    self._thread = None
+                    self._stop = None
+
+    def _run(self, stop: threading.Event) -> None:
+        if _watch_for_cancel(stop):
+            with self._lock:
+                callbacks = list(self._callbacks)
+            for callback in callbacks:
+                try:
+                    callback()
+                except Exception:
+                    pass
+
+
+_KEYBOARD_WATCHER = _SharedKeyboardWatcher()
+
+
 class CancelWatcher:
     """Background watcher that flips ``.cancelled`` on ESC / Ctrl+C.
 
@@ -105,26 +178,24 @@ class CancelWatcher:
                 time.sleep(0.1)
 
     Inactive (never cancels) when stdin isn't an interactive console.
+    Safe to use concurrently from multiple threads: a single shared monitor
+    reads ``sys.stdin`` and broadcasts cancellation to every active watcher.
     """
 
     def __init__(self, cancellation: CancellationToken | None = None) -> None:
         self.cancelled = False
         self._cancellation = cancellation
-        self._stop = threading.Event()
-        self._thread: threading.Thread | None = None
         self._active = _can_watch() and (
             cancellation is None or cancellation.watch_keyboard
         )
 
+    def _on_cancel(self) -> None:
+        self.cancelled = True
+
     def __enter__(self) -> "CancelWatcher":
         if self._active:
-            self._thread = threading.Thread(target=self._run, daemon=True)
-            self._thread.start()
+            _KEYBOARD_WATCHER.register(self._on_cancel)
         return self
-
-    def _run(self) -> None:
-        if _watch_for_cancel(self._stop):
-            self.cancelled = True
 
     @property
     def is_cancelled(self) -> bool:
@@ -133,9 +204,8 @@ class CancelWatcher:
         )
 
     def __exit__(self, *args) -> None:
-        self._stop.set()
-        if self._thread is not None:
-            self._thread.join(timeout=0.3)
+        if self._active:
+            _KEYBOARD_WATCHER.unregister(self._on_cancel)
 
 
 def run_interruptible(

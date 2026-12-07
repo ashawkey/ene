@@ -1,5 +1,6 @@
 """Gitignore-aware glob and grep tools."""
 
+from collections import deque
 import json
 import locale
 import os
@@ -37,7 +38,13 @@ def _decode_bytes(b: bytes | None) -> str:
         return b.decode("utf-8", errors="replace")
 
 
-def _build_search_result(matches: list, truncated: bool, guidance: str) -> dict[str, Any]:
+def _build_search_result(
+    matches: list,
+    truncated: bool,
+    guidance: str,
+    *,
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Build a search result, dropping trailing matches until it fits."""
 
     def build(count: int, truncated: bool, reason: str | None) -> dict[str, Any]:
@@ -47,6 +54,8 @@ def _build_search_result(matches: list, truncated: bool, guidance: str) -> dict[
             "truncated": truncated,
             "success": True,
         }
+        if extra:
+            result.update(extra)
         if truncated:
             result["truncation_reason"] = reason
             result["guidance"] = guidance
@@ -276,8 +285,20 @@ class SearchToolsMixin:
         path: str | None = None,
         file_glob: str | None = None,
         case_insensitive: bool = False,
+        files_only: bool = False,
+        context_lines: int = 0,
+        fixed_strings: bool = False,
     ) -> dict[str, Any]:
-        """Search file contents using a regex pattern."""
+        """Search file contents using a regex (or literal) pattern."""
+        if (
+            isinstance(context_lines, bool)
+            or not isinstance(context_lines, int)
+            or not 0 <= context_lines <= 5
+        ):
+            return {
+                "error": "context_lines must be an integer between 0 and 5.",
+                "success": False,
+            }
         base = self._resolve_path(path or ".")
 
         if not shutil.which("rg"):
@@ -285,7 +306,15 @@ class SearchToolsMixin:
                 "error": "grep_files requires ripgrep (rg). Install ripgrep and retry.",
                 "success": False,
             }
-        return self._grep_ripgrep(pattern, base, file_glob, case_insensitive)
+        return self._grep_ripgrep(
+            pattern,
+            base,
+            file_glob,
+            case_insensitive,
+            files_only=files_only,
+            context_lines=0 if files_only else context_lines,
+            fixed_strings=fixed_strings,
+        )
 
     def _grep_ripgrep(
         self,
@@ -293,8 +322,12 @@ class SearchToolsMixin:
         base: Path,
         file_glob: str | None,
         case_insensitive: bool,
+        *,
+        files_only: bool = False,
+        context_lines: int = 0,
+        fixed_strings: bool = False,
     ) -> dict[str, Any]:
-        """Search using ripgrep with structured JSON output.
+        """Search using ripgrep with structured JSON output (or file list mode).
 
         JSON mode avoids fragile ``file:line:text`` delimiter parsing: paths,
         line numbers and match text are explicit fields, so filenames containing
@@ -302,12 +335,17 @@ class SearchToolsMixin:
         single-file case (where rg's text output omits the filename prefix).
         """
         cmd = [
-            "rg", "--json",
+            "rg",
+            "--files-with-matches" if files_only else "--json",
             "--path-separator", "/",
             "--no-require-git",
         ]
         if case_insensitive:
             cmd.append("--ignore-case")
+        if fixed_strings:
+            cmd.append("--fixed-strings")
+        if context_lines > 0 and not files_only:
+            cmd.extend(["--context", str(context_lines)])
         if file_glob:
             cmd.extend(["--glob", file_glob])
         cmd.extend(["--", pattern, str(base)])
@@ -371,12 +409,23 @@ class SearchToolsMixin:
         reader = threading.Thread(target=read_stdout, daemon=True)
         reader.start()
 
-        matches: list[dict[str, Any]] = []
+        matches: list[Any] = []
         truncated = False
         base_is_dir = base.is_dir()
         interrupted = False
         timed_out = False
         deadline = time.monotonic() + GREP_TIMEOUT_SECONDS
+        recent_context: deque[tuple[int, str]] = deque(maxlen=max(context_lines, 1))
+        active_after_match: dict[str, Any] | None = None
+
+        def _rel_path(file_str: str) -> str:
+            if base_is_dir:
+                try:
+                    return str(Path(file_str).relative_to(base))
+                except ValueError:
+                    return file_str
+            return file_str
+
         try:
             while True:
                 if self.cancellation is not None and self.cancellation.cancelled:
@@ -391,14 +440,54 @@ class SearchToolsMixin:
                     continue
                 if raw_line is None:
                     break
-                # Only match events are used; skip decoding begin/end/summary.
-                if b'"type":"match"' not in raw_line[:24]:
+                if files_only:
+                    file_str = _decode_bytes(raw_line).rstrip("\r\n")
+                    if not file_str:
+                        continue
+                    if len(matches) >= MAX_GREP_MATCHES:
+                        truncated = True
+                        break
+                    matches.append(_rel_path(file_str))
+                    continue
+
+                prefix = raw_line[:24]
+                if context_lines == 0:
+                    # Only match events are used; skip decoding begin/end/summary.
+                    if b'"type":"match"' not in prefix:
+                        continue
+                elif not (
+                    b'"type":"match"' in prefix
+                    or b'"type":"context"' in prefix
+                    or b'"type":"begin"' in prefix
+                    or b'"type":"end"' in prefix
+                ):
                     continue
                 try:
                     event = json.loads(raw_line)
                 except (json.JSONDecodeError, UnicodeDecodeError):
                     continue
-                if event.get("type") != "match":
+                event_type = event.get("type")
+                if event_type in ("begin", "end"):
+                    recent_context.clear()
+                    active_after_match = None
+                    continue
+                if event_type == "context":
+                    if context_lines <= 0:
+                        continue
+                    data = event["data"]
+                    if "text" not in data["path"]:
+                        continue
+                    line_num = data["line_number"]
+                    text = data["lines"].get("text", "").rstrip("\r\n")[:200]
+                    formatted_ctx = f"{line_num}: {text}"
+                    if (
+                        active_after_match is not None
+                        and line_num <= active_after_match["line"] + context_lines
+                    ):
+                        active_after_match.setdefault("after", []).append(formatted_ctx)
+                    recent_context.append((line_num, formatted_ctx))
+                    continue
+                if event_type != "match":
                     continue
                 data = event["data"]
                 # ripgrep emits {"text": ...} for valid UTF-8 or {"bytes": <base64>}
@@ -413,18 +502,28 @@ class SearchToolsMixin:
                     break
                 file_str = path_obj["text"]
                 lines_obj = data["lines"]
-                text = lines_obj.get("text", "").rstrip("\n")
+                text = lines_obj.get("text", "").rstrip("\r\n")
+                line_num = data["line_number"]
 
                 # make path relative to base when base is a directory; when base is
                 # a single file, rg reports that file's own path, so keep it as-is.
-                if base_is_dir:
-                    try:
-                        rel = str(Path(file_str).relative_to(base))
-                    except ValueError:
-                        rel = file_str
-                else:
-                    rel = file_str
-                matches.append({"file": rel, "line": data["line_number"], "text": text[:200]})
+                rel = _rel_path(file_str)
+                entry: dict[str, Any] = {
+                    "file": rel,
+                    "line": line_num,
+                    "text": text[:200],
+                }
+                if context_lines > 0:
+                    before = [
+                        ctx
+                        for ctx_line, ctx in recent_context
+                        if line_num - context_lines <= ctx_line < line_num
+                    ]
+                    if before:
+                        entry["before"] = before
+                    active_after_match = entry
+                    recent_context.clear()
+                matches.append(entry)
         finally:
             stop_reader.set()
             if proc.poll() is None:
@@ -455,8 +554,11 @@ class SearchToolsMixin:
         if not truncated and proc.returncode not in (0, 1):
             return {"error": f"ripgrep error: {stderr.strip()}", "success": False}
 
+        if files_only:
+            matches.sort()
         return _build_search_result(
             matches,
             truncated,
             "Use a narrower regex, path, or file_glob.",
+            extra={"files_only": True} if files_only else None,
         )

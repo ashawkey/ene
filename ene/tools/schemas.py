@@ -8,7 +8,10 @@ single source of truth per tool.
 
 import sys
 
+from ene.plan import MAX_PLAN_STEPS, PLAN_STATUSES
+
 from .constants import (
+    MAX_ASK_OPTIONS,
     MAX_GLOB_RESULTS,
     MAX_GREP_MATCHES,
     MAX_PROCESS_LOG_TAIL_CHARS,
@@ -279,17 +282,26 @@ _BUILTIN_TOOL_SCHEMAS_LIST = [
             "function": {
                 "name": "grep_files",
                 "description": (
-                    f"Search file contents using ripgrep regex. Returns at most {MAX_GREP_MATCHES:,} "
-                    "matching lines with file path and line number; each matching line is clipped to "
-                    "200 characters."
+                    f"Search file contents using ripgrep regex (or literal string with fixed_strings=true). "
+                    f"Returns at most {MAX_GREP_MATCHES:,} matching lines with file path and line number "
+                    "(each line clipped to 200 characters), or unique matching file paths when files_only=true."
                 ),
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "pattern": {"type": "string", "description": "Regex pattern to search for"},
+                        "pattern": {"type": "string", "description": "Regex pattern (or literal text when fixed_strings=true) to search for"},
                         "path": {"type": "string", "description": "File or directory to search (default: current directory)"},
                         "file_glob": {"type": "string", "description": "Filename filter, e.g. '*.py' or '*.ts'"},
                         "case_insensitive": {"type": "boolean", "description": "Case-insensitive search (default: false)"},
+                        "files_only": {"type": "boolean", "description": "Return only unique matching file paths instead of matching lines (default: false)"},
+                        "context_lines": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 5,
+                            "default": 0,
+                            "description": "Lines of surrounding context before and after each match (0-5, default: 0; ignored when files_only=true)",
+                        },
+                        "fixed_strings": {"type": "boolean", "description": "Treat pattern as a literal string rather than a regex (default: false)"},
                     },
                     "required": ["pattern"],
                 },
@@ -327,11 +339,15 @@ _BUILTIN_TOOL_SCHEMAS_LIST = [
             "type": "function",
             "function": {
                 "name": "remove_file",
-                "description": "Remove a file or recursively remove a directory.",
+                "description": "Remove a file or symlink, or recursively remove a directory when recursive=true.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "file": {"type": "string", "description": "Path to the file or directory to remove"},
+                        "file": {"type": "string", "description": "Path to the file, symlink, or directory to remove"},
+                        "recursive": {
+                            "type": "boolean",
+                            "description": "Required (true) to remove a directory and its contents (default: false)",
+                        },
                     },
                     "required": ["file"],
                 },
@@ -348,6 +364,81 @@ _BUILTIN_TOOL_SCHEMAS_LIST = [
                         "name": {"type": "string", "description": "Name of the skill to load"},
                     },
                     "required": ["name"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "update_plan",
+                "description": (
+                    "Publish the full task plan, shown to the user as a live checklist. "
+                    "Use it for work with three or more meaningful steps, not for simple tasks. "
+                    "Send the complete list each time, keep exactly one step in_progress while "
+                    "working, and update it as soon as a step finishes or the plan changes. "
+                    "Send an empty list to clear a plan the user's new request superseded."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "plan": {
+                            "type": "array",
+                            "maxItems": MAX_PLAN_STEPS,
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "step": {"type": "string", "description": "Short imperative description of the step"},
+                                    "status": {
+                                        "type": "string",
+                                        "enum": list(PLAN_STATUSES),
+                                    },
+                                },
+                                "required": ["step", "status"],
+                            },
+                            "description": "Every step of the plan, in order (empty to clear it)",
+                        },
+                        "explanation": {
+                            "type": "string",
+                            "description": "Optional one-line reason when the plan itself changes",
+                        },
+                    },
+                    "required": ["plan"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "ask_user",
+                "description": (
+                    "Ask the user one multiple-choice question and wait for the answer. "
+                    "Use it only when a decision materially changes the outcome and cannot be "
+                    "resolved from context; do not ask for permission you already have. "
+                    "Offer concrete options with the recommended one first. Ask follow-up "
+                    "questions with separate calls. If the user dismisses the question, end "
+                    "your turn and wait for their message."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "question": {"type": "string", "description": "The question, concise and self-contained"},
+                        "options": {
+                            "type": "array",
+                            "minItems": 2,
+                            "maxItems": MAX_ASK_OPTIONS,
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "label": {"type": "string", "description": "Short option label (shown as the answer)"},
+                                    "description": {"type": "string", "description": "Optional one-line tradeoff or consequence"},
+                                },
+                                "required": ["label"],
+                            },
+                        },
+                        "multiple": {"type": "boolean", "description": "Allow selecting several options (default: false)"},
+                        "allow_other": {"type": "boolean", "description": "Let the user type a different answer (default: true)"},
+                    },
+                    "required": ["question", "options"],
                 },
             },
         },

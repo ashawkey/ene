@@ -16,8 +16,9 @@ from ene.ui import AgentConsole
 from .commands import CommandToolsMixin
 from .files import FileToolsMixin
 from .formatting import log_tool_call
+from .interaction import InteractionToolsMixin
 from .process_manager import ProcessManagerMixin
-from .registry import ToolRegistry
+from .registry import GATE_INTERACTIVE, ToolRegistry
 from .search import SearchToolsMixin
 from .session import SessionToolsMixin
 from .web import WebToolsMixin
@@ -30,6 +31,7 @@ class ToolExecutor(
     SearchToolsMixin,
     WebToolsMixin,
     SessionToolsMixin,
+    InteractionToolsMixin,
 ):
     """Execute tool calls (built-in or skill-provided) and return results."""
 
@@ -73,9 +75,26 @@ class ToolExecutor(
         # added/removed as skills load and unload).
         self.registry = ToolRegistry()
         self._tool_resource_cleanups: dict[str, Any] = {}
+        # Live task plan from update_plan; a cache of the conversation's last
+        # successful call (see ene.plan), rebuilt when a session is restored.
+        self.plan: list[dict[str, str]] = []
+        # False for autonomous runs: tools gated as interactive (ask_user) are
+        # neither advertised nor executable, whatever name the model sends.
+        self.interactive = True
         self._init_process_registry()
 
-    def execute(self, function_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    def is_concurrency_safe(self, function_name: str) -> bool:
+        """Return whether *function_name* may run concurrently with siblings."""
+        spec = self.registry.get(function_name)
+        return bool(spec is not None and spec.concurrency_safe)
+
+    def execute(
+        self,
+        function_name: str,
+        arguments: dict[str, Any],
+        *,
+        log_call: bool = True,
+    ) -> dict[str, Any]:
         """Dispatch and execute a tool call. Returns dict with success key."""
         if self.cancellation is not None and self.cancellation.cancelled:
             return {
@@ -84,12 +103,13 @@ class ToolExecutor(
                 "interrupted": True,
             }
         spec = self.registry.get(function_name)
-        if spec is None:
+        if spec is None or (spec.gate == GATE_INTERACTIVE and not self.interactive):
             return {"error": f"Unknown tool: {function_name}", "success": False}
         if not isinstance(arguments, dict):
             return {"error": "Invalid tool arguments: expected a JSON object", "success": False}
         try:
-            log_tool_call(self.console, function_name, arguments, spec.describe)
+            if log_call:
+                log_tool_call(self.console, function_name, arguments, spec.describe)
             return spec.handler(self, **arguments)
         except Exception as e:
             return {"error": f"Tool execution failed: {e}", "success": False}

@@ -3,13 +3,14 @@ import type {
   HistoryFrame,
   Indicator,
   PendingMessage,
+  PlanStep,
   ProcessSnapshot,
   Prompt,
   RoundStats,
   ServerEvent,
   StateFrame,
 } from './protocol'
-import { isPrompt } from './protocol'
+import { isPrompt, parsePlan } from './protocol'
 
 type Base = { key: string; seq: number; ts: number }
 /**
@@ -73,6 +74,8 @@ export type SessionView = {
   operationId: string | null
   operationSince: number | null
   prompt: Prompt | null
+  /** The agent's live task plan (`update_plan`); empty when there is none. */
+  plan: PlanStep[]
   pending: PendingMessage | null
   indicator: LiveIndicator | null
   context: ContextSnapshot | null
@@ -120,6 +123,7 @@ export function initialView(): SessionView {
     operationId: null,
     operationSince: null,
     prompt: null,
+    plan: [],
     pending: null,
     indicator: null,
     context: null,
@@ -413,6 +417,7 @@ export function applyState(view: SessionView, frame: StateFrame): [SessionView, 
         ? null
         : frame.active_round?.started_at ?? base.operationSince ?? Date.now() / 1000,
     prompt: isPrompt(frame.prompt) ? frame.prompt : null,
+    plan: parsePlan(frame.plan),
     pending: frame.pending,
     indicator:
       frame.operation_id !== null && frame.active_indicator
@@ -694,6 +699,9 @@ export function reduce(view: SessionView, message: ServerEvent): [SessionView, S
       break
     case 'prompt_resolved':
       next.prompt = null
+      break
+    case 'plan_update':
+      next.plan = parsePlan(data.plan)
       break
     case 'pending_set': {
       const actionId = typeof data.action_id === 'string' ? data.action_id : null

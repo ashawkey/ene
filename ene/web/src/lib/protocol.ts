@@ -18,12 +18,29 @@ export type SessionSummary = {
   background?: number
 }
 
+export type PromptOption = {
+  label: string
+  description?: string
+}
+
 export type Prompt = {
   id: string
-  kind: 'select' | 'text'
+  /** `choice`: an `ask_user` question; its answer is `encodeChoiceAnswer` JSON. */
+  kind: 'select' | 'text' | 'choice'
   message: string
   choices: string[]
   default: string
+  options?: PromptOption[]
+  multiple?: boolean
+  allow_other?: boolean
+}
+
+export type PlanStatus = 'pending' | 'in_progress' | 'completed'
+
+/** One step of the agent's live task plan (`update_plan`). */
+export type PlanStep = {
+  step: string
+  status: PlanStatus
 }
 
 export type PendingMessage = {
@@ -154,6 +171,7 @@ export type StateFrame = {
   active_indicator: Indicator | null
   commands: Record<string, string>
   prompt: Prompt | null
+  plan?: PlanStep[]
   pending: PendingMessage | null
   info?: Record<string, string>
   rounds?: RoundStats[]
@@ -343,13 +361,46 @@ export type NewSessionRequest = {
 export function isPrompt(value: unknown): value is Prompt {
   if (!value || typeof value !== 'object') return false
   const v = value as Record<string, unknown>
+  if (
+    typeof v.id !== 'string' ||
+    (v.kind !== 'select' && v.kind !== 'text' && v.kind !== 'choice') ||
+    typeof v.message !== 'string' ||
+    !Array.isArray(v.choices) ||
+    typeof v.default !== 'string'
+  ) {
+    return false
+  }
+  if (v.kind !== 'choice') return true
   return (
-    typeof v.id === 'string' &&
-    (v.kind === 'select' || v.kind === 'text') &&
-    typeof v.message === 'string' &&
-    Array.isArray(v.choices) &&
-    typeof v.default === 'string'
+    Array.isArray(v.options) &&
+    v.options.length > 0 &&
+    v.options.every(
+      (option) =>
+        option !== null &&
+        typeof option === 'object' &&
+        typeof (option as PromptOption).label === 'string' &&
+        ((option as PromptOption).description === undefined || typeof (option as PromptOption).description === 'string'),
+    )
   )
+}
+
+/** The answer wire form for `choice` prompts (validated again by the worker). */
+export function encodeChoiceAnswer(selected: string[], other: string | null): string {
+  return JSON.stringify({ selected, other: other && other.trim() ? other.trim() : null })
+}
+
+const PLAN_STATUSES = new Set<string>(['pending', 'in_progress', 'completed'])
+
+/** Plan steps from untrusted frame or event data; anything malformed is dropped. */
+export function parsePlan(value: unknown): PlanStep[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((item) => {
+    if (!item || typeof item !== 'object') return []
+    const { step, status } = item as Record<string, unknown>
+    return typeof step === 'string' && typeof status === 'string' && PLAN_STATUSES.has(status)
+      ? [{ step, status: status as PlanStatus }]
+      : []
+  })
 }
 
 export type TerminalInfo = {

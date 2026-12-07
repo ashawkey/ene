@@ -72,11 +72,15 @@ def _describe_glob(args: dict[str, Any]) -> ToolCallDescription:
 
 
 def _describe_grep(args: dict[str, Any]) -> ToolCallDescription:
+    context_lines = args.get("context_lines")
     return _description(
         "grep_files",
         quote_tool_call_value(args["pattern"]),
         f"in {args['path']}" if args.get("path") else "",
         f"glob {args['file_glob']}" if args.get("file_glob") else "",
+        "files only" if args.get("files_only") else "",
+        f"context {context_lines}" if context_lines and not args.get("files_only") else "",
+        "fixed strings" if args.get("fixed_strings") else "",
         "ignore case" if args.get("case_insensitive") else "",
     )
 
@@ -112,6 +116,28 @@ def _describe_process_output(result: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _describe_update_plan(args: dict[str, Any]) -> ToolCallDescription:
+    plan = args["plan"]
+    done = sum(isinstance(item, dict) and item.get("status") == "completed" for item in plan)
+    return _description("update_plan", f"{done}/{len(plan)}")
+
+
+def _describe_ask_user(args: dict[str, Any]) -> ToolCallDescription:
+    return _description(
+        "ask_user",
+        quote_tool_call_value(args["question"]),
+        f"{len(args.get('options') or [])} options",
+        "multiple" if args.get("multiple") else "",
+    )
+
+
+def _describe_ask_output(result: dict[str, Any]) -> str:
+    answers = list(result.get("selected") or [])
+    if result.get("other"):
+        answers.append(str(result["other"]))
+    return "Answer: " + "; ".join(answers)
+
+
 def _describe_read_output(result: dict[str, Any]) -> str:
     message = f"{result.get('lines_read', 0)} lines read"
     reason = result.get("truncation_reason")
@@ -139,12 +165,16 @@ BUILTIN_CALL_DESCRIBERS: dict[str, Callable[[dict[str, Any]], ToolCallDescriptio
     "edit_file": _describe_edit,
     "multi_edit": lambda a: _description("multi_edit", str(a["file"]), f"{len(a.get('edits') or [])} edits"),
     "ls": _describe_ls,
-    "remove_file": lambda a: _description("remove_file", str(a["file"])),
+    "remove_file": lambda a: _description(
+        "remove_file", str(a["file"]), "recursive" if a.get("recursive") else ""
+    ),
     "glob_files": _describe_glob,
     "grep_files": _describe_grep,
     "load_skill": lambda a: _description("load_skill", str(a["name"])),
     "web_search": lambda a: _description("web_search", quote_tool_call_value(a["query"])),
     "web_fetch": lambda a: _description("web_fetch", str(a["url"])),
+    "update_plan": _describe_update_plan,
+    "ask_user": _describe_ask_user,
 }
 
 
@@ -165,6 +195,10 @@ BUILTIN_OUTPUT_DESCRIBERS: dict[str, Callable[[dict[str, Any]], str]] = {
     "ls": lambda r: _describe_search_output(r, "entries"),
     "remove_file": lambda r: str(r["message"]),
     "glob_files": lambda r: _describe_search_output(r, "files matched"),
-    "grep_files": lambda r: _describe_search_output(r, "matches"),
+    "grep_files": lambda r: _describe_search_output(
+        r, "files matched" if r.get("files_only") else "matches"
+    ),
     "load_skill": lambda r: f"Skill {r['name']} loaded.",
+    "update_plan": lambda r: str(r["plan_summary"]),
+    "ask_user": _describe_ask_output,
 }

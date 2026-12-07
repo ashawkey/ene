@@ -87,6 +87,24 @@ def _format_command_result(result: dict[str, Any]) -> str:
     return f"{text}{separator}{status}"
 
 
+def _format_read_file_result(result: dict[str, Any]) -> str:
+    """Prepend a compact line-range header for model-facing read_file results."""
+    path = result.get("file", "")
+    start = result["start_line"]
+    end = result.get("end_line", 0)
+    total = result["total_lines"]
+    exact = result.get("total_lines_exact", True)
+    total_label = str(total) if exact else f"at least {total}"
+    content = result["content"]
+    prefix = f"{path}: " if path else ""
+    if end > 0:
+        header = f"[{prefix}lines {start}-{end} of {total_label}]"
+        return f"{header}\n{content}" if content else header
+    if total == 0:
+        return f"[{prefix}empty file (0 lines)]"
+    return f"[{prefix}no lines at offset {start} (total {total_label} lines)]"
+
+
 def format_tool_result(result: dict[str, Any]) -> str:
     """Format a tool result dict into a string for the conversation."""
     if "exit_code" in result and "stdout" in result:
@@ -106,6 +124,8 @@ def format_tool_result(result: dict[str, Any]) -> str:
         return f"Error: {error or 'Unknown error'}"
 
     if "content" in result:
+        if "start_line" in result and "total_lines" in result:
+            return _format_read_file_result(result)
         return result["content"]
     elif "message" in result:
         return result["message"]

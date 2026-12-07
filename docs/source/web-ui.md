@@ -64,7 +64,7 @@ The sidebar groups every live session on the machine:
 - **Detach:** the unlink icon in the session header or on an "Open here" sidebar row; one click. The worker keeps running.
 - **Git branch:** the header chip shows the current branch (or short commit when detached) and refreshes after each round. Click **Refresh Git branch** beside the chip to check immediately after switching branches outside the Web UI.
 - **End:** the power icon on a sidebar row; click twice to confirm. Terminal-owned sessions cannot be ended from the browser.
-- **State icon:** spinner = working (model call or command); hourglass = idle in the foreground while background processes run or queued input remains; check = waiting for your input. A blue dot marks sessions that finished while you were elsewhere.
+- **State icon:** question mark = a question waits for your answer; spinner = working (model call or command); hourglass = idle in the foreground while background processes run or queued input remains; check = waiting for your input. A blue dot marks sessions that finished while you were elsewhere.
 - **Sound:** a wind chime plays when a session gets that blue dot. Toggle it with the bell icon next to the theme button; the choice is remembered per browser. Browsers allow sound only after you click or type on the page once.
 - **Hub name:** the sidebar header and browser tab title show the hub machine's hostname, so tabs from different hubs stay distinguishable.
 - **Collapse:** the panel icon in the sidebar header (or Ctrl/Cmd+B) shrinks the sidebar to an icon rail; click a session there to switch or attach. The choice is remembered.
@@ -93,6 +93,8 @@ The sidebar groups every live session on the machine:
   - The history button loads earlier messages so they are searched too.
 - **Reply actions:** beside each finished reply's copy button, **Retry**, **Rewind**, and **Fork** run `/retry`, `/rewind`, and `/fork` for that reply's turn without a picker. Fork keeps the conversation through that reply. They are hidden while the agent is working.
 - **Questions:** long choice lists (such as `/fork` and `/rewind`) scroll inside the question panel. Click a choice or press its number key (when the composer is empty); Escape dismisses.
+- **Agent questions (`ask_user`):** each option shows its tradeoff. A single-choice question answers on click, or on a number key pressed outside any text field. A multiple-choice question toggles options, then **Submit selection** sends them. To give a different answer, type it in the answer field or send it from the message box (commands still run as usual). Escape dismisses the question and ends the round.
+- **Plan:** while the agent works through an `update_plan` checklist, a card above the composer shows progress and the current step. Click it to fold or unfold the full list (remembered per browser); it folds while a question is open. It hides once every step is done; each update stays in the timeline as a tool call.
 
 ### Composer
 

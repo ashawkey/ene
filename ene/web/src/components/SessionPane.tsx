@@ -4,6 +4,7 @@ import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } f
 import { gitBranch } from '../lib/api'
 import { basename, sessionTitle, compactNumber, percent } from '../lib/format'
 import type { GitBranch as GitBranchInfo, ProcessActivity, RoundStats, SessionSummary } from '../lib/protocol'
+import { encodeChoiceAnswer } from '../lib/protocol'
 import { type FindOptions, compileFind } from '../lib/codeFind'
 import { contextFraction, roundsVersion } from '../lib/session'
 import { store } from '../lib/storage'
@@ -15,6 +16,7 @@ import type { InspectorTab } from './Inspector'
 import { Inspector, lastInspectorTab } from './Inspector'
 import { ProcessViewer } from './ProcessViewer'
 import { PromptSheet } from './PromptSheet'
+import { PlanCard } from './PlanCard'
 import type { TimelineHandle } from './Timeline'
 import type { TurnAction } from './TimelineItems'
 import { ResizeHandle } from './ResizeHandle'
@@ -114,6 +116,16 @@ export function SessionPane({
   const [focusSignal, setFocusSignal] = useState(0)
   const findInput = useRef<HTMLInputElement>(null)
   const busy = view.operationId !== null
+  // An open agent question that accepts typed answers takes the composer's
+  // message as its answer; commands still go to the session.
+  const answering = view.prompt?.kind === 'choice' && view.prompt.allow_other === true
+  const submit = useCallback((text: string): boolean => {
+    const trimmed = text.trim()
+    if (answering && trimmed && !trimmed.startsWith('/') && !trimmed.startsWith('!')) {
+      return session.answer(encodeChoiceAnswer([], trimmed))
+    }
+    return session.submit(text)
+  }, [answering, session.answer, session.submit])
   const fraction = contextFraction(view.context)
 
   useEffect(() => {
@@ -312,6 +324,7 @@ export function SessionPane({
 
         <div className="dock">
           {active ? <LinkBanner status={session.status} onRetry={() => session.retry()} /> : null}
+          <PlanCard plan={view.plan} collapsed={view.prompt !== null} />
           {view.prompt ? (
             <PromptSheet prompt={view.prompt} active={active} connected={connected} onAnswer={session.answer} onCancel={session.dismissPrompt} />
           ) : null}
@@ -319,7 +332,7 @@ export function SessionPane({
             sessionId={summary.id}
             draft={session.draft}
             onDraft={session.setDraft}
-            onSubmit={session.submit}
+            onSubmit={submit}
             onCancel={session.cancel}
             onWithdraw={session.withdraw}
             busy={busy}
@@ -335,6 +348,7 @@ export function SessionPane({
             onProcesses={() => onInspector('tasks')}
             focusSignal={focusSignal}
             cwd={summary.cwd}
+            answering={answering}
             model={summary.model}
             modelDetail={view.context?.model}
             modelIcon={view.context?.model_icon}

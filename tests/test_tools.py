@@ -2166,3 +2166,342 @@ def test_web_fetch_bounds_decompressed_size(monkeypatch):
     assert not result["success"]
     assert "exceeds" in result["error"]
     assert peak < tools.MAX_WEB_FETCH_BYTES * 3
+
+
+def test_grep_files_files_only_fixed_strings_and_context_lines(tmp_path):
+    (tmp_path / "b.py").write_text(
+        "line1\nline2\ntarget = arr[0] + (a*b)\nline4\nline5\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "a.py").write_text(
+        "intro\narr[0] + (a*b)\noutro\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "c.py").write_text("unrelated\n", encoding="utf-8")
+
+    te = ToolExecutor(console=_SilentConsole(), work_dir=str(tmp_path))
+
+    # Literal regex metacharacters with fixed_strings=True and files_only=True.
+    files = te._grep_files("arr[0] + (a*b)", files_only=True, fixed_strings=True)
+    assert files["success"]
+    assert files["files_only"] is True
+    assert files["matches"] == ["a.py", "b.py"]
+    assert files["count"] == 2
+    assert describe_tool_output("grep_files", files) == "2 files matched"
+
+    # Context lines attach numbered before/after snippets per match.
+    ctx = te._grep_files(
+        "arr[0] + (a*b)", path="b.py", fixed_strings=True, context_lines=2
+    )
+    assert ctx["success"]
+    assert ctx["count"] == 1
+    match = ctx["matches"][0]
+    assert match["line"] == 3
+    assert match["before"] == ["1: line1", "2: line2"]
+    assert match["after"] == ["4: line4", "5: line5"]
+
+    # Out-of-range context_lines fails cleanly.
+    bad = te._grep_files("line", context_lines=6)
+    assert not bad["success"]
+    assert "0 and 5" in bad["error"]
+    assert not te._grep_files("line", context_lines=True)["success"]
+
+    # Call description reflects the new flags.
+    label = tools.describe_tool_call(
+        "grep_files",
+        {"pattern": "x[0]", "files_only": True, "fixed_strings": True, "context_lines": 2},
+    )
+    assert "files only" in label and "fixed strings" in label and "context 2" not in label
+    ctx_label = tools.describe_tool_call(
+        "grep_files", {"pattern": "x", "context_lines": 2}
+    )
+    assert "context 2" in ctx_label
+
+
+def test_read_file_line_range_metadata_and_formatted_header(tmp_path):
+    (tmp_path / "sample.txt").write_text("alpha\nbeta\ngamma\ndelta\n", encoding="utf-8")
+    (tmp_path / "empty.txt").write_text("", encoding="utf-8")
+
+    te = ToolExecutor(console=_SilentConsole(), work_dir=str(tmp_path))
+
+    whole = te._read_file("sample.txt")
+    assert whole["start_line"] == 1
+    assert whole["end_line"] == 4
+    assert whole["total_lines"] == 4
+    assert whole["total_lines_exact"] is True
+    assert whole["content"] == "alpha\nbeta\ngamma\ndelta\n"
+    assert format_tool_result(whole).startswith("[sample.txt: lines 1-4 of 4]\nalpha\n")
+
+    window = te._read_file("sample.txt", offset=2, limit=2)
+    assert (window["start_line"], window["end_line"], window["total_lines"]) == (2, 3, 4)
+    assert format_tool_result(window).startswith("[sample.txt: lines 2-3 of 4]\nbeta\ngamma\n")
+
+    past_eof = te._read_file("sample.txt", offset=50)
+    assert (past_eof["start_line"], past_eof["end_line"], past_eof["total_lines"]) == (50, 0, 4)
+    assert format_tool_result(past_eof) == "[sample.txt: no lines at offset 50 (total 4 lines)]"
+
+    empty = te._read_file("empty.txt")
+    assert (empty["start_line"], empty["end_line"], empty["total_lines"]) == (1, 0, 0)
+    assert format_tool_result(empty) == "[empty.txt: empty file (0 lines)]"
+
+
+def test_remove_file_requires_recursive_for_directories(tmp_path):
+    sub = tmp_path / "folder"
+    sub.mkdir()
+    (sub / "inside.txt").write_text("keep", encoding="utf-8")
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+
+    te = ToolExecutor(console=_SilentConsole(), work_dir=str(tmp_path))
+
+    refused = te._remove_file("folder")
+    assert not refused["success"]
+    assert "recursive=true" in refused["error"]
+    assert (sub / "inside.txt").exists()
+
+    refused_empty = te._remove_file("empty")
+    assert not refused_empty["success"]
+    assert empty_dir.exists()
+
+    removed = te._remove_file("folder", recursive=True)
+    assert removed["success"]
+    assert not sub.exists()
+    assert "recursive" in tools.describe_tool_call(
+        "remove_file", {"file": "folder", "recursive": True}
+    )
+
+
+def test_process_exit_notification_includes_multiline_tail(tmp_path):
+    te, broker = _executor_with_inbox(tmp_path)
+    script = tmp_path / "fail.py"
+    script.write_text(
+        "for i in range(1, 26):\n"
+        "    print(f'\\x1b[31mline {i}\\x1b[0m')\n"
+        "raise SystemExit(1)\n",
+        encoding="utf-8",
+    )
+    started = te.execute(
+        "start_process",
+        {"command": f"python {script.name}", "label": "failing-job"},
+    )
+    try:
+        _wait_until(lambda: broker.inbox_size == 1)
+        events, _ = broker.drain_events()
+        text = events[0].text
+        assert "Exited with code 1" in text
+        assert "Last 20 output lines:" in text
+        # Kept the newest 20 lines (6..25) with ANSI stripped.
+        assert "line 5\n" not in text
+        assert "line 6" in text and "line 25" in text
+        assert "\x1b[" not in text
+    finally:
+        te.shutdown_processes()
+
+
+def test_output_watcher_exit_notification_does_not_repeat_tail(tmp_path):
+    te, broker = _executor_with_inbox(tmp_path)
+    script = tmp_path / "lines.py"
+    script.write_text("for i in range(5):\n    print(f'line {i}')\n", encoding="utf-8")
+    started = te.execute(
+        "start_process", {"command": f"python -u {script.name}", "notify": "output"}
+    )
+    try:
+        record = te._processes[started["process_id"]]
+        _wait_until(lambda: record["exit_handled"])
+        events, _ = broker.drain_events()
+        exit_text = next(e.text for e in events if "Exited with code" in e.text)
+        assert "output lines:" not in exit_text
+        assert "Last output line: line 4" in exit_text
+    finally:
+        te.shutdown_processes()
+
+
+def test_cancel_watcher_shares_one_keyboard_monitor_across_threads(monkeypatch):
+    from ene.utils import interrupt
+
+    started = threading.Event()
+    release = threading.Event()
+    watch_calls = 0
+
+    def fake_watch(stop: threading.Event) -> bool:
+        nonlocal watch_calls
+        watch_calls += 1
+        started.set()
+        release.wait(2)
+        return not stop.is_set()
+
+    monkeypatch.setattr(interrupt, "_can_watch", lambda: True)
+    monkeypatch.setattr(interrupt, "_watch_for_cancel", fake_watch)
+
+    with interrupt.CancelWatcher() as w1, interrupt.CancelWatcher() as w2:
+        assert started.wait(1)
+        assert watch_calls == 1
+        release.set()
+        _wait_until(lambda: w1.is_cancelled and w2.is_cancelled)
+    assert watch_calls == 1
+
+
+# -- update_plan / ask_user ------------------------------------------------
+
+
+def _interactive_executor(tmp_path):
+    from ene.ui import AgentConsole
+    from ene.utils.io import PromptBroker
+
+    hub = EventHub()
+    events = []
+    hub.add_listener(events.append)
+    console = AgentConsole(hub, render_terminal=False)
+    console.prompt_broker = PromptBroker(hub)
+    return ToolExecutor(console=console, work_dir=str(tmp_path)), events
+
+
+def _plan(*statuses):
+    return [{"step": f"Step {index}", "status": status} for index, status in enumerate(statuses, 1)]
+
+
+def test_update_plan_publishes_the_plan_and_summarizes_the_change(tmp_path):
+    from ene.tools.formatting import describe_tool_output
+
+    te, events = _interactive_executor(tmp_path)
+    first = te.execute("update_plan", {"plan": _plan("in_progress", "pending", "pending")})
+    assert first["content"] == "Plan updated (0/3 completed)."
+    second = te.execute("update_plan", {
+        "plan": _plan("completed", "in_progress", "pending"), "explanation": " Found  it ",
+    })
+    assert second["plan_summary"] == "✓ Step 1 · → Step 2 (1/3)"
+    assert describe_tool_output("update_plan", second) == "✓ Step 1 · → Step 2 (1/3)"
+    assert te.plan == _plan("completed", "in_progress", "pending")
+    updates = [event.data for event in events if event.type == "plan_update"]
+    assert updates[-1] == {"plan": te.plan, "explanation": "Found it", "replay": False}
+
+
+def test_update_plan_clears_with_an_empty_plan(tmp_path):
+    te, events = _interactive_executor(tmp_path)
+    te.execute("update_plan", {"plan": _plan("in_progress", "pending")})
+    result = te.execute("update_plan", {"plan": []})
+    assert result["success"] is True
+    assert result["content"] == "Plan updated (cleared)."
+    assert result["plan_summary"] == "Plan cleared"
+    assert te.plan == []
+    assert [event.data["plan"] for event in events if event.type == "plan_update"][-1] == []
+
+
+@pytest.mark.parametrize(
+    ("plan", "message"),
+    [
+        ("steps", "must be a list"),
+        (_plan("in_progress", "in_progress"), "At most one"),
+        ([{"step": " ", "status": "pending"}], "non-empty step"),
+        ([{"step": "A", "status": "done"}], "status must be one of"),
+        ([{"step": "A", "status": "pending"}, {"step": "A", "status": "pending"}], "duplicates"),
+        ([{"step": "x" * 201, "status": "pending"}], "exceeds"),
+        (_plan(*["pending"] * 21), "at most 20"),
+    ],
+)
+def test_update_plan_rejects_invalid_plans_without_changing_state(tmp_path, plan, message):
+    te, events = _interactive_executor(tmp_path)
+    result = te.execute("update_plan", {"plan": plan})
+    assert result["success"] is False and message in result["error"]
+    assert te.plan == []
+    assert not [event for event in events if event.type == "plan_update"]
+
+
+def _answer_when_open(broker, answer):
+    def run():
+        deadline = time.monotonic() + 5
+        while broker.active is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        prompt = broker.active
+        if answer is None:
+            broker.cancel(prompt.id)
+        else:
+            broker.resolve(prompt.id, answer)
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    return thread
+
+
+def test_ask_user_cannot_run_in_an_autonomous_executor(tmp_path):
+    te, events = _interactive_executor(tmp_path)
+    te.interactive = False
+    result = te.execute("ask_user", {"question": "Which?", "options": ["A", "B"]})
+    assert result == {"error": "Unknown tool: ask_user", "success": False}
+    assert not [event for event in events if event.type == "prompt_open"]
+
+
+def test_ask_user_returns_the_validated_answer(tmp_path):
+    from ene.tools.formatting import describe_tool_output, format_tool_result
+    from ene.utils.io import encode_choice_answer
+
+    te, events = _interactive_executor(tmp_path)
+    thread = _answer_when_open(
+        te.console.prompt_broker, encode_choice_answer(["Blocking"], "and log it")
+    )
+    result = te.execute("ask_user", {
+        "question": "Which design?",
+        "options": [
+            {"label": " Blocking ", "description": "reuse the broker"},
+            {"label": "Ending"},
+        ],
+        "multiple": True,
+    })
+    thread.join(timeout=5)
+    assert result["success"] is True
+    assert result["selected"] == ["Blocking"] and result["other"] == "and log it"
+    assert format_tool_result(result) == "User selected: Blocking\nUser answered: and log it"
+    assert describe_tool_output("ask_user", result) == "Answer: Blocking; and log it"
+    opened = next(event.data for event in events if event.type == "prompt_open")
+    assert opened["kind"] == "choice"
+    assert opened["options"][0] == {"label": "Blocking", "description": "reuse the broker"}
+    assert opened["allow_other"] is True
+
+
+def test_ask_user_dismissal_interrupts_the_turn(tmp_path):
+    te, _ = _interactive_executor(tmp_path)
+    thread = _answer_when_open(te.console.prompt_broker, None)
+    result = te.execute("ask_user", {"question": "Q?", "options": ["A", "B"]})
+    thread.join(timeout=5)
+    assert result["success"] is False and result["interrupted"] is True
+    assert "dismissed" in result["error"]
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        ({"question": "", "options": ["A", "B"]}, "question"),
+        ({"question": "Q?", "options": ["A"]}, "2-6"),
+        ({"question": "Q?", "options": ["A", "B", "C", "D", "E", "F", "G"]}, "2-6"),
+        ({"question": "Q?", "options": ["A", "A"]}, "duplicates"),
+        ({"question": "Q?", "options": [{"label": ""}, "B"]}, "label"),
+    ],
+)
+def test_ask_user_validates_before_asking(tmp_path, args, message):
+    te, events = _interactive_executor(tmp_path)
+    result = te.execute("ask_user", args)
+    assert result["success"] is False and message in result["error"]
+    assert not [event for event in events if event.type == "prompt_open"]
+
+
+def test_ask_user_without_a_broker_reports_no_user(tmp_path):
+    te = ToolExecutor(console=_SilentConsole(), work_dir=str(tmp_path))
+    result = te.execute("ask_user", {"question": "Q?", "options": ["A", "B"]})
+    assert result["success"] is False and "No user" in result["error"]
+
+
+def test_ask_user_is_not_advertised_to_autonomous_runs():
+    from ene.tools.registry import ToolRegistry
+
+    registry = ToolRegistry()
+
+    def names(**kwargs):
+        return {
+            schema["function"]["name"]
+            for schema in registry.advertised(persona_tools=None, supports_image=False, **kwargs)
+        }
+
+    assert {"ask_user", "update_plan"} <= names()
+    assert "ask_user" not in names(interactive=False)
+    assert "update_plan" in names(interactive=False)
+    assert not registry.get("ask_user").concurrency_safe

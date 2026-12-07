@@ -33,6 +33,8 @@ _TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 # Advertising gates. A gated tool is advertised only when its condition holds:
 #   "image" -> the model supports image input
 GATE_IMAGE = "image"
+#   "interactive" -> a user can answer (not an autonomous exec-mode run)
+GATE_INTERACTIVE = "interactive"
 
 
 @dataclass(frozen=True)
@@ -52,6 +54,7 @@ class ToolSpec:
     handler: Callable[..., dict[str, Any]]
     source: str = BUILTIN_SOURCE
     gate: str | None = None
+    concurrency_safe: bool = False
     describe: Callable[[dict[str, Any]], ToolCallDescription] | None = None
     describe_output: Callable[[dict[str, Any]], str] | None = None
 
@@ -79,9 +82,24 @@ _BUILTIN_TABLE: dict[str, tuple[str, str | None]] = {
     "web_fetch": ("_web_fetch", None),
     "remove_file": ("_remove_file", None),
     "load_skill": ("_load_skill", None),
+    "update_plan": ("_update_plan", None),
+    "ask_user": ("_ask_user", GATE_INTERACTIVE),
 }
 
 BUILTIN_TOOL_NAMES = frozenset(_BUILTIN_TABLE)
+
+# Read-only built-in tools whose handlers do not mutate workspace state or
+# console output and may run concurrently within one assistant tool-call batch.
+CONCURRENCY_SAFE_BUILTIN_TOOLS = frozenset({
+    "read_file",
+    "read_image",
+    "ls",
+    "glob_files",
+    "grep_files",
+    "web_search",
+    "web_fetch",
+    "inspect_processes",
+})
 
 
 def _builtin_handler(method_name: str) -> Callable[..., dict[str, Any]]:
@@ -143,6 +161,7 @@ def build_builtin_specs() -> dict[str, ToolSpec]:
             handler=_builtin_handler(method_name),
             source=BUILTIN_SOURCE,
             gate=gate,
+            concurrency_safe=(name in CONCURRENCY_SAFE_BUILTIN_TOOLS),
             describe=BUILTIN_CALL_DESCRIBERS[name],
             describe_output=BUILTIN_OUTPUT_DESCRIBERS.get(name),
         )
@@ -190,6 +209,11 @@ class ToolRegistry:
                 raise ValueError(
                     f"Skill '{skill}' TOOLS[{index}] describe_output must be callable."
                 )
+            concurrency_safe = entry.get("concurrency_safe", False)
+            if not isinstance(concurrency_safe, bool):
+                raise ValueError(
+                    f"Skill '{skill}' TOOLS[{index}] concurrency_safe must be a boolean."
+                )
 
             schema = entry.get("schema")
             name = validate_tool_schema(schema, f"Skill '{skill}' TOOLS[{index}]")
@@ -211,6 +235,7 @@ class ToolRegistry:
                 schema=schema,
                 handler=handler,
                 source=skill,
+                concurrency_safe=concurrency_safe,
                 describe=describer,
                 describe_output=output_describer,
             )
@@ -259,6 +284,7 @@ class ToolRegistry:
         *,
         persona_tools: frozenset[str] | None,
         supports_image: bool,
+        interactive: bool = True,
     ) -> list[dict[str, Any]]:
         """Return the OpenAI tool schemas to advertise for the current turn.
 
@@ -270,6 +296,7 @@ class ToolRegistry:
         """
         gate_ok = {
             GATE_IMAGE: supports_image,
+            GATE_INTERACTIVE: interactive,
         }
         allow_skill_tools = persona_tools is None or "load_skill" in persona_tools
         advertised: list[dict[str, Any]] = []

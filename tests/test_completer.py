@@ -568,3 +568,20 @@ def test_narrowed_queries_rank_like_fresh_queries(tmp_path):
         assert typed.find(query) == fresh.find(query)
     # Deleting a character restarts from the whole index.
     assert typed.find("ab") == AtFileCompleter(tmp_path).find("ab")
+
+
+def test_unfinished_plan_gets_its_own_status_line():
+    terminal = _message_terminal()
+    terminal._session = SimpleNamespace(app=SimpleNamespace(
+        is_running=False, output=terminal._session.app.output,
+    ))
+    terminal.set_plan([
+        {"step": "Read", "status": "completed"},
+        {"step": "Write the fix " + "x" * 60, "status": "in_progress"},
+    ])
+
+    text = "".join(fragment for _, fragment in terminal._message())
+
+    assert "\n☰ 1/2 · Write the fix " in text and "…" in text
+    terminal.set_plan([{"step": "Read", "status": "completed"}])
+    assert "☰" not in "".join(fragment for _, fragment in terminal._message())

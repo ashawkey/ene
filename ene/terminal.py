@@ -29,6 +29,7 @@ from prompt_toolkit.validation import Validator, ValidationError
 from pygments.lexers.markup import MarkdownLexer
 
 from ene.models import model_icon
+from ene.plan import format_plan_status
 from ene.ui import ContextStatus
 from ene.utils.io import sanitize_unicode
 
@@ -566,6 +567,7 @@ class TerminalInput:
         self._status: list[tuple[str, str]] = []
         self._context_status: ContextStatus | None = None
         self._process_status = ""
+        self._plan_status = ""
         self._session_label = self._clean_title_name(session_label) if session_label else ""
         self._status_lock = threading.Lock()
         self._cancel: Callable[[], None] | None = None
@@ -589,6 +591,7 @@ class TerminalInput:
             "status.rate": "ansibrightblack",
             "status.pending": "ansimagenta",
             "status.process": "ansibrightblack",
+            "status.plan": "ansiblue",
             "status.progress": "ansicyan",
             "status.context.low": "ansicyan",
             "status.context.medium": "ansiyellow",
@@ -892,6 +895,7 @@ class TerminalInput:
             activity = list(self._status)
             context_status = getattr(self, "_context_status", None)
             process_status = self._process_status
+            plan_status = getattr(self, "_plan_status", "")
             session_label = self._session_label
         width = max(1, self._session.app.output.get_size().columns - 1)
 
@@ -931,6 +935,11 @@ class TerminalInput:
         status = _justify(activity, candidates, width)
         for line in process_lines[1:]:
             status.append(("class:status.process", f"\n{line}"))
+        if plan_status:
+            if status:
+                status.append(("class:status.plan", f"\n{plan_status}"))
+            else:
+                status = [("class:status.plan", plan_status)]
         if pending is not None:
             preview = pending.replace("\n", " ")
             if len(preview) > 20:
@@ -1034,6 +1043,14 @@ class TerminalInput:
     def set_process_status(self, status: str) -> None:
         with self._status_lock:
             self._process_status = status
+        app = self._session.app
+        if app.is_running:
+            app.invalidate()
+
+    def set_plan(self, plan: list[dict[str, str]]) -> None:
+        """Show unfinished plan progress as its own status line."""
+        with self._status_lock:
+            self._plan_status = format_plan_status(plan)
         app = self._session.app
         if app.is_running:
             app.invalidate()

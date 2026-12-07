@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 import queue
 import re
@@ -11,7 +12,7 @@ import time
 import uuid
 from collections import deque
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any, Awaitable, Callable
 
 
@@ -711,6 +712,60 @@ class ActivePrompt:
     default: str
     done: threading.Event
     answer: str | None = None
+    # ``choice`` prompts: [{"label", "description"}], multi-select, free text.
+    options: list[dict[str, str]] = field(default_factory=list)
+    multiple: bool = False
+    allow_other: bool = False
+
+    def event_data(self) -> dict[str, Any]:
+        """Wire form shared by ``prompt_open`` and worker status snapshots."""
+        data: dict[str, Any] = {
+            "id": self.id,
+            "kind": self.kind,
+            "message": self.message,
+            "choices": self.choices,
+            "default": self.default,
+        }
+        if self.kind == "choice":
+            data.update(
+                options=self.options,
+                multiple=self.multiple,
+                allow_other=self.allow_other,
+            )
+        return data
+
+
+def encode_choice_answer(selected: list[str], other: str | None = None) -> str:
+    """Encode a ``choice`` prompt answer for the string-valued answer channel."""
+    return json.dumps({"selected": list(selected), "other": other or None})
+
+
+def decode_choice_answer(prompt: ActivePrompt, answer: str) -> dict[str, Any] | None:
+    """Return ``{"selected", "other"}`` when *answer* is valid for *prompt*."""
+    try:
+        data = json.loads(answer)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    selected = data.get("selected", [])
+    other = data.get("other")
+    if not isinstance(selected, list) or not all(isinstance(s, str) for s in selected):
+        return None
+    if other is not None and not isinstance(other, str):
+        return None
+    other = (other or "").strip() or None
+    labels = [option["label"] for option in prompt.options]
+    if any(item not in labels for item in selected) or len(set(selected)) != len(selected):
+        return None
+    if not prompt.multiple and len(selected) + (other is not None) > 1:
+        return None
+    if other is not None and not prompt.allow_other:
+        return None
+    if not selected and other is None:
+        return None
+    # Report selections in option order, whatever order they were clicked.
+    return {"selected": [label for label in labels if label in selected], "other": other}
 
 
 # How often ``ask`` polls the terminal task for completion while a web
@@ -777,6 +832,10 @@ class PromptBroker:
         message: str,
         choices: list[str] | None = None,
         default: str = "",
+        *,
+        options: list[dict[str, str]] | None = None,
+        multiple: bool = False,
+        allow_other: bool = False,
     ) -> str | None:
         prompt = ActivePrompt(
             id=uuid.uuid4().hex,
@@ -785,6 +844,9 @@ class PromptBroker:
             choices=list(choices or []),
             default=default,
             done=threading.Event(),
+            options=[dict(option) for option in options or []],
+            multiple=multiple,
+            allow_other=allow_other,
         )
         with self._cond:
             # Queue behind any active prompt instead of failing the caller.
@@ -793,14 +855,7 @@ class PromptBroker:
             if self.cancellation is not None and self.cancellation.cancelled:
                 return None
             self._active = prompt
-        self.events.publish(
-            "prompt_open",
-            id=prompt.id,
-            kind=kind,
-            message=message,
-            choices=prompt.choices,
-            default=default,
-        )
+        self.events.publish("prompt_open", **prompt.event_data())
 
         if self._terminal_asker is not None:
             async def ask_both() -> None:
@@ -845,6 +900,11 @@ class PromptBroker:
                 return False
             if prompt.kind == "select" and answer not in prompt.choices:
                 return False
+            if prompt.kind == "choice":
+                decoded = decode_choice_answer(prompt, answer)
+                if decoded is None:
+                    return False
+                answer = encode_choice_answer(decoded["selected"], decoded["other"])
             prompt.answer = answer
             prompt.done.set()
             self._active = None

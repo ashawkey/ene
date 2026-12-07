@@ -151,6 +151,7 @@ class Worker:
         self._state_busy = False
         self._state_pending = False
         self._state_inbox = False
+        self._state_prompt = False
         # Processes that can still notify, and silent processes.
         self._state_watchers = 0
         self._state_background = 0
@@ -277,6 +278,10 @@ class Worker:
                 self._state_pending = True
             elif event.type == "pending_cleared":
                 self._state_pending = False
+            elif event.type == "prompt_open":
+                self._state_prompt = True
+            elif event.type == "prompt_resolved":
+                self._state_prompt = False
             elif event.type == "background_status":
                 data = event.data or {}
                 self._state_watchers = int(data.get("watchers", 0))
@@ -295,15 +300,19 @@ class Worker:
 
     @staticmethod
     def _derive_state(
-        busy: bool, pending: bool, inbox: bool, watchers: int, background: int = 0
+        busy: bool, pending: bool, inbox: bool, watchers: int, background: int = 0,
+        *, prompt: bool = False,
     ) -> str:
-        """Three-way session state shown by pickers and the web UI.
+        """Session state shown by pickers and the web UI.
 
+        ``input``: an agent question waits for the user's answer.
         ``working``: a round (model call or command) is running.
         ``waiting``: nothing runs in the foreground, but background processes
         are still running, or queued input will start a round on its own.
         ``done``: idle, waiting for the user.
         """
+        if prompt:
+            return "input"
         if busy:
             return "working"
         if pending or inbox or watchers or background:
@@ -314,6 +323,7 @@ class Worker:
         state = self._derive_state(
             self._state_busy, self._state_pending, self._state_inbox,
             self._state_watchers, self._state_background,
+            prompt=self._state_prompt,
         )
         if state != self._state:
             self._state = state
@@ -352,6 +362,7 @@ class Worker:
             bool(getattr(self.inputs, "inbox_size", 0)),
             watchers,
             background,
+            prompt=self.prompts.active is not None,
         )
         status = {
             "runtime_id": self.runtime_id,
@@ -364,7 +375,7 @@ class Worker:
             "last_user_message": getattr(self, "_last_user_message", ""),
             "busy": operation_id is not None,
             "operation_id": operation_id,
-            "needs_attention": state == "done",
+            "needs_attention": state in ("done", "input"),
             "watchers": watchers,
             "background": background,
             "state_changed_at": self._state_timestamp(state),
@@ -384,13 +395,8 @@ class Worker:
             }
         prompt = self.prompts.active
         if prompt is not None:
-            status["active_prompt"] = {
-                "id": prompt.id,
-                "kind": prompt.kind,
-                "message": prompt.message,
-                "choices": prompt.choices,
-                "default": prompt.default,
-            }
+            status["active_prompt"] = prompt.event_data()
+        status["awaiting_input"] = prompt is not None
         if agent is not None:
             status["startup"] = agent._startup_details()
             status["commands"] = agent._slash_command_help()
@@ -399,6 +405,7 @@ class Worker:
                 agent.INSTANT_LISTING_COMMANDS
             )
             process_counts = agent.tool_executor.process_counts()
+            status["plan"] = list(getattr(agent.tool_executor, "plan", []))
             process_activity = agent.tool_executor.process_activity()
             status["process_status"] = format_process_status(
                 *process_counts, process_activity,

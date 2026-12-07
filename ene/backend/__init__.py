@@ -5,7 +5,7 @@ import re
 import threading
 import time
 from contextlib import nullcontext
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait as wait_futures
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -34,8 +34,10 @@ from ene.tools import (
     describe_tool_output,
     format_tool_result,
     format_tool_summary,
+    log_tool_call,
 )
 from ene.tools.process_manager import format_process_status, process_status_snapshot
+from ene.tools.registry import GATE_INTERACTIVE
 from ene.tools.results import (
     discard_tool_result_artifact,
     persist_compaction_transcript,
@@ -362,6 +364,8 @@ class LLMAgent(
         self.console.prompt_broker = self.prompt_broker
         if terminal_prompts and self.prompt_broker is not None:
             async def terminal_ask_async(prompt):
+                if prompt.kind == "choice":
+                    return await self.console.ask_choice_terminal_async(prompt)
                 terminal_message = prompt.message.splitlines()[0]
                 if prompt.kind == "select":
                     return await self.console.select_terminal_async(
@@ -412,6 +416,7 @@ class LLMAgent(
             reasoning_effort=self.reasoning_effort,
         )
         self._process_status_sink = None
+        self.tool_executor.interactive = not exec_mode
         self.tool_executor.set_process_status_callback(self._process_status_changed)
         self.tool_executor.inbox_sink = self.input_broker.post_event
         self._background_lock = threading.Lock()
@@ -431,6 +436,8 @@ class LLMAgent(
         self._last_error: str | None = None
         self._closed = False
         self._interrupt_reverts_prompt: bool = False
+        # Time this tool batch spent waiting on ask_user answers.
+        self._user_wait_seconds = 0.0
         self._failure_reverts_prompt: bool = False
         self._rewind_draft: str | None = None  # prompt restored after /rewind or cancellation
 
@@ -469,6 +476,7 @@ class LLMAgent(
         return self.tool_executor.registry.advertised(
             persona_tools=self.persona.tools,
             supports_image=self.profile.supports_image_input,
+            interactive=not self.exec_mode,
         )
 
     def _build_system_prompt(self) -> str:
@@ -1191,6 +1199,10 @@ class LLMAgent(
     def execute_tool_calls(self, tool_calls: list) -> TurnOutcome:
         """Execute one assistant tool-call batch via the built-in ToolExecutor.
 
+        Contiguous runs of concurrency-safe (read-only) calls run in parallel
+        in worker threads while logging, artifact persistence, and context
+        writes remain serialized on the main thread in the original call order.
+
         Returns ``USER_INTERRUPTED`` if the round was cancelled (ESC / Ctrl+C /
         web cancel) partway through, in which case any remaining tool calls are
         answered with a synthetic "skipped" result so the assistant/tool message
@@ -1200,56 +1212,19 @@ class LLMAgent(
         t_all = time.monotonic()
         interrupted = False
         image_content: list[TextPart | ImagePart] = []
-        for i, tool_call in enumerate(tool_calls):
-            function_name = tool_call.name
+        registry = getattr(self.tool_executor, "registry", None)
+        can_parallelize = (
+            isinstance(self.tool_executor, ToolExecutor)
+            and type(self.tool_executor).execute is ToolExecutor.execute
+            and "execute" not in self.tool_executor.__dict__
+        )
 
-            # A user cancel aborts the whole round; fill remaining calls with
-            # skipped results to keep assistant/tool pairing valid.
-            if self.cancellation is not None and self.cancellation.cancelled:
-                interrupted = True
-            if interrupted:
-                self.context.add(Message.tool(
-                    tool_call.id,
-                    "Tool call skipped: the user interrupted the turn.",
-                ))
-                continue
-
-            parse_error = None
-            try:
-                function_args = tool_call.parse_arguments()
-            except (TypeError, ValueError) as exc:
-                function_args = {}
-                parse_error = str(exc)
-
-            if parse_error is not None:
-                self.console.error(f"Failed to parse tool args: {parse_error}")
-                # Rewrite the malformed call in the stored assistant message so
-                # the next request does not re-send invalid JSON and get rejected
-                # by the provider, which would poison the whole session.
-                sanitize_unparseable_tool_calls(self.context)
-
-            if self.verbose:
-                self.console.debug(f"Tool call {i+1}/{len(tool_calls)}: {function_name}({function_args})")
-
-            if self.cancellation is not None and self.cancellation.cancelled:
-                interrupted = True
-                self.context.add(Message.tool(
-                    tool_call.id,
-                    "Tool call skipped: the user interrupted the turn.",
-                ))
-                continue
-
-            if parse_error is not None:
-                result = {"error": f"Invalid tool arguments: {parse_error}", "success": False}
-            elif self.cancellation is not None and self.cancellation.cancelled:
-                result = {
-                    "error": "Tool call skipped: the user interrupted the turn.",
-                    "success": False,
-                    "interrupted": True,
-                }
-            else:
-                with self.console.thinking(label="Executing", status_suffix=function_name):
-                    result = self.tool_executor.execute(function_name, function_args)
+        def record_result(
+            tool_call: Any,
+            function_name: str,
+            function_args: dict[str, Any],
+            result: dict[str, Any],
+        ) -> bool:
             image_url = result.pop("image_url", None)
             image_preview = None
             if image_url and result.get("success"):
@@ -1265,7 +1240,6 @@ class LLMAgent(
             result_text = format_tool_result(result)
 
             success = result.get("success", False)
-            registry = getattr(self.tool_executor, "registry", None)
             spec = registry.get(function_name) if registry is not None else None
             output_description = describe_tool_output(
                 function_name,
@@ -1364,10 +1338,153 @@ class LLMAgent(
             # Detect a user interrupt: either the tool self-reported it
             # (e.g. exec_command killed by ESC) or the shared cancellation
             # token was tripped (web cancel). Abort the remaining calls.
-            if result.get("interrupted") or (
-                self.cancellation is not None and self.cancellation.cancelled
-            ):
+            return bool(
+                result.get("interrupted")
+                or (self.cancellation is not None and self.cancellation.cancelled)
+            )
+
+        i = 0
+        total_calls = len(tool_calls)
+        while i < total_calls:
+            tool_call = tool_calls[i]
+            function_name = tool_call.name
+
+            # A user cancel aborts the whole round; fill remaining calls with
+            # skipped results to keep assistant/tool pairing valid.
+            if self.cancellation is not None and self.cancellation.cancelled:
                 interrupted = True
+            if interrupted:
+                self.context.add(Message.tool(
+                    tool_call.id,
+                    "Tool call skipped: the user interrupted the turn.",
+                ))
+                i += 1
+                continue
+
+            # Collect a contiguous run of parseable concurrency-safe calls.
+            batch: list[tuple[int, Any, dict[str, Any]]] = []
+            if can_parallelize and self.tool_executor.is_concurrency_safe(function_name):
+                j = i
+                while j < total_calls:
+                    candidate = tool_calls[j]
+                    if not self.tool_executor.is_concurrency_safe(candidate.name):
+                        break
+                    try:
+                        parsed = candidate.parse_arguments()
+                    except (TypeError, ValueError):
+                        break
+                    if not isinstance(parsed, dict):
+                        break
+                    batch.append((j, candidate, parsed))
+                    j += 1
+
+            if len(batch) >= 2:
+                if self.verbose:
+                    for idx, tc, args in batch:
+                        self.console.debug(
+                            f"Tool call {idx+1}/{total_calls}: {tc.name}({args})"
+                        )
+                pool = ThreadPoolExecutor(max_workers=min(len(batch), 8))
+                futures: list[Future | None] = [None] * len(batch)
+                try:
+                    with self.console.thinking(
+                        label="Executing", status_suffix=f"{len(batch)} tools"
+                    ):
+                        for index, (_, tc, args) in enumerate(batch):
+                            futures[index] = pool.submit(
+                                self.tool_executor.execute, tc.name, args, log_call=False
+                            )
+                        wait_futures(futures)
+                except KeyboardInterrupt:
+                    # SIGINT reaches only the main thread, so the workers'
+                    # own Ctrl+C handling never runs. Cancel them through the
+                    # shared token and answer unfinished calls as interrupted.
+                    interrupted = True
+                    if self.cancellation is not None:
+                        self.cancellation.cancel()
+                finally:
+                    pool.shutdown(wait=not interrupted, cancel_futures=interrupted)
+
+                # Emit logs, results, artifacts, and context messages on the
+                # main thread strictly in original call order.
+                for (_, tc, args), future in zip(batch, futures):
+                    if future is None or not future.done() or future.cancelled():
+                        result = {
+                            "error": "Tool call interrupted by user.",
+                            "success": False,
+                            "interrupted": True,
+                        }
+                    elif future.exception() is not None:
+                        result = {
+                            "error": f"Tool execution failed: {future.exception()}",
+                            "success": False,
+                        }
+                    else:
+                        result = future.result()
+                    spec = registry.get(tc.name) if registry is not None else None
+                    log_tool_call(
+                        self.console,
+                        tc.name,
+                        args,
+                        spec.describe if spec is not None else None,
+                    )
+                    if record_result(tc, tc.name, args, result):
+                        interrupted = True
+                i += len(batch)
+                continue
+
+            parse_error = None
+            try:
+                function_args = tool_call.parse_arguments()
+            except (TypeError, ValueError) as exc:
+                function_args = {}
+                parse_error = str(exc)
+
+            if parse_error is not None:
+                self.console.error(f"Failed to parse tool args: {parse_error}")
+                # Rewrite the malformed call in the stored assistant message so
+                # the next request does not re-send invalid JSON and get rejected
+                # by the provider, which would poison the whole session.
+                sanitize_unparseable_tool_calls(self.context)
+
+            if self.verbose:
+                self.console.debug(f"Tool call {i+1}/{total_calls}: {function_name}({function_args})")
+
+            if self.cancellation is not None and self.cancellation.cancelled:
+                interrupted = True
+                self.context.add(Message.tool(
+                    tool_call.id,
+                    "Tool call skipped: the user interrupted the turn.",
+                ))
+                i += 1
+                continue
+
+            if parse_error is not None:
+                result = {"error": f"Invalid tool arguments: {parse_error}", "success": False}
+            elif self.cancellation is not None and self.cancellation.cancelled:
+                result = {
+                    "error": "Tool call skipped: the user interrupted the turn.",
+                    "success": False,
+                    "interrupted": True,
+                }
+            else:
+                spec = registry.get(function_name) if registry is not None else None
+                if spec is not None and spec.gate == GATE_INTERACTIVE:
+                    # Waiting on the user: an "Executing" timer would imply
+                    # the agent is busy while the question sheet is open, and
+                    # the wait is not tool time in the round statistics.
+                    t_wait = time.monotonic()
+                    result = self.tool_executor.execute(function_name, function_args)
+                    self._user_wait_seconds = (
+                        getattr(self, "_user_wait_seconds", 0.0) + time.monotonic() - t_wait
+                    )
+                else:
+                    with self.console.thinking(label="Executing", status_suffix=function_name):
+                        result = self.tool_executor.execute(function_name, function_args)
+
+            if record_result(tool_call, function_name, function_args, result):
+                interrupted = True
+            i += 1
 
         # Keep all tool replies adjacent to their assistant call before adding
         # the images. Persist them so follow-ups, retries, and saved sessions
@@ -1602,12 +1719,15 @@ class LLMAgent(
                 return content or None
 
             t_tools = time.monotonic()
+            self._user_wait_seconds = 0.0
             try:
                 outcome = self.execute_tool_calls(message.tool_calls)
             finally:
                 note_tool_time = getattr(self, "_note_tool_time", None)
                 if note_tool_time is not None:
-                    note_tool_time(time.monotonic() - t_tools)
+                    note_tool_time(
+                        time.monotonic() - t_tools - self._user_wait_seconds
+                    )
                 publish_progress = getattr(self, "_publish_round_progress", None)
                 if publish_progress is not None:
                     publish_progress()
@@ -1689,6 +1809,7 @@ class LLMAgent(
         self._discard_background_work()
         self.tool_executor.reset_skill_tools()
         self.tool_executor._loaded_skills.clear()
+        self._sync_plan()
         self.tool_executor._skill_loads.clear()
         self._last_interrupted = False
         self._last_turn_outcome = TurnOutcome.COMPLETED
@@ -1736,6 +1857,10 @@ class LLMAgent(
         self.console.interactive_input = True
         self.console.status_sink = terminal.set_status
         self.console.context_status_sink = getattr(terminal, "set_context_status", None)
+        set_plan = getattr(terminal, "set_plan", None)
+        self.console.plan_sink = set_plan
+        if set_plan is not None:
+            set_plan(self.tool_executor.plan)
         publish_context_status = getattr(self, "_publish_context_status", None)
         if publish_context_status is not None:
             publish_context_status()
@@ -1778,6 +1903,8 @@ class LLMAgent(
 
             async def show_prompt(prompt):
                 async with prompts.paused():
+                    if prompt.kind == "choice":
+                        return await self.console.ask_choice_terminal_async(prompt)
                     terminal_message = prompt.message.splitlines()[0]
                     if prompt.kind == "select":
                         return await self.console.select_terminal_async(
@@ -1926,6 +2053,7 @@ class LLMAgent(
             self.console.interactive_input = False
             self.console.status_sink = None
             self.console.context_status_sink = None
+            self.console.plan_sink = None
             self.console.timeline_reset_sink = None
             close_title = getattr(terminal, "close_title", None)
             if close_title is not None:

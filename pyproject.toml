@@ -23,7 +23,7 @@ dependencies = [
   "prompt-toolkit",
   "pygments",
   "pyyaml",
-  "questionary",
+  "questionary>=2.1",
   "rich",
   "starlette",
   "uvicorn",

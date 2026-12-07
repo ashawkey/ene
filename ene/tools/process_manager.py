@@ -176,6 +176,10 @@ _PROCESS_LINE_MAX_CHARS = 80
 # live status refreshes are coalesced.
 _ACTIVITY_NOTIFY_INTERVAL = 0.5
 _LAST_LINE_MAX_CHARS = 80
+_EXIT_TAIL_BUFFER_BYTES = 16384
+_EXIT_TAIL_MAX_LINES = 20
+_EXIT_TAIL_LINE_MAX_CHARS = 300
+_EXIT_TAIL_MAX_CHARS = 2048
 NOTIFY_MODES = ("exit", "output", "jsonl", "none")
 # Output notifications carry one line each; the inbox bounds the backlog.
 _NOTIFY_LINE_MAX_BYTES = 8192
@@ -190,6 +194,42 @@ def _clean_process_line(text: str) -> str:
     text = _ANSI_RE.sub("", text)
     text = "".join(char for char in text if char.isprintable())
     return " ".join(text.split())[:_PROCESS_LINE_MAX_CHARS]
+
+
+def _extract_exit_tail(raw_tail: bytes) -> list[str]:
+    """Extract up to ``_EXIT_TAIL_MAX_LINES`` cleaned final lines within budget."""
+    if not raw_tail:
+        return []
+    cleaned: list[str] = []
+    for raw_line in raw_tail.split(b"\n"):
+        # Carriage returns redraw a terminal line; keep only the final redraw.
+        raw_line = raw_line.rstrip(b"\r").rsplit(b"\r", 1)[-1]
+        if not raw_line.strip():
+            continue
+        text = _ANSI_RE.sub("", decode_output_text(raw_line))
+        text = "".join(
+            " " if char == "\t" else char
+            for char in text
+            if char.isprintable() or char == "\t"
+        ).rstrip()
+        if not text.strip():
+            continue
+        if len(text) > _EXIT_TAIL_LINE_MAX_CHARS:
+            text = text[: _EXIT_TAIL_LINE_MAX_CHARS - 1] + "…"
+        cleaned.append(text)
+    if not cleaned:
+        return []
+    tail = cleaned[-_EXIT_TAIL_MAX_LINES:]
+    kept: list[str] = []
+    used = 0
+    for line in reversed(tail):
+        cost = len(line) + (1 if kept else 0)
+        if kept and used + cost > _EXIT_TAIL_MAX_CHARS:
+            break
+        kept.append(line)
+        used += cost
+    kept.reverse()
+    return kept
 
 
 class ProcessManagerMixin:
@@ -530,6 +570,7 @@ class ProcessManagerMixin:
             "log_truncated": False,
             "log_bytes": 0,
             "last_line": "",
+            "tail_bytes": b"",
             "job_handle": job_handle,
             "process_backend": process_backend,
             "job_lock": threading.Lock(),
@@ -601,9 +642,20 @@ class ProcessManagerMixin:
             info = self._process_info(record)
             # The event source already names the process and its label.
             message = f"Exited with code {info['exit_code']}. Log: {info['log_path']}"
-            last_line = _clean_process_line(record.get("last_line") or "")
-            if last_line:
-                message += f"\nLast output line: {last_line}"
+            # Output/JSONL watchers already received every line as its own
+            # notification, so only exit-only watchers get the multi-line tail.
+            tail_lines = (
+                _extract_exit_tail(record.get("tail_bytes") or b"")
+                if notify == "exit" else []
+            )
+            if len(tail_lines) == 1:
+                message += f"\nLast output line: {tail_lines[0]}"
+            elif len(tail_lines) > 1:
+                message += f"\nLast {len(tail_lines)} output lines:\n" + "\n".join(tail_lines)
+            else:
+                last_line = _clean_process_line(record.get("last_line") or "")
+                if last_line:
+                    message += f"\nLast output line: {last_line}"
             post(message)
 
         def post_notification(post: Callable[..., None], *args: Any) -> None:
@@ -662,6 +714,8 @@ class ProcessManagerMixin:
                             partial = b""
                         for line in lines:
                             post_notification(notify_line, line)
+                    tail = (tail + chunk)[-_EXIT_TAIL_BUFFER_BYTES:]
+                    record["tail_bytes"] = tail
                     remaining = MAX_PROCESS_LOG_BYTES - written
                     if remaining > 0 and log_enabled:
                         data = chunk[:remaining]
@@ -675,7 +729,6 @@ class ProcessManagerMixin:
                             written += len(data)
                             with self._process_condition:
                                 record["log_bytes"] = written
-                                tail = (tail + data)[-8192:]
                                 lines = [line for line in tail.split(b"\n") if line.strip()]
                                 if lines:
                                     record["last_line"] = (

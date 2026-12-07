@@ -373,6 +373,8 @@ def cmd_hub(args: Args):
 
 
 def _live_state(record: dict) -> str:
+    if record.get("awaiting_input"):
+        return "input"
     if record.get("busy"):
         return "working"
     if record.get("needs_attention", not record.get("busy")):
@@ -381,6 +383,7 @@ def _live_state(record: dict) -> str:
 
 
 _LIVE_STATE_LABELS = {
+    "input": "? needs answer",
     "working": "● working",
     "done": "✓ done",
     "waiting": "○ waiting",
@@ -563,7 +566,10 @@ def cmd_live_list() -> None:
             state = f"… {record.get('status', 'starting')}"
         elif record.get("attached"):
             owner = record.get("attached_by") or "terminal"
-            activity = "● working" if record.get("busy") else "○ waiting"
+            activity = (
+                "? needs answer" if record.get("awaiting_input")
+                else "● working" if record.get("busy") else "○ waiting"
+            )
             state = f"{activity}{_background_marker(record)} · attached ({owner})"
         else:
             state = _live_status_label(record)

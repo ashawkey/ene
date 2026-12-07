@@ -2584,3 +2584,314 @@ def test_compaction_saves_a_transcript_and_its_state_survives_a_session_round_tr
         assert agent.context.compaction_state == state
     finally:
         agent.close()
+
+
+def test_execute_tool_calls_runs_concurrency_safe_tools_in_parallel_and_commits_in_order(
+    tmp_path,
+):
+    import json
+    from ene.context import TokenEstimator
+    from ene.messages import ToolCall
+    from ene.tools import ToolExecutor
+    from ene.ui import AgentConsole
+    from ene.utils.interrupt import TurnOutcome
+    from ene.utils.io import EventHub
+
+    events: list = []
+    hub = EventHub()
+    hub.add_listener(events.append)
+    console = AgentConsole(hub, render_terminal=False)
+    executor = ToolExecutor(console=console, work_dir=str(tmp_path))
+
+    # A 2-party barrier proves both calls execute concurrently; sequential
+    # execution would time out with BrokenBarrierError.
+    barrier = threading.Barrier(2, timeout=2.0)
+
+    def slow_read(_executor, tag: str, delay: float = 0.0):
+        barrier.wait()
+        if delay:
+            time.sleep(delay)
+        return {"message": f"done:{tag}", "success": True}
+
+    def write_op(_executor, tag: str):
+        return {"message": f"wrote:{tag}", "success": True}
+
+    executor.register_skill_tools(
+        "parallel-test",
+        [
+            {
+                "schema": {
+                    "type": "function",
+                    "function": {
+                        "name": "ro_probe",
+                        "description": "Concurrency-safe probe.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "tag": {"type": "string"},
+                                "delay": {"type": "number"},
+                            },
+                            "required": ["tag"],
+                        },
+                    },
+                },
+                "run": slow_read,
+                "concurrency_safe": True,
+            },
+            {
+                "schema": {
+                    "type": "function",
+                    "function": {
+                        "name": "rw_probe",
+                        "description": "Sequential probe.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"tag": {"type": "string"}},
+                            "required": ["tag"],
+                        },
+                    },
+                },
+                "run": write_op,
+            },
+        ],
+    )
+
+    agent = NS(
+        context=ContextManager("system"),
+        console=console,
+        tool_executor=executor,
+        token_estimator=TokenEstimator(),
+        work_dir=str(tmp_path),
+        context_length=0,
+        cancellation=None,
+        verbose=False,
+        round_id=1,
+        _session_id="s1",
+        tool_compaction_totals={"calls": 0, "original_chars": 0, "retained_chars": 0},
+    )
+    calls = [
+        ToolCall("c1", "ro_probe", json.dumps({"tag": "first", "delay": 0.08})),
+        ToolCall("c2", "ro_probe", json.dumps({"tag": "second", "delay": 0.0})),
+        ToolCall("c3", "rw_probe", json.dumps({"tag": "third"})),
+    ]
+    agent.context.add(Message.assistant(tool_calls=calls))
+
+    outcome = LLMAgent.execute_tool_calls(agent, calls)
+    assert outcome == TurnOutcome.COMPLETED
+
+    # Tool results in context preserve original call order despite c2 finishing first.
+    tool_msgs = [m for m in agent.context.messages if m.role == "tool"]
+    assert [(m.tool_call_id, m.text) for m in tool_msgs] == [
+        ("c1", "done:first"),
+        ("c2", "done:second"),
+        ("c3", "wrote:third"),
+    ]
+
+    # UI events are strictly paired (tool_start immediately followed by its tool_result)
+    # in original order so both terminal and Web UI attachResult stay synchronized.
+    tool_events = [
+        (e.type, e.data.get("name") or e.data.get("text"))
+        for e in events
+        if e.type in ("tool_start", "tool_result")
+    ]
+    assert tool_events == [
+        ("tool_start", "ro_probe"),
+        ("tool_result", "done:first"),
+        ("tool_start", "ro_probe"),
+        ("tool_result", "done:second"),
+        ("tool_start", "rw_probe"),
+        ("tool_result", "wrote:third"),
+    ]
+
+
+def test_parallel_tool_batch_handles_sigint_on_main_thread(tmp_path):
+    import _thread
+    import json
+    from ene.context import TokenEstimator
+    from ene.tools import ToolExecutor
+    from ene.utils.interrupt import TurnOutcome
+    from ene.utils.io import CancellationToken
+
+    hub = EventHub()
+    console = AgentConsole(hub, render_terminal=False)
+    cancellation = CancellationToken(hub)
+    cancellation.begin("agent response")
+    executor = ToolExecutor(
+        console=console, work_dir=str(tmp_path), cancellation=cancellation
+    )
+    released = threading.Event()
+
+    def probe(_executor, tag: str):
+        if tag == "fast":
+            # SIGINT is delivered to the main thread while it waits on workers.
+            _thread.interrupt_main()
+            return {"message": "fast done", "success": True}
+        # Exits only once the batch cancels the shared token.
+        deadline = time.monotonic() + 5
+        while not cancellation.cancelled and time.monotonic() < deadline:
+            time.sleep(0.01)
+        released.set()
+        return {"error": "stopped", "success": False, "interrupted": True}
+
+    executor.register_skill_tools("sigint-test", [{
+        "schema": {
+            "type": "function",
+            "function": {
+                "name": "probe",
+                "description": "Probe.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"tag": {"type": "string"}},
+                    "required": ["tag"],
+                },
+            },
+        },
+        "run": probe,
+        "concurrency_safe": True,
+    }])
+    agent = NS(
+        context=ContextManager("system"),
+        console=console,
+        tool_executor=executor,
+        token_estimator=TokenEstimator(),
+        work_dir=str(tmp_path),
+        context_length=0,
+        cancellation=cancellation,
+        verbose=False,
+        round_id=1,
+        _session_id="s1",
+        tool_compaction_totals={"calls": 0, "original_chars": 0, "retained_chars": 0},
+    )
+    calls = [
+        ToolCall("c1", "probe", json.dumps({"tag": "slow"})),
+        ToolCall("c2", "probe", json.dumps({"tag": "fast"})),
+        ToolCall("c3", "write_file", json.dumps({"file": "x.txt", "content": "x"})),
+    ]
+    agent.context.add(Message.assistant(tool_calls=calls))
+
+    started = time.monotonic()
+    outcome = LLMAgent.execute_tool_calls(agent, calls)
+
+    assert outcome == TurnOutcome.USER_INTERRUPTED
+    assert time.monotonic() - started < 3
+    assert released.wait(2)
+    tool_msgs = [m for m in agent.context.messages if m.role == "tool"]
+    assert [m.tool_call_id for m in tool_msgs] == ["c1", "c2", "c3"]
+    assert "skipped" in tool_msgs[2].text
+    assert not (tmp_path / "x.txt").exists()
+
+
+def _interactive_agent(monkeypatch, tmp_path, **kwargs):
+    from ene.ui import AgentConsole
+    from ene.utils.io import PromptBroker
+
+    events = EventHub()
+    seen: list = []
+    events.add_listener(seen.append)
+    monkeypatch.setattr(backend, "create_provider", lambda *_args, **_kwargs: NS(close=lambda: None))
+    agent = LLMAgent(
+        model="test-model", api_key="", base_url="", provider_name="openai",
+        console=AgentConsole(events=events, render_terminal=False),
+        events=events, prompt_broker=PromptBroker(events),
+        terminal_prompts=False, work_dir=str(tmp_path), **kwargs,
+    )
+    return agent, seen
+
+
+def test_ask_user_is_offered_only_when_a_user_can_answer(monkeypatch, tmp_path):
+    for exec_mode, expected in ((False, True), (True, False)):
+        agent, _ = _interactive_agent(monkeypatch, tmp_path, exec_mode=exec_mode)
+        try:
+            names = {schema["function"]["name"] for schema in agent.tools}
+            assert ("ask_user" in names) is expected
+            assert "update_plan" in names
+        finally:
+            agent.close()
+
+
+def test_dismissed_question_ends_the_turn_without_a_spinner(monkeypatch, tmp_path):
+    import json
+
+    agent, seen = _interactive_agent(monkeypatch, tmp_path)
+    broker = agent.prompt_broker
+
+    def dismiss():
+        deadline = time.monotonic() + 5
+        while broker.active is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        broker.cancel(broker.active.id)
+
+    calls = [
+        ToolCall("q1", "ask_user", json.dumps({"question": "Which?", "options": ["A", "B"]})),
+        ToolCall("q2", "update_plan", json.dumps({"plan": [{"step": "x", "status": "pending"}]})),
+    ]
+    agent.context.add(Message.assistant(tool_calls=calls))
+    thread = threading.Thread(target=dismiss)
+    thread.start()
+    try:
+        outcome = agent.execute_tool_calls(calls)
+        thread.join(timeout=5)
+        assert outcome == backend.TurnOutcome.USER_INTERRUPTED
+        tool_msgs = [m for m in agent.context.messages if m.role == "tool"]
+        assert [m.tool_call_id for m in tool_msgs] == ["q1", "q2"]
+        assert "dismissed" in tool_msgs[0].text and "skipped" in tool_msgs[1].text
+        assert not [e for e in seen if e.type == "thinking_start"]
+        assert agent.tool_executor.plan == []
+    finally:
+        agent.close()
+
+
+def test_time_waiting_on_an_answer_is_not_tool_time(monkeypatch, tmp_path):
+    import json
+
+    from ene.utils.io import encode_choice_answer
+
+    agent, _ = _interactive_agent(monkeypatch, tmp_path)
+    broker = agent.prompt_broker
+
+    def answer_later():
+        deadline = time.monotonic() + 5
+        while broker.active is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.3)
+        broker.resolve(broker.active.id, encode_choice_answer(["A"]))
+
+    calls = [ToolCall("q1", "ask_user", json.dumps({"question": "Which?", "options": ["A", "B"]}))]
+    agent.context.add(Message.assistant(tool_calls=calls))
+    thread = threading.Thread(target=answer_later)
+    thread.start()
+    try:
+        assert agent.execute_tool_calls(calls) == backend.TurnOutcome.COMPLETED
+        thread.join(timeout=5)
+        assert agent._user_wait_seconds >= 0.3
+    finally:
+        agent.close()
+
+
+def test_restoring_a_session_rederives_and_republishes_the_plan(monkeypatch, tmp_path):
+    import json
+
+    agent, seen = _interactive_agent(monkeypatch, tmp_path)
+    plan = [{"step": "Read", "status": "completed"}, {"step": "Fix", "status": "in_progress"}]
+    try:
+        agent.context.add(Message.user("go"))
+        agent.context.add(Message.assistant(tool_calls=[
+            ToolCall("p1", "update_plan", json.dumps({"plan": plan})),
+        ]))
+        agent.context.add(Message.tool("p1", "Plan updated (1/2 completed)."))
+        data = agent._session_data()
+
+        agent.context.replace_messages([])
+        agent.tool_executor.plan = []
+        seen.clear()
+        agent._restore_session_data(data)
+        assert agent.tool_executor.plan == plan
+        assert [e.data["plan"] for e in seen if e.type == "plan_update"] == [plan]
+
+        # A conversation without the call falls back to the plan compaction carried.
+        data["messages"] = [Message.user("go")]
+        data["compaction_state"]["plan"] = [["Carried", "pending"]]
+        agent._restore_session_data(data)
+        assert agent.tool_executor.plan == [{"step": "Carried", "status": "pending"}]
+    finally:
+        agent.close()

@@ -10,6 +10,7 @@ import time
 import uuid
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable
 
 from prompt_toolkit.patch_stdout import patch_stdout
@@ -24,6 +25,7 @@ from ene.live import (
     recv_frame,
     send_frame,
 )
+from ene.plan import normalize_plan
 from ene.terminal import SessionDetach, SessionKill, SessionSwitch, TerminalInput
 from ene.ui import AgentConsole, ContextStatus, ResponseStream, ThinkingIndicator
 from ene.utils.io import is_local_query, is_slash_command
@@ -42,6 +44,12 @@ LOCAL_COMMANDS = {
 
 class RemotePrompt(Exception):
     pass
+
+
+def _valid_plan(value: Any) -> list[dict[str, str]]:
+    """Plan steps from untrusted worker data."""
+    plan = normalize_plan(value)
+    return plan if isinstance(plan, list) else []
 
 
 class LiveTerminal:
@@ -203,6 +211,9 @@ class LiveTerminal:
                 model=str(context_status.get("model", "")),
             ))
         self.terminal.set_process_status(str(session.get("process_status", "")))
+        plan = session.get("plan")
+        if isinstance(plan, list):
+            self.terminal.set_plan(_valid_plan(plan))
         self.terminal.set_busy(self.operation_id is not None)
         active_indicator = session.get("active_indicator")
         if isinstance(active_indicator, dict):
@@ -540,6 +551,8 @@ class LiveTerminal:
         elif kind == "thinking_stop" and self.indicator is not None:
             self.indicator.__exit__(None, None, None)
             self.indicator = None
+        elif kind == "plan_update" and self.terminal is not None:
+            self.terminal.set_plan(_valid_plan(data.get("plan")))
         elif kind == "process_status" and self.terminal is not None:
             self.terminal.set_process_status(str(data.get("text", "")))
         elif kind == "session_meta":
@@ -565,7 +578,17 @@ class LiveTerminal:
 
     def _answer_prompt(self, data: dict[str, Any]) -> None:
         kind = data.get("kind")
-        if kind == "select":
+        if kind == "choice":
+            answer = self.console.ask_choice_terminal(SimpleNamespace(
+                message=str(data.get("message", "")),
+                options=[
+                    option for option in data.get("options", []) or []
+                    if isinstance(option, dict) and isinstance(option.get("label"), str)
+                ],
+                multiple=bool(data.get("multiple")),
+                allow_other=bool(data.get("allow_other")),
+            ))
+        elif kind == "select":
             answer = self.console.select_terminal(
                 str(data.get("message", "")), list(data.get("choices", [])),
                 default=data.get("default") or None,
@@ -667,6 +690,12 @@ class LiveTerminal:
             )
         elif kind == "tool_result":
             self.console.tool_result(text, bool(data.get("success", True)))
+        elif kind == "plan_update":
+            self.console.plan_update(
+                _valid_plan(data.get("plan")),
+                str(data.get("explanation", "")) or None,
+                replay=data.get("replay") is True,
+            )
         elif kind == "diff":
             self.console.diff_edit(
                 str(data.get("path", "")), str(data.get("old_text", "")),

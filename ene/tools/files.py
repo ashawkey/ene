@@ -250,6 +250,7 @@ class FileToolsMixin:
         skip = max(0, (offset or 1) - 1)
         wanted = effective_limit + 1
         lines: list[str] = []
+        lines_seen = 0
         remaining_lines = 0
         count_exact = True
         # Lines are split and counted as bytes and only the window is decoded,
@@ -257,6 +258,7 @@ class FileToolsMixin:
         try:
             with open(file_path, "rb") as f:
                 for index, line in enumerate(f):
+                    lines_seen = index + 1
                     if index < skip:
                         continue
                     lines.append(line.decode("utf-8").replace("\r\n", "\n"))
@@ -270,16 +272,23 @@ class FileToolsMixin:
         except UnicodeDecodeError:
             return {"error": f"Cannot read binary file: {file}", "success": False}
 
+        total_lines = (
+            skip + len(lines) + remaining_lines if truncated_by_lines else lines_seen
+        )
         content = "".join(lines)
 
         content, truncated_by_chars = truncate_text_output(
             content,
             "Use offset/limit for more.",
         )
+        if truncated_by_chars:
+            body_before_notice = content.rsplit("\n[output truncated:", 1)[0]
+            shown_lines = len(body_before_notice.splitlines())
+        else:
+            shown_lines = len(lines)
         lines_read = len(content.splitlines())
 
         if truncated_by_lines and not truncated_by_chars:
-            total_lines = skip + len(lines) + remaining_lines
             notice = (
                 f"\n[output truncated: {len(lines)} of "
                 f"{total_lines if count_exact else f'at least {total_lines}'} lines shown. "
@@ -288,9 +297,15 @@ class FileToolsMixin:
             content = content[:MAX_TOOL_OUTPUT_CHARS - len(notice)] + notice
 
         truncated = truncated_by_lines or truncated_by_chars
+        end_line = start + shown_lines - 1 if shown_lines > 0 else 0
         result = {
+            "file": file,
             "content": content,
             "lines_read": lines_read,
+            "start_line": start,
+            "end_line": end_line,
+            "total_lines": total_lines,
+            "total_lines_exact": count_exact,
             "truncated": truncated,
             "success": True,
         }
@@ -525,17 +540,24 @@ class FileToolsMixin:
             result["truncation_reason"] = "character cap"
         return result
 
-    def _remove_file(self, file: str) -> dict[str, Any]:
-        """Remove a file or directory."""
+    def _remove_file(self, file: str, recursive: bool = False) -> dict[str, Any]:
+        """Remove a file or symlink, or a directory when recursive=True."""
         target = self._resolve_path(file)
         # lexists: a dangling symlink is still removable.
         if not os.path.lexists(target):
             return {"error": f"Path not found: {file}", "success": False}
 
+        is_real_dir = target.is_dir() and not target.is_symlink()
+        if is_real_dir and not recursive:
+            return {
+                "error": f"Cannot remove directory '{file}' without recursive=true.",
+                "success": False,
+            }
+
         self._track("track_remove", str(target))
 
         # Remove a symlink itself, never the directory it points to.
-        if target.is_dir() and not target.is_symlink():
+        if is_real_dir:
             shutil.rmtree(target)
         else:
             target.unlink()

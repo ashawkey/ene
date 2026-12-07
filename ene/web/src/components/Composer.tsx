@@ -71,6 +71,7 @@ export function Composer({
   onProcesses,
   focusSignal,
   cwd,
+  answering = false,
   model,
   modelDetail,
   modelIcon,
@@ -99,6 +100,8 @@ export function Composer({
   focusSignal: number
   /** Session workspace, for listing configured models. */
   cwd: string
+  /** An agent question takes typed answers: a sent message answers it. */
+  answering?: boolean
   /** Current model alias. */
   model: string
   /** Resolved model name, shown after the alias when it differs. */
@@ -493,7 +496,9 @@ export function Composer({
           placeholder={
             !connected
               ? 'Reconnecting… your draft is kept'
-              : (busy ? 'Queue a follow-up…' : 'Message ene  ·  / commands  ·  @ files  ·  ! shell')
+              : answering
+                ? 'Answer the question…'
+                : (busy ? 'Queue a follow-up…' : 'Message ene  ·  / commands  ·  @ files  ·  ! shell')
           }
           aria-label="Message"
           aria-controls={popup ? `suggest-${sessionId}` : undefined}

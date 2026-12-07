@@ -619,3 +619,54 @@ def test_summarizer_sees_the_kept_tail_as_reference_only():
     assert "REPLY-HEAD" in kept and "REPLY-CONCLUSION" in kept
     assert "characters omitted" in kept
     assert "Next Steps as of their end" in conversation
+
+
+def _plan_call(call_id, statuses, result="Plan updated (0/2 completed)."):
+    plan = [{"step": f"S{index}", "status": status} for index, status in enumerate(statuses, 1)]
+    return _turn(call_id, "update_plan", {"plan": plan}, result)
+
+
+def test_plan_comes_from_the_last_successful_update_plan_call():
+    from ene.plan import plan_from_history
+
+    messages = [Message.user("go")]
+    messages += _plan_call("p1", ["in_progress", "pending"])
+    messages += _plan_call("p2", ["completed", "in_progress"], "Plan updated (1/2 completed).")
+    # Failed and skipped calls never become the plan.
+    messages += _plan_call("p3", ["pending", "pending"], "Error: At most one step may be in_progress.")
+    messages += _plan_call("p4", ["pending", "pending"], "Tool call skipped: the user interrupted the turn.")
+    assert plan_from_history(messages) == [
+        {"step": "S1", "status": "completed"}, {"step": "S2", "status": "in_progress"},
+    ]
+    carried = [{"step": "Old", "status": "pending"}]
+    assert plan_from_history([Message.user("go")], carried) == carried
+
+
+def test_compaction_carries_an_unfinished_plan_into_the_handoff():
+    messages = [Message.user("start")]
+    messages += _plan_call("p1", ["completed", "in_progress", "pending"])
+    messages += [Message.assistant("working"), Message.user("next")]
+    messages += _turn("c1", "read_file", {"file": "a.py"}, "x" * 50)
+    messages.append(Message.assistant("done"))
+
+    compacted, state = compact_context(messages, lambda prompt: "## Goal\ng")
+    assert state.plan == (("S1", "completed"), ("S2", "in_progress"), ("S3", "pending"))
+    handoff = compacted[0].text
+    assert "## Current plan\n- [x] S1\n- [>] S2\n- [ ] S3" in handoff
+
+    done = CompactionState(plan=(("S1", "completed"),))
+    assert "## Current plan" not in "\n".join(done.render())
+
+
+def test_compaction_handoff_uses_the_newest_plan_even_in_the_kept_tail():
+    messages = [Message.user("start")]
+    messages += _plan_call("p1", ["in_progress", "pending"])
+    for i in range(40):
+        messages += _turn(f"c{i}", "read_file", {"file": f"f{i}.py"}, "x" * 2000)
+    messages.append(Message.user("next"))
+    messages += _plan_call("p2", ["completed", "in_progress"], "Plan updated (1/2 completed).")
+    messages.append(Message.assistant("working"))
+
+    compacted, state = compact_context(messages, lambda prompt: "## Goal\ng", context_length=128_000)
+    assert any(m.tool_call_id == "p2" for m in compacted if m.is_tool)
+    assert state.plan == (("S1", "completed"), ("S2", "in_progress"))

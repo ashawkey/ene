@@ -572,6 +572,21 @@ def test_live_list_only_lists(monkeypatch):
     assert str(tables[0].columns[2]._cells[0]) == "✓ done"
 
 
+def test_live_list_shows_an_attached_session_waiting_on_a_question(monkeypatch):
+    records = [{
+        "name": "agent", "runtime_id": "123456789", "attached": True,
+        "attached_by": "web", "busy": True, "awaiting_input": True,
+        "model": "model", "conversation_id": "c", "workspace": "/tmp/project",
+    }]
+    tables = []
+    monkeypatch.setattr("ene.live.list_records", lambda: records)
+    monkeypatch.setattr(cli.AgentConsole, "table", lambda self, table: tables.append(table))
+
+    cli.cmd_live_list()
+
+    assert str(tables[0].columns[2]._cells[0]) == "? needs answer · attached (web)"
+
+
 def test_lib_dispatches_remaining_arguments(monkeypatch):
     received = []
     monkeypatch.setattr("ene.library_cli.main", lambda argv: received.append(argv) or 7)

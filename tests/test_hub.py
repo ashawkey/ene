@@ -586,6 +586,9 @@ def test_remote_session_hydrates_state_from_attach_payload():
     assert session.pending["text"] == "queued"
     assert session.summary()["name"] == "review"
     assert session.summary()["conversation_id"] == "conv-1"
+    # An open question outranks the running round: the user must answer.
+    assert session.summary()["state"] == "input"
+    session.ingest({"type": "prompt_resolved", "data": {"id": "p1"}})
     assert session.summary()["state"] == "working"
 
 
@@ -2353,3 +2356,32 @@ def test_hashed_assets_are_cacheable_and_compressed():
         assert reply.content == script.read_bytes()
         # The page itself is never cached, so a rebuilt UI is picked up.
         assert client.get("/").headers["cache-control"] == "no-store"
+
+
+def test_remote_session_keeps_choice_questions_and_the_plan():
+    session = RemoteSession("s1", {})
+    plan = [{"step": "Read", "status": "completed"}, {"step": "Fix", "status": "in_progress"}]
+    session.hydrate({
+        "active_prompt": {
+            "id": "c1", "kind": "choice", "message": "Which?", "choices": [], "default": "",
+            "options": [{"label": "A", "description": "first"}, {"label": "B"}, {"bad": 1}],
+            "multiple": True, "allow_other": False,
+        },
+        "plan": plan,
+    })
+    assert session.prompt["options"] == [{"label": "A", "description": "first"}, {"label": "B"}]
+    assert session.prompt["multiple"] is True and session.prompt["allow_other"] is False
+    assert session.plan == plan
+    assert session.summary()["state"] == "input"
+
+    session.ingest({"type": "plan_update", "data": {"plan": [{"step": "Fix", "status": "completed"}]}})
+    assert session.plan == [{"step": "Fix", "status": "completed"}]
+    session.ingest({"type": "plan_update", "data": {"plan": [{"step": "X", "status": "bogus"}]}})
+    assert session.plan == []
+    session.reset()
+    assert session.plan == [] and session.prompt is None
+
+
+def test_record_state_reports_a_waiting_question_first():
+    assert hub_module._record_state({"busy": True, "awaiting_input": True}) == "input"
+    assert hub_module._record_state({"busy": True}) == "working"

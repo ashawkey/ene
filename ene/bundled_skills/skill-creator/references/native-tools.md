@@ -14,6 +14,7 @@ one-shot commands.
 | `run` | yes | Callable invoked as `run(executor, **arguments)`. |
 | `describe` | no | Callable receiving the argument dict and returning `ToolCallDescription`. |
 | `describe_output` | no | Callable receiving a successful result dict and returning a one-line summary string. |
+| `concurrency_safe` | no | Boolean (default `false`). When `true`, adjacent calls may run in parallel worker threads; set it only for read-only `run` callables that do not write to the console or mutate shared state. |
 
 ```python
 from ene.tools import ToolCallDescription

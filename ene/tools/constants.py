@@ -29,6 +29,11 @@ MAX_GLOB_RESULTS = 500
 GLOB_TIMEOUT_SECONDS = 15
 GREP_TIMEOUT_SECONDS = 30
 MAX_GREP_MATCHES = 200
+# ask_user bounds (plan bounds live in ene.plan).
+MAX_ASK_OPTIONS = 6
+MAX_ASK_LABEL_CHARS = 80
+MAX_ASK_DESCRIPTION_CHARS = 300
+MAX_ASK_QUESTION_CHARS = 2000
 
 SKIP_DIRS = frozenset({
     ".git", "node_modules", "__pycache__", ".venv", "venv",

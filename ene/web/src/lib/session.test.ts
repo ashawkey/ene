@@ -212,6 +212,28 @@ describe('session reducer', () => {
     expect(done.indicator).toBeNull()
   })
 
+  it('accepts choice questions only with valid options', () => {
+    const choice = { id: 'c', kind: 'choice', message: 'Which?', choices: [], default: '', multiple: true, allow_other: true }
+    const open = run([state(), ev(1, 'prompt_open', { ...choice, options: [{ label: 'A', description: 'first' }, { label: 'B' }] })]).view
+    expect(open.prompt?.kind).toBe('choice')
+    expect(open.prompt?.options?.map((option) => option.label)).toEqual(['A', 'B'])
+    const malformed = run([state(), ev(1, 'prompt_open', { ...choice, options: [{ description: 'no label' }] })]).view
+    expect(malformed.prompt).toBeNull()
+  })
+
+  it('tracks the live plan from state frames and updates, dropping malformed steps', () => {
+    const plan = [{ step: 'Read', status: 'completed' }, { step: 'Edit', status: 'in_progress' }]
+    const { view } = run([state({ plan } as Partial<StateFrame>)])
+    expect(view.plan).toEqual(plan)
+    const updated = run([
+      ev(1, 'plan_update', { plan: [...plan, { step: 'Test', status: 'pending' }, { step: 'Bad', status: 'unknown' }, 'junk'] }),
+    ], view).view
+    expect(updated.plan.map((item) => item.step)).toEqual(['Read', 'Edit', 'Test'])
+    // A plan update is session state, not a timeline item: it cannot unpair tool results.
+    expect(updated.items).toEqual(view.items)
+    expect(run([ev(2, 'timeline_reset')], updated).view.plan).toHaveLength(3)
+  })
+
   it('keeps the live output rate across indicator updates', () => {
     const { view } = run([
       state(),

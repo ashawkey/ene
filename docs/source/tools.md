@@ -4,7 +4,7 @@ Built-in tools (availability depends on the model and persona):
 
 | Tool | Description |
 |------|-------------|
-| `read_file` | Read file contents with optional offset/limit |
+| `read_file` | Read file contents with optional offset/limit and line-range header |
 | `read_image` | Send a local PNG, JPEG, GIF, or WebP image to a multimodal model (not registered for text-only models) |
 | `write_file` | Create or overwrite files, creating parent directories |
 | `edit_file` | Surgical text replacement in files (whitespace-tolerant match) |
@@ -12,18 +12,28 @@ Built-in tools (availability depends on the model and persona):
 | `ls` | List a directory's immediate contents (gitignore-aware) |
 | `exec_command` | Run foreground shell commands with real-time streaming output |
 | `glob_files` | Find files matching a glob pattern (gitignore-aware) |
-| `grep_files` | Search file contents using ripgrep regex (gitignore-aware) |
+| `grep_files` | Search file contents using ripgrep regex or literal strings (`files_only`, `context_lines`, `fixed_strings`; gitignore-aware) |
 | `web_search` | Search the web via DuckDuckGo |
 | `web_fetch` | Fetch URL content (HTML as readable text, other text as-is, binary refused); interruptible 30-second timeout; honors proxy environment variables |
-| `remove_file` | Remove a file or directory |
+| `remove_file` | Remove a file or symlink, or a directory with `recursive=true` |
 | `load_skill` | Load the full prompt instructions for a skill by name |
 | `start_process` | Start a managed background process with file-backed output, live status, and inbox notifications |
 | `inspect_processes` | Inspect one or all managed background processes, with an optional bounded log tail for one process |
 | `stop_process` | Stop a managed background process and its child process tree, without notifying |
+| `update_plan` | Publish the full task checklist (`pending` / `in_progress` / `completed`, at most one in progress), shown live in the terminal status line and Web UI |
+| `ask_user` | Ask one question with 2–6 options (optional descriptions, multiple choice, and a typed answer) and wait for the answer; not offered to autonomous runs |
 
 `web_fetch` honors `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `SOCKS_PROXY`, and `NO_PROXY`.
 
+Contiguous read-only tool calls in one assistant turn (`read_file`, `read_image`, `ls`, `glob_files`, `grep_files`, `web_search`, `web_fetch`, `inspect_processes`) run concurrently and commit their UI output and context results in original call order.
+
 Commands run by `exec_command` and `start_process` receive `ENE_PYTHON`, the interpreter running Ene. Bundled skill scripts run with it, so they work when `python` on `PATH` lacks Ene.
+
+## Plans and questions
+
+- **Plan:** the current plan is the last successful `update_plan` call, so `/rewind`, `/fork`, and reloading a session restore it. An empty plan clears it. Compaction carries an unfinished plan into the handoff.
+- **Answering:** an `ask_user` question opens in the terminal and every attached browser at once; the first answer wins and returns as the tool result in the same round. Keys pressed in the first half second after it opens are ignored, so typing ahead cannot answer it.
+- **Dismissing:** Escape or Ctrl+C on the options dismisses the question and ends the round; on a typed "Other" answer, they return to the options. Sessions waiting on a question show "Needs your answer" in session pickers, `ene ls`, and the Web UI sidebar.
 
 ## Images
 
@@ -97,7 +107,7 @@ notify_timeout: 3600  # seconds; the default
 
 **Install only trusted skills:** a root `tools.py` executes Python in Ene's process.
 
-- Define a module-level `TOOLS` list with `{schema, run, describe, describe_output}` entries; both descriptors are optional.
+- Define a module-level `TOOLS` list with `{schema, run, describe, describe_output, concurrency_safe}` entries; the descriptors and `concurrency_safe` (default `false`) are optional.
 - `describe(arguments)` returns a `ToolCallDescription` label.
 - `describe_output(result)` returns a short success summary for live/replay display; failures use the standard formatter. The model receives the full result.
 - Tools register on first skill load and remain for the session. A collision or broken `tools.py` fails the load without partial registration.

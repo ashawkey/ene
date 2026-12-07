@@ -30,7 +30,7 @@ from rich.text import Text
 from rich.theme import Theme
 
 from ene.models import model_icon
-from ene.utils.io import EVENT_TEXT_LIMIT
+from ene.utils.io import EVENT_TEXT_LIMIT, encode_choice_answer
 
 if TYPE_CHECKING:
     from ene.utils.io import EventHub, PromptBroker
@@ -60,6 +60,12 @@ _BRAND = "💠"  # 💠
 _USER = "\u276f"     # ❯ user message header
 _INBOX = "\u00bb"    # » harness notification header
 _BRANCH = "\u2514"   # └ tool result under its call
+# update_plan checklist marks by status.
+_PLAN_MARKS = {
+    "completed": ("\u2713", "tool_ok"),        # ✓
+    "in_progress": ("\u25cf", "tool_name"),    # ●
+    "pending": ("\u25cb", "tool_meta"),        # ○
+}
 _GUTTER = "\u250a"   # ┊ reasoning text
 _WARN = "!"
 # Headers start at column 0; everything inside a turn is indented under them.
@@ -1066,6 +1072,7 @@ class AgentConsole:
         ) = None
         self.context_status_sink: Callable[[ContextStatus], None] | None = None
         self.timeline_reset_sink: Callable[[], None] | None = None
+        self.plan_sink: Callable[[list[dict[str, str]]], None] | None = None
         self._indicator_stack: list[ThinkingIndicator] = []
         self._indicator_lock = threading.RLock()
         self._round_timer_state = threading.local()
@@ -1485,6 +1492,34 @@ class AgentConsole:
         else:
             self._emit("tool_result", text=msg, success=success)
 
+    def plan_update(
+        self,
+        plan: list[dict[str, str]],
+        explanation: str | None = None,
+        *,
+        replay: bool = False,
+    ) -> None:
+        """Show the task plan and publish it as live session state.
+
+        *replay* republishes a restored plan (rewind, reload) without printing
+        it again: the checklist already appears where it was first updated.
+        """
+        if self.render_terminal and not replay and plan:
+            lines = Text()
+            if explanation:
+                lines.append(f"{explanation}\n", style="tool_meta")
+            for index, item in enumerate(plan):
+                status = item["status"]
+                icon, style = _PLAN_MARKS.get(status, _PLAN_MARKS["pending"])
+                if index:
+                    lines.append("\n")
+                lines.append(f"{icon} ", style=style)
+                lines.append(item["step"], style=f"{style} bold" if status == "in_progress" else style)
+            self._console.print(_Gutter(lines, f"{_BODY}  "))
+        if self.plan_sink is not None:
+            self.plan_sink(plan)
+        self._emit("plan_update", plan=plan, explanation=explanation or "", replay=replay)
+
     def _highlight_line(self, code: str, language: str) -> "Text":
         """Return a ``rich.text.Text`` with syntax-highlighted *code*.
 
@@ -1884,3 +1919,100 @@ class AgentConsole:
             return await question.unsafe_ask_async()
         except (KeyboardInterrupt, EOFError):
             return None
+
+    # -- structured choice (ask_user) ---------------------------------------
+
+    _OTHER_CHOICE = "__ene_other__"
+    # Enter is ignored this long after a question opens: the agent asks at any
+    # moment, so keys typed for the editor must not answer it by accident.
+    CHOICE_KEY_GRACE = 0.5
+
+    @classmethod
+    def _guard_choice_keys(cls, question, *, escape_dismisses: bool = True):
+        """Swallow early Enter presses; Escape leaves the question."""
+        from prompt_toolkit.filters import Condition
+        from prompt_toolkit.key_binding import KeyBindings, merge_key_bindings
+        from prompt_toolkit.keys import Keys
+
+        ready_at = time.monotonic() + cls.CHOICE_KEY_GRACE
+        bindings = KeyBindings()
+
+        @bindings.add(Keys.ControlM, eager=True, filter=Condition(lambda: time.monotonic() < ready_at))
+        def _early_enter(event) -> None:
+            pass
+
+        if escape_dismisses:
+            @bindings.add(Keys.Escape, eager=True)
+            def _escape(event) -> None:
+                event.app.exit(exception=KeyboardInterrupt, style="class:aborting")
+
+        app = question.application
+        app.key_bindings = merge_key_bindings([app.key_bindings, bindings])
+        return question
+
+    def _choice_question(self, prompt):
+        """Build the questionary picker for a ``choice`` prompt."""
+        choices = [
+            questionary.Choice(
+                title=option["label"],
+                value=option["label"],
+                description=option.get("description") or None,
+            )
+            for option in prompt.options
+        ]
+        if prompt.allow_other:
+            choices.append(questionary.Choice(
+                title="Other…", value=self._OTHER_CHOICE,
+                description="Type a different answer",
+            ))
+        if prompt.multiple:
+            question = questionary.checkbox(
+                "Select one or more (space toggles, enter submits, esc dismisses)",
+                choices=choices, style=_QS_STYLE,
+                validate=lambda picked: bool(picked) or "Select at least one option",
+            )
+        else:
+            question = questionary.select(
+                "Select (esc dismisses)", choices=choices, style=_QS_STYLE
+            )
+        return self._guard_choice_keys(question)
+
+    @classmethod
+    def _other_question(cls):
+        return cls._guard_choice_keys(
+            questionary.text(
+                "Your answer (esc goes back)",
+                validate=lambda text: bool(text.strip()) or "Type an answer, or press Esc to go back",
+                style=_QS_STYLE,
+            ),
+        )
+
+    async def ask_choice_terminal_async(self, prompt) -> str | None:
+        """Answer a ``choice`` prompt on the local terminal; None if dismissed.
+
+        Escape or Ctrl+C on the options dismisses the question; on the typed
+        answer it returns to the options. A web answer can race it.
+        """
+        if self.render_terminal:
+            # questionary shows a single line; print the full question first.
+            self._console.print(_Gutter(Markdown(prompt.message), f"{_BODY}? ", style="input"))
+        while True:
+            try:
+                picked = await self._choice_question(prompt).unsafe_ask_async()
+            except (KeyboardInterrupt, EOFError):
+                return None
+            picked = picked if isinstance(picked, list) else [picked]
+            selected = [item for item in picked if item != self._OTHER_CHOICE]
+            other = None
+            if self._OTHER_CHOICE in picked:
+                try:
+                    other = (await self._other_question().unsafe_ask_async()).strip()
+                except (KeyboardInterrupt, EOFError):
+                    continue
+            return encode_choice_answer(selected, other or None)
+
+    def ask_choice_terminal(self, prompt) -> str | None:
+        """Synchronous :meth:`ask_choice_terminal_async` (attached terminals)."""
+        import asyncio
+
+        return asyncio.run(self.ask_choice_terminal_async(prompt))

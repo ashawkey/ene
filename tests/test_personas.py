@@ -50,6 +50,8 @@ def test_bundled_personas_are_declarative():
             "inspect_processes",
             "stop_process",
             "load_skill",
+            "update_plan",
+            "ask_user",
         }
     )
     assert personas["orchestrator"].bundled_skills == frozenset(

@@ -476,3 +476,66 @@ def test_event_hub_pages_continue_into_the_transcript():
     hub.publish("timeline_reset")
     assert hub.transcript() == []
     assert hub.page_before(hub.latest_seq + 1, 10).events == []
+
+
+def _choice_prompt(*, multiple=False, allow_other=False):
+    from ene.utils.io import ActivePrompt
+
+    return ActivePrompt(
+        id="c", kind="choice", message="Which?", choices=[], default="",
+        done=threading.Event(), options=[{"label": "A"}, {"label": "B"}],
+        multiple=multiple, allow_other=allow_other,
+    )
+
+
+@pytest.mark.parametrize(
+    ("answer", "multiple", "allow_other", "expected"),
+    [
+        ('{"selected": ["A"]}', False, False, {"selected": ["A"], "other": None}),
+        # Selections are reported in option order.
+        ('{"selected": ["B", "A"]}', True, False, {"selected": ["A", "B"], "other": None}),
+        ('{"selected": [], "other": "  mine "}', False, True, {"selected": [], "other": "mine"}),
+        ('{"selected": ["A"], "other": "x"}', True, True, {"selected": ["A"], "other": "x"}),
+        ('{"selected": ["A", "B"]}', False, False, None),  # one only
+        ('{"selected": ["A"], "other": "x"}', False, True, None),  # one only
+        ('{"selected": ["C"]}', True, True, None),  # unknown label
+        ('{"selected": ["A", "A"]}', True, False, None),  # duplicate
+        ('{"selected": [], "other": "x"}', False, False, None),  # other not allowed
+        ('{"selected": [], "other": "  "}', False, True, None),  # empty
+        ("A", False, False, None),  # not JSON
+        ('["A"]', False, False, None),  # not an object
+    ],
+)
+def test_choice_answers_are_validated(answer, multiple, allow_other, expected):
+    from ene.utils.io import decode_choice_answer
+
+    prompt = _choice_prompt(multiple=multiple, allow_other=allow_other)
+    assert decode_choice_answer(prompt, answer) == expected
+
+
+def test_prompt_broker_rejects_invalid_choice_answer_and_keeps_prompt_open():
+    from ene.utils.io import encode_choice_answer
+
+    hub = EventHub()
+    events = []
+    hub.add_listener(events.append)
+    broker = PromptBroker(hub)
+    result = []
+    thread = threading.Thread(target=lambda: result.append(broker.ask(
+        "choice", "Which?", options=[{"label": "A", "description": "first"}, {"label": "B"}],
+        multiple=True,
+    )))
+    thread.start()
+    deadline = time.time() + 2
+    while broker.active is None and time.time() < deadline:
+        time.sleep(0.01)
+    prompt = broker.active
+    opened = next(event for event in events if event.type == "prompt_open")
+    assert opened.data["options"][0] == {"label": "A", "description": "first"}
+    assert opened.data["multiple"] is True and opened.data["allow_other"] is False
+
+    assert not broker.resolve(prompt.id, encode_choice_answer(["Z"]))
+    assert broker.active is prompt
+    assert broker.resolve(prompt.id, encode_choice_answer(["B", "A"]))
+    thread.join(timeout=2)
+    assert json.loads(result[0]) == {"selected": ["A", "B"], "other": None}

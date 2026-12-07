@@ -15,6 +15,7 @@ from ene.context import (
     CompactionState,
 )
 from ene.personas import get_persona
+from ene.plan import plan_from_history
 from ene.session_store import SessionStore
 from ene.utils.io import UserSubmission
 from ene.utils.rewind import CheckoutPlan
@@ -850,6 +851,11 @@ class SessionMixin:
             read_files=tuple(carried.get("read_files", ())),
             modified_files=tuple(carried.get("modified_files", ())),
             skills=tuple(carried.get("skills", ())),
+            plan=tuple(
+                (str(item[0]), str(item[1]))
+                for item in carried.get("plan", ())
+                if isinstance(item, (list, tuple)) and len(item) == 2
+            ),
             transcripts=tuple(carried.get("transcripts", ())),
         )
         self.round_id = data.get("round_id", 0)
@@ -876,6 +882,19 @@ class SessionMixin:
             name: count for name, count in (data.get("skill_loads") or {}).items()
             if isinstance(count, int)
         }
+        self._sync_plan()
+
+    def _sync_plan(self) -> None:
+        """Re-derive the live plan from the conversation and republish it.
+
+        Called whenever history is replaced wholesale (load, rewind, fork,
+        clear, a retried round), so every client shows the restored plan.
+        """
+        plan = plan_from_history(
+            self.context.messages, self.context.compaction_state.plan_steps()
+        )
+        self.tool_executor.plan = plan
+        self.console.plan_update(plan, replay=True)
 
 
     def _install_change_tracker(self) -> None:
