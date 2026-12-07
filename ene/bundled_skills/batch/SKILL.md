@@ -16,7 +16,7 @@ see this conversation, other items, skills, or tools.
 
 Do not use it when an item needs commands, file search, browsing, iterative tool
 use, or judgment about how to investigate. Handle a small task directly or use
-the `subagent` skill for substantial agentic work.
+the `subagent` tool for substantial agentic work.
 
 ## Build the item list
 

@@ -39,11 +39,11 @@ You are running autonomously with no user available to respond.
   the complete answer rather than only reacting to it.
 - Complete and verify the task, then return a concise summary."""
 
-_EXEC_MODE_DELEGATION_LIMIT = """## Delegation Limit
-Do not invoke the `subagent` skill, call `run_agent`, or otherwise launch another
+_DELEGATION_LIMIT = """## Delegation Limit
+Do not call `subagent`, invoke `run_agent`, or otherwise launch another
 agent. Delegation depth is limited to one."""
-# Skills the delegation limit forbids; autonomous runs do not advertise them.
-_DELEGATION_SKILLS = frozenset({"subagent"})
+# Bundled skills replaced by built-in tools; older personas may still list them.
+_RETIRED_BUNDLED_SKILLS = frozenset({"subagent"})
 
 @dataclass(frozen=True)
 class PersonaContext:
@@ -52,6 +52,7 @@ class PersonaContext:
     exec_mode: bool = False
     work_dir: str | None = None
     skills: dict | None = None
+    allow_delegation: bool = True
 
 
 @dataclass(frozen=True)
@@ -134,6 +135,9 @@ def read_persona(persona_dir: str | Path, source: str = "local") -> PersonaInfo:
                 }
             except OSError as exc:
                 raise ValueError(f"cannot inspect bundled skills: {exc}") from exc
+            bundled_value = [
+                skill for skill in bundled_value if skill not in _RETIRED_BUNDLED_SKILLS
+            ]
             unknown = set(bundled_value) - known_bundled
             if unknown:
                 raise ValueError(
@@ -276,8 +280,8 @@ def render_persona(persona: PersonaInfo, ctx: PersonaContext) -> str:
         elif rendered and not rendered[-1].strip():
             # An empty section also drops its separator, leaving no blank gap.
             rendered.pop()
-    if ctx.exec_mode:
-        rendered.extend(("", _EXEC_MODE_DELEGATION_LIMIT))
+    if not ctx.allow_delegation:
+        rendered.extend(("", _DELEGATION_LIMIT))
     return "\n".join(rendered).strip()
 
 
@@ -288,12 +292,10 @@ def filter_persona_skills(
 
     Omitted skills remain discoverable for explicit ``/skills <name>`` loads;
     this policy only controls progressive-disclosure metadata in the prompt.
-    Autonomous runs omit the delegation skills their prompt forbids.
     """
+    del exec_mode
     selected = {}
     for name, info in skills.items():
-        if exec_mode and name in _DELEGATION_SKILLS:
-            continue
         if info.get("source") == "bundled":
             if persona.bundled_skills is None or name in persona.bundled_skills:
                 selected[name] = info

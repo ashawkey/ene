@@ -20,12 +20,14 @@ Built-in tools (availability depends on the model and persona):
 | `start_process` | Start a managed background process with file-backed output, live status, and inbox notifications |
 | `inspect_processes` | Inspect one or all managed background processes, with an optional bounded log tail for one process |
 | `stop_process` | Stop a managed background process and its child process tree, without notifying |
+| `subagent` | Delegate a self-contained task to an in-process Ene subagent (foreground parallel or background inbox-notified), or continue an existing `agent_id` |
+| `stop_subagent` | Stop a running background subagent or close a finished subagent's retained conversation |
 | `update_plan` | Publish the full task checklist (`pending` / `in_progress` / `completed`, at most one in progress), shown live in the terminal status line and Web UI |
 | `ask_user` | Ask one question with 2–6 options (optional descriptions, multiple choice, and a typed answer) and wait for the answer; not offered to autonomous runs |
 
 `web_fetch` honors `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `SOCKS_PROXY`, and `NO_PROXY`.
 
-Contiguous read-only tool calls in one assistant turn (`read_file`, `read_image`, `ls`, `glob_files`, `grep_files`, `web_search`, `web_fetch`, `inspect_processes`) run concurrently and commit their UI output and context results in original call order.
+Contiguous concurrency-safe tool calls in one assistant turn (`read_file`, `read_image`, `ls`, `glob_files`, `grep_files`, `web_search`, `web_fetch`, `inspect_processes`, `subagent`) run concurrently and commit their UI output and context results in original call order.
 
 Commands run by `exec_command` and `start_process` receive `ENE_PYTHON`, the interpreter running Ene. Bundled skill scripts run with it, so they work when `python` on `PATH` lacks Ene.
 
@@ -55,7 +57,8 @@ Commands run by `exec_command` and `start_process` receive `ENE_PYTHON`, the int
 - Processes survive detach and session switching; explicit exit or `ene kill` terminates them.
 - Status shows each running process's session-local ID (`1`, `2`, …), label, runtime, and latest log line. The terminal also shows running/finished counts; the Web UI uses composer-dock rows.
 - Logs: `.ene/processes/<process-id>-<unique-suffix>.log`.
-- Each process receives `ENE_PROCESS_EVENTS`, the path of a sibling `.events.jsonl` file. The subagent runner records its agent events there, which the Web UI shows as a [conversation](web-ui.md#process-output).
+- Subagents (`a1`, `a2`, …) run in-process, record structured events to sibling `.events.jsonl` files, and appear alongside managed processes in `/ps` and the Web UI [conversation viewer](web-ui.md#process-output).
+- Each shell process also receives `ENE_PROCESS_EVENTS` pointing to its sibling `.events.jsonl` file.
 
 | Command | Action |
 |---|---|
@@ -78,6 +81,7 @@ The agent never blocks waiting for background work. Notifications queue in an in
 | `start_process(notify="exit")` (default) | The process exits on its own; `stop_process` never notifies |
 | `start_process(notify="output", pattern=REGEX)` | An output line matches, then on exit |
 | `start_process(notify="jsonl")` | An output line is a JSON object, then on exit |
+| `subagent(background=true)` | The subagent finishes its turn; `stop_subagent` never notifies |
 | `ene notify NAME_OR_ID [TEXT]` | Another program sends a message ([command](commands.md#top-level-commands)) |
 
 - For a delayed check, start a timer process such as `sleep 600` with a `label` saying what to check.

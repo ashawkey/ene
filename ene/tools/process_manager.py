@@ -98,7 +98,7 @@ def process_status_snapshot(
             "exit_code": item.get("exit_code"),
             "log_bytes": int(item.get("log_bytes") or 0),
             "events_bytes": events_bytes,
-            "kind": "agent" if events_bytes else "shell",
+            "kind": item.get("kind") or ("agent" if events_bytes else "shell"),
         })
     return {"running": running, "finished": finished, "processes": processes}
 
@@ -279,14 +279,20 @@ class ProcessManagerMixin:
             self._process_listeners.discard(listener)
 
     def process_counts(self) -> tuple[int, int]:
-        """Return ``(running, finished)`` from authoritative process records."""
+        """Return ``(running, finished)`` from authoritative process and subagent records."""
         with self._process_lock:
             records = list(self._processes.values())
         running = sum(self._process_info(record)["status"] == "running" for record in records)
-        return running, len(records) - running
+        finished = len(records) - running
+        subagents = getattr(self, "subagents", None)
+        if subagents is not None:
+            sub_running, sub_finished = subagents.counts()
+            running += sub_running
+            finished += sub_finished
+        return running, finished
 
     def process_activity(self) -> list[dict[str, Any]]:
-        """Return status-bar and ``/ps`` metadata for every managed process."""
+        """Return status-bar and ``/ps`` metadata for every managed process and subagent."""
         with self._process_lock:
             records = list(self._processes.values())
             snapshots = [
@@ -299,7 +305,7 @@ class ProcessManagerMixin:
                 )
                 for record in records
             ]
-        return [
+        items = [
             {
                 **info,
                 "elapsed_seconds": (info["ended_at"] or time.time()) - started_at,
@@ -309,6 +315,11 @@ class ProcessManagerMixin:
             }
             for info, started_at, last_line, watching, record in snapshots
         ]
+        subagents = getattr(self, "subagents", None)
+        if subagents is not None:
+            items.extend(subagents.activity())
+            items.sort(key=lambda item: float(item.get("started_at") or 0))
+        return items
 
     def _events_size(self, record: dict[str, Any], info: dict[str, Any]) -> int:
         """Size of a process's structured event file; 0 when it has none.
@@ -798,44 +809,56 @@ class ProcessManagerMixin:
             }
 
         record = None
+        subagent_info = None
         if process_id is not None:
             with self._process_lock:
                 record = self._find_process_record_locked(process_id)
             if record is None:
-                return {"error": f"Unknown managed process: {process_id}", "success": False}
+                subagents = getattr(self, "subagents", None)
+                if subagents is not None:
+                    subagent_info = subagents.record_info(process_id)
+                if subagent_info is None:
+                    return {"error": f"Unknown managed process: {process_id}", "success": False}
 
-        if record is not None:
+        if subagent_info is not None:
+            processes = [subagent_info]
+        elif record is not None:
             records = [record]
+            processes = [self._process_info(item) for item in records]
         else:
             with self._process_lock:
                 records = list(self._processes.values())
-        processes = [self._process_info(item) for item in records]
+            processes = [self._process_info(item) for item in records]
         if log_tail_chars:
             log_path = self._resolve_path(processes[0]["log_path"])
-            size = log_path.stat().st_size
-            byte_limit = log_tail_chars * 4
-            start = max(0, size - byte_limit)
-            with log_path.open("rb") as handle:
-                if start > 0:
-                    handle.seek(start - 1)
-                    starts_mid_line = handle.read(1) not in (b"\r", b"\n")
-                else:
-                    starts_mid_line = False
-                handle.seek(start)
-                raw = handle.read()
-            # Decode complete lines with the legacy-codepage fallback. The first
-            # line may be a UTF-8 fragment because the bounded read starts at a
-            # byte offset, so decode that fragment without reinterpreting it.
-            lines = raw.split(b"\n")
-            decoded_lines = [
-                line.decode("utf-8", errors="replace")
-                if index == 0 and starts_mid_line
-                else decode_output_text(line)
-                for index, line in enumerate(lines)
-            ]
-            decoded = "\n".join(decoded_lines)
-            processes[0]["log_tail"] = decoded[-log_tail_chars:]
-            processes[0]["log_tail_truncated"] = start > 0 or len(decoded) > log_tail_chars
+            if not log_path.exists():
+                processes[0]["log_tail"] = ""
+                processes[0]["log_tail_truncated"] = False
+            else:
+                size = log_path.stat().st_size
+                byte_limit = log_tail_chars * 4
+                start = max(0, size - byte_limit)
+                with log_path.open("rb") as handle:
+                    if start > 0:
+                        handle.seek(start - 1)
+                        starts_mid_line = handle.read(1) not in (b"\r", b"\n")
+                    else:
+                        starts_mid_line = False
+                    handle.seek(start)
+                    raw = handle.read()
+                # Decode complete lines with the legacy-codepage fallback. The first
+                # line may be a UTF-8 fragment because the bounded read starts at a
+                # byte offset, so decode that fragment without reinterpreting it.
+                lines = raw.split(b"\n")
+                decoded_lines = [
+                    line.decode("utf-8", errors="replace")
+                    if index == 0 and starts_mid_line
+                    else decode_output_text(line)
+                    for index, line in enumerate(lines)
+                ]
+                decoded = "\n".join(decoded_lines)
+                processes[0]["log_tail"] = decoded[-log_tail_chars:]
+                processes[0]["log_tail_truncated"] = start > 0 or len(decoded) > log_tail_chars
         truncated = bool(log_tail_chars and processes[0].get("log_tail_truncated"))
         result = {
             "processes": processes,
@@ -886,15 +909,20 @@ class ProcessManagerMixin:
         with self._process_lock:
             record = self._find_process_record_locked(str(process_id))
         if record is None:
-            return {"error": f"Unknown managed process: {process_id}", "success": False}
-        info = self._process_info(record)
+            subagents = getattr(self, "subagents", None)
+            info = subagents.record_info(str(process_id)) if subagents is not None else None
+            if info is None:
+                return {"error": f"Unknown managed process: {process_id}", "success": False}
+            growing = info["status"] == "running"
+        else:
+            info = self._process_info(record)
+            # Output may still arrive after exit is observed, until capture drains.
+            capture = record.get("capture_thread")
+            growing = info["status"] == "running" or (
+                capture is not None and capture.is_alive()
+            )
         relative = info["log_path"] if stream == "log" else info.get("events_path")
         limit = max(1, min(int(limit), PROCESS_READ_MAX_BYTES))
-        # Output may still arrive after exit is observed, until capture drains.
-        capture = record.get("capture_thread")
-        growing = info["status"] == "running" or (
-            capture is not None and capture.is_alive()
-        )
         empty = {
             "start": 0, "end": 0, "size": 0, "status": info["status"], "success": True,
             **({"text": ""} if stream == "log" else {"events": []}),
@@ -989,15 +1017,18 @@ class ProcessManagerMixin:
         )
 
     def has_pending_notifications(self) -> bool:
-        """Whether a running process may still notify."""
+        """Whether a running process or background subagent may still notify."""
         with self._process_lock:
-            return any(self._is_watcher(record) for record in self._processes.values())
+            if any(self._is_watcher(record) for record in self._processes.values()):
+                return True
+        subagents = getattr(self, "subagents", None)
+        return bool(subagents is not None and subagents.has_pending_notifications())
 
     def background_counts(self) -> tuple[int, int]:
         """Return ``(watchers, background)``.
 
-        Watchers are processes that may still notify the agent;
-        background processes are running ones that never will.
+        Watchers are processes or background subagents that may still notify
+        the agent; background processes are running ones that never will.
         """
         with self._process_lock:
             records = list(self._processes.values())
@@ -1007,6 +1038,11 @@ class ProcessManagerMixin:
                 watchers += 1
             elif self._process_info(record)["status"] == "running":
                 background += 1
+        subagents = getattr(self, "subagents", None)
+        if subagents is not None:
+            sub_watchers, sub_bg = subagents.background_counts()
+            watchers += sub_watchers
+            background += sub_bg
         return watchers, background
 
     @staticmethod
@@ -1063,7 +1099,7 @@ class ProcessManagerMixin:
         return {**self._process_info(record), "success": True}
 
     def shutdown_processes(self, clear: bool = False) -> None:
-        """Stop all managed processes.
+        """Stop all managed processes and subagents.
 
         Records are optionally forgotten. Nothing stopped here notifies.
         """
@@ -1078,4 +1114,7 @@ class ProcessManagerMixin:
         if clear:
             with self._process_lock:
                 self._processes.clear()
+        subagents = getattr(self, "subagents", None)
+        if subagents is not None:
+            subagents.shutdown(clear=clear)
         self._notify_process_status()

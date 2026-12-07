@@ -259,10 +259,16 @@ export type ProcessLinks = {
 /** Lets a `start_process` card open that process's output viewer. */
 export const OpenProcessContext = createContext<ProcessLinks | null>(null)
 
-/** The process a `start_process` card launched, if it is still listed. */
+/** The process or subagent a tool card launched, if it is still listed. */
 function useLaunchedProcess(item: ItemOf<'tool'>): ProcessActivity | null {
   const links = useContext(OpenProcessContext)
-  if (!links || item.name !== 'start_process' || !item.result?.success) return null
+  if (!links || !item.result?.success) return null
+  if (item.name === 'subagent') {
+    const match = /^(\S+) · /.exec(item.result.text)
+    const process = match ? links.find(match[1]) : null
+    return process && process.kind === 'agent' ? process : null
+  }
+  if (item.name !== 'start_process') return null
   // The result summary starts with "<id> · <status> · pid …".
   const match = /^(\S+) · (?:running|exited)/.exec(item.result.text)
   const process = match ? links.find(match[1]) : null

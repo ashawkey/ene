@@ -31,7 +31,7 @@ def _write_persona(
 def test_bundled_personas_are_declarative():
     personas = discover_personas()
 
-    assert set(personas) >= {"coder", "chat", "reviewer", "orchestrator"}
+    assert set(personas) >= {"coder", "chat", "explorer", "reviewer", "orchestrator"}
     assert personas["coder"].path.endswith("PERSONA.md")
     assert personas["coder"].tools is None
     assert personas["coder"].bundled_skills is None
@@ -39,24 +39,24 @@ def test_bundled_personas_are_declarative():
     assert personas["chat"].tools == frozenset({"web_search", "web_fetch"})
     assert personas["chat"].bundled_skills == frozenset()
     assert personas["chat"].local_skills is False
+    assert personas["explorer"].tools == frozenset(
+        {"read_file", "read_image", "ls", "glob_files", "grep_files", "load_skill"}
+    )
+    assert personas["explorer"].bundled_skills == frozenset({"code-review"})
+    assert personas["explorer"].local_skills is False
     assert personas["reviewer"].bundled_skills == frozenset({"pdf-reading"})
     assert personas["reviewer"].local_skills is False
     assert personas["orchestrator"].tools == frozenset(
         {
             "read_file",
-            "write_file",
-            "remove_file",
-            "start_process",
-            "inspect_processes",
-            "stop_process",
+            "subagent",
+            "stop_subagent",
             "load_skill",
             "update_plan",
             "ask_user",
         }
     )
-    assert personas["orchestrator"].bundled_skills == frozenset(
-        {"subagent", "code-review"}
-    )
+    assert personas["orchestrator"].bundled_skills == frozenset({"code-review"})
     assert personas["orchestrator"].local_skills is False
     assert "{{ene:autonomous-mode}}" not in personas["orchestrator"].template
 
@@ -175,38 +175,28 @@ def test_read_persona_validates_markers(tmp_path):
         read_persona(path)
 
 
-def test_exec_mode_forbids_nested_subagents(tmp_path):
+def test_delegation_disabled_appends_delegation_limit(tmp_path):
     path = _write_persona(tmp_path / "personas", "custom")
     persona = read_persona(path)
 
-    interactive_prompt = persona.build(PersonaContext(exec_mode=False))
-    exec_prompt = persona.build(PersonaContext(exec_mode=True))
+    parent_prompt = persona.build(PersonaContext(allow_delegation=True))
+    child_prompt = persona.build(PersonaContext(exec_mode=True, allow_delegation=False))
 
-    assert "subagent" not in interactive_prompt
-    assert "Do not invoke the `subagent` skill" in exec_prompt
-    assert "Delegation depth is limited to one" in exec_prompt
+    assert "Delegation Limit" not in parent_prompt
+    assert "Do not call `subagent`" in child_prompt
+    assert "Delegation depth is limited to one" in child_prompt
 
 
-def test_exec_mode_omits_delegation_skills(tmp_path):
+def test_retired_subagent_skill_does_not_invalidate_persona(tmp_path):
     path = _write_persona(
         tmp_path,
-        "custom",
-        tools="[load_skill]",
-        skills="skills:\n  bundled: all\n  local: false\n",
-        body="{{ene:skills}}",
+        "legacy",
+        skills="skills:\n  bundled: [subagent, code-review]\n  local: false\n",
     )
-    skills = {
-        "subagent": {"description": "Delegate work", "source": "bundled"},
-        "monitor": {"description": "Monitor jobs", "source": "bundled"},
-    }
+
     persona = read_persona(path)
 
-    interactive_prompt = persona.build(PersonaContext(skills=skills))
-    exec_prompt = persona.build(PersonaContext(exec_mode=True, skills=skills))
-
-    assert "**subagent**" in interactive_prompt
-    assert "**subagent**" not in exec_prompt
-    assert "**monitor**" in exec_prompt
+    assert persona.bundled_skills == frozenset({"code-review"})
 
 
 def test_empty_markers_leave_no_blank_gap(tmp_path):

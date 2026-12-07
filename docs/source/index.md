@@ -174,8 +174,8 @@ else:
 - Truncated tool calls, content-filtered responses, and exhausted automatic continuations return `TurnOutcome.FAILED`, `success=False`, and an explanatory `error`.
 - Content filtering stops tool execution and automatic continuation.
 - Any final partial text remains in `response`.
-- The run stays open while a background process can still [notify](tools.md#one-shot-runs) the agent, up to an idle `notify_timeout`.
-- The agent cannot launch further agents: the `subagent` skill is not offered.
+- The run stays open while a background process or subagent can still [notify](tools.md#one-shot-runs) the agent, up to an idle `notify_timeout`.
+- Subagents run at delegation depth 1 and cannot launch further subagents (`subagent` and `stop_subagent` are not offered).
 
 ## Persistent live sessions
 

@@ -53,7 +53,7 @@ Review requested changes without modifying files. Report actionable findings fir
 Available whole-line markers are:
 
 - `{{ene:autonomous-mode}}`: autonomous execution rules; empty in interactive mode.
-- `{{ene:skills}}`: skills selected by the persona's `skills` policy when `load_skill` is allowed; autonomous runs omit `subagent`.
+- `{{ene:skills}}`: skills selected by the persona's `skills` policy when `load_skill` is allowed.
 - `{{ene:project-instructions}}`: the working directory's `AGENTS.md`, when present.
 - `{{ene:current-context}}`: working directory, operating system, date, and Git branch/status, captured at session start.
 

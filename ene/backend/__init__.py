@@ -16,6 +16,7 @@ from ene.backend.batch import BatchCompletionMixin
 from ene.backend.commands import AgentCommandsMixin
 from ene.backend.rounds import OutputRateMeter, RoundStatsMixin
 from ene.backend.inbox import format_inbox_message, idle_timeout_notice
+from ene.backend.subagents import MAX_DELEGATION_DEPTH, SubagentManager
 from ene.personas import (
     DEFAULT_PERSONA,
     PersonaContext,
@@ -297,6 +298,7 @@ class LLMAgent(
         context_length: int | None = None,
         persona: str | None = None,
         exec_mode: bool = False,
+        delegation_depth: int = 0,
         work_dir: str | None = None,
         console: AgentConsole | None = None,
         events: EventHub | None = None,
@@ -314,6 +316,8 @@ class LLMAgent(
         self.model = model
         self.model_alias = model_alias
         self.profile = resolve_model_profile(model, model_profile)
+        # Explicit profile override, inherited by subagents on the same model.
+        self.model_profile = model_profile
         self.provider_name = provider_name
         self._provider_settings = ProviderSettings(
             api_key=api_key,
@@ -380,6 +384,8 @@ class LLMAgent(
             self.prompt_broker.set_terminal_adapter(terminal_ask_async)
 
         self.exec_mode = exec_mode
+        self.delegation_depth = max(0, int(delegation_depth))
+        self.allow_delegation = self.delegation_depth < MAX_DELEGATION_DEPTH
         self.work_dir = str(Path(work_dir).absolute()) if work_dir else str(Path.cwd())
 
         skill_issues: dict = {}
@@ -417,8 +423,19 @@ class LLMAgent(
         )
         self._process_status_sink = None
         self.tool_executor.interactive = not exec_mode
+        self.tool_executor.allow_delegation = self.allow_delegation
         self.tool_executor.set_process_status_callback(self._process_status_changed)
         self.tool_executor.inbox_sink = self.input_broker.post_event
+        self.subagents: SubagentManager | None = (
+            SubagentManager(
+                self,
+                on_status_change=lambda force=False: self.tool_executor._notify_process_status(force=force),
+                on_activity=self.tool_executor._schedule_activity_flush,
+            )
+            if self.allow_delegation
+            else None
+        )
+        self.tool_executor.subagents = self.subagents
         self._background_lock = threading.Lock()
         self._background_counts = (0, 0)
         self.tool_executor.background_callback = self._background_changed
@@ -477,6 +494,7 @@ class LLMAgent(
             persona_tools=self.persona.tools,
             supports_image=self.profile.supports_image_input,
             interactive=not self.exec_mode,
+            delegation=self.allow_delegation,
         )
 
     def _build_system_prompt(self) -> str:
@@ -485,6 +503,7 @@ class LLMAgent(
             exec_mode=self.exec_mode,
             work_dir=self.work_dir,
             skills=self.skills,
+            allow_delegation=self.allow_delegation,
         )
         return self.persona.build(ctx)
 
@@ -2402,6 +2421,7 @@ class LLMAgent(
         *,
         manage_operation: bool = True,
         notify_timeout: float = DEFAULT_NOTIFY_TIMEOUT,
+        allow_shell_shortcut: bool = True,
     ):
         self.console.system(f"Executing query: {query}")
         t0 = time.time()
@@ -2413,7 +2433,7 @@ class LLMAgent(
         query = _strip_at_marks(query)
 
         # bash command shortcut: !<command>
-        if query.startswith("!"):
+        if allow_shell_shortcut and query.startswith("!"):
             bash_cmd = query[1:].strip()
             if bash_cmd:
                 self._run_bash_command(bash_cmd)

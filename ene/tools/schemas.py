@@ -8,6 +8,7 @@ single source of truth per tool.
 
 import sys
 
+from ene.models import REASONING_EFFORTS
 from ene.plan import MAX_PLAN_STEPS, PLAN_STATUSES
 
 from .constants import (
@@ -442,6 +443,96 @@ _BUILTIN_TOOL_SCHEMAS_LIST = [
                 },
             },
         },
+    {
+        "type": "function",
+        "function": {
+            "name": "subagent",
+            "description": (
+                "Delegate a self-contained task to an in-process Ene subagent, or continue "
+                "an existing subagent by passing its agent_id. Foreground calls (default) "
+                "return the final response directly and run in parallel when called multiple "
+                "times in one turn. Set background=true to return immediately and receive "
+                "the result via an inbox notification when it finishes."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "prompt": {
+                        "type": "string",
+                        "description": (
+                            "Self-contained task for a new subagent, or follow-up message "
+                            "when continuing an existing agent_id"
+                        ),
+                    },
+                    "agent_id": {
+                        "type": "string",
+                        "description": (
+                            "Existing subagent ID (for example 'a1') to continue with its "
+                            "prior conversation intact (optional)"
+                        ),
+                    },
+                    "label": {
+                        "type": "string",
+                        "description": "Concise human-readable label for status and logs (optional)",
+                    },
+                    "persona": {
+                        "type": "string",
+                        "description": (
+                            "Persona name for a new subagent (default: 'coder'; use "
+                            "'explorer' for read-only codebase research)"
+                        ),
+                    },
+                    "background": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": (
+                            "Run asynchronously in the background and notify via inbox on "
+                            "completion instead of blocking (default: false)"
+                        ),
+                    },
+                    "cwd": {
+                        "type": "string",
+                        "description": "Working directory for a new subagent (optional)",
+                    },
+                    "model_alias": {
+                        "type": "string",
+                        "description": (
+                            "Configured model alias override for a new subagent "
+                            "(optional; inherits current model)"
+                        ),
+                    },
+                    "reasoning_effort": {
+                        "type": "string",
+                        "enum": list(REASONING_EFFORTS),
+                        "description": (
+                            "Reasoning effort override (optional; inherits current effort)"
+                        ),
+                    },
+                },
+                "required": ["prompt"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "stop_subagent",
+            "description": (
+                "Stop a running background subagent, or close a finished subagent "
+                "to release its retained conversation."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "agent_id": {
+                        "type": "string",
+                        "description": "Subagent ID returned by subagent (for example 'a1')",
+                    },
+                },
+                "required": ["agent_id"],
+            },
+        },
+    },
     ]
 
 

@@ -1,8 +1,9 @@
 import { fireEvent, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import type { ProcessActivity } from '../lib/protocol'
 import type { TimelineItem } from '../lib/session'
-import { ToolCall } from './TimelineItems'
+import { OpenProcessContext, ToolCall } from './TimelineItems'
 
 type ToolItem = Extract<TimelineItem, { kind: 'tool' }>
 
@@ -79,5 +80,40 @@ describe('tool call output', () => {
     const item = { ...tool(), output: { text: 'last line', ansi: null, trimmed: 12345 } }
     const { container } = render(<ToolCall item={item} live />)
     expect(container.textContent).toContain('12,345 earlier lines not shown')
+  })
+
+  it('links a subagent tool card to its conversation viewer', () => {
+    stubWidths(200, 200)
+    const opened: string[] = []
+    const subagent: ProcessActivity = {
+      process_id: 'a1',
+      label: 'inspect parser',
+      command: 'subagent (explorer)',
+      elapsed_seconds: 2,
+      last_line: 'done',
+      watching: false,
+      status: 'exited',
+      exit_code: 0,
+      log_bytes: 64,
+      events_bytes: 256,
+      kind: 'agent',
+    }
+    const item = tool({
+      name: 'subagent',
+      primary: '"inspect parser"',
+      result: { text: 'a1 · completed · explorer · inspect parser', success: true },
+    })
+    const { getByRole } = render(
+      <OpenProcessContext.Provider
+        value={{
+          find: (id) => (id === 'a1' ? subagent : null),
+          open: (id) => opened.push(id),
+        }}
+      >
+        <ToolCall item={item} live={false} />
+      </OpenProcessContext.Provider>,
+    )
+    fireEvent.click(getByRole('button', { name: /Open subagent conversation/i }))
+    expect(opened).toEqual(['a1'])
   })
 })

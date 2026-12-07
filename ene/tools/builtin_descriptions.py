@@ -154,6 +154,44 @@ def _describe_search_output(result: dict[str, Any], noun: str) -> str:
     return message
 
 
+def _describe_subagent(args: dict[str, Any]) -> ToolCallDescription:
+    primary = args.get("label") or args["prompt"]
+    return _description(
+        "subagent",
+        quote_tool_call_value(primary),
+        f"continue {args['agent_id']}" if args.get("agent_id") else "",
+        str(args["persona"]) if args.get("persona") else "",
+        "background" if args.get("background") else "",
+        f"cwd {args['cwd']}" if args.get("cwd") else "",
+    )
+
+
+def _describe_subagent_output(result: dict[str, Any]) -> str:
+    agent_id = result.get("agent_id", "?")
+    status = str(result.get("outcome") or result.get("status") or "unknown")
+    if result.get("status") == "running":
+        status = "running"
+    parts = [f"{agent_id} · {status}"]
+    if result.get("persona"):
+        parts.append(str(result["persona"]))
+    usage = result.get("token_usage")
+    if isinstance(usage, dict) and usage.get("total"):
+        parts.append(f"{int(usage['total']):,} tokens")
+    if result.get("label"):
+        label = " ".join(str(result["label"]).split())
+        if len(label) > 80:
+            label = label[:79] + "…"
+        parts.append(label)
+    return " · ".join(parts)
+
+
+def _describe_stop_subagent_output(result: dict[str, Any]) -> str:
+    parts = [f"{result.get('agent_id', '?')} · {result.get('status', 'exited')}"]
+    if result.get("label"):
+        parts.append(str(result["label"]))
+    return " · ".join(parts)
+
+
 BUILTIN_CALL_DESCRIBERS: dict[str, Callable[[dict[str, Any]], ToolCallDescription]] = {
     "start_process": _describe_start_process,
     "inspect_processes": _describe_inspect_processes,
@@ -175,6 +213,8 @@ BUILTIN_CALL_DESCRIBERS: dict[str, Callable[[dict[str, Any]], ToolCallDescriptio
     "web_fetch": lambda a: _description("web_fetch", str(a["url"])),
     "update_plan": _describe_update_plan,
     "ask_user": _describe_ask_user,
+    "subagent": _describe_subagent,
+    "stop_subagent": lambda a: _description("stop_subagent", str(a["agent_id"])),
 }
 
 
@@ -201,4 +241,6 @@ BUILTIN_OUTPUT_DESCRIBERS: dict[str, Callable[[dict[str, Any]], str]] = {
     "load_skill": lambda r: f"Skill {r['name']} loaded.",
     "update_plan": lambda r: str(r["plan_summary"]),
     "ask_user": _describe_ask_output,
+    "subagent": _describe_subagent_output,
+    "stop_subagent": _describe_stop_subagent_output,
 }

@@ -33,13 +33,14 @@ def _neutralize(text: str) -> str:
 
 
 def _display_source(source: str) -> str:
-    """Show ``process:5 build`` like the process status: ``↻ 5 [build]``."""
-    if not source.startswith("process:"):
-        return f"[{source}]"
-    process_id, _, label = source[len("process:"):].partition(" ")
-    if len(label) > _DISPLAY_LABEL_CHARS:
-        label = label[: _DISPLAY_LABEL_CHARS - 1] + "…"
-    return f"{WATCHER_GLYPH} {process_id}" + (f" [{label}]" if label else "")
+    """Show ``process:5 build`` or ``agent:a1 review`` like process status."""
+    for prefix in ("process:", "agent:"):
+        if source.startswith(prefix):
+            item_id, _, label = source[len(prefix):].partition(" ")
+            if len(label) > _DISPLAY_LABEL_CHARS:
+                label = label[: _DISPLAY_LABEL_CHARS - 1] + "…"
+            return f"{WATCHER_GLYPH} {item_id}" + (f" [{label}]" if label else "")
+    return f"[{source}]"
 
 
 def idle_timeout_notice(seconds: float) -> str:

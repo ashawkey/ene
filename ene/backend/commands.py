@@ -554,13 +554,19 @@ class AgentCommandsMixin:
             self.console.warn(f"Could not save continued round: {e}")
 
     def stop_managed_process(self, process_id: str, label: str | None = None) -> bool:
-        """Stop one managed process by exact ID and report it in the console."""
-        result = self.tool_executor.execute("stop_process", {"process_id": process_id})
+        """Stop one managed process or subagent by exact ID and report it in the console."""
+        has_subagent = getattr(self.tool_executor, "has_subagent", None)
+        if callable(has_subagent) and has_subagent(process_id):
+            result = self.tool_executor.stop_subagent(process_id)
+            noun = "subagent"
+        else:
+            result = self.tool_executor.execute("stop_process", {"process_id": process_id})
+            noun = "process"
         if not result["success"]:
             self.console.warn(result["error"])
             return False
         suffix = f" ({label})" if label else ""
-        self.console.system(f"Stopped process {process_id}{suffix}.")
+        self.console.system(f"Stopped {noun} {process_id}{suffix}.")
         return True
 
     def _cmd_ps(self, raw: str) -> None:
@@ -1116,6 +1122,7 @@ class AgentCommandsMixin:
         self.model = model
         self.model_alias = target
         self.profile = profile
+        self.model_profile = None
         self.provider_name = provider_name
         self._provider_settings = settings
         self.provider = provider

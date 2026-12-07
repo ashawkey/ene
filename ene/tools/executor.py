@@ -18,7 +18,7 @@ from .files import FileToolsMixin
 from .formatting import log_tool_call
 from .interaction import InteractionToolsMixin
 from .process_manager import ProcessManagerMixin
-from .registry import GATE_INTERACTIVE, ToolRegistry
+from .registry import GATE_DELEGATION, GATE_INTERACTIVE, ToolRegistry
 from .search import SearchToolsMixin
 from .session import SessionToolsMixin
 from .web import WebToolsMixin
@@ -81,6 +81,10 @@ class ToolExecutor(
         # False for autonomous runs: tools gated as interactive (ask_user) are
         # neither advertised nor executable, whatever name the model sends.
         self.interactive = True
+        # False inside delegated subagents: delegation tools are neither
+        # advertised nor executable past MAX_DELEGATION_DEPTH.
+        self.allow_delegation = True
+        self.subagents = None
         self._init_process_registry()
 
     def is_concurrency_safe(self, function_name: str) -> bool:
@@ -103,7 +107,11 @@ class ToolExecutor(
                 "interrupted": True,
             }
         spec = self.registry.get(function_name)
-        if spec is None or (spec.gate == GATE_INTERACTIVE and not self.interactive):
+        if (
+            spec is None
+            or (spec.gate == GATE_INTERACTIVE and not self.interactive)
+            or (spec.gate == GATE_DELEGATION and not self.allow_delegation)
+        ):
             return {"error": f"Unknown tool: {function_name}", "success": False}
         if not isinstance(arguments, dict):
             return {"error": "Invalid tool arguments: expected a JSON object", "success": False}
@@ -113,6 +121,43 @@ class ToolExecutor(
             return spec.handler(self, **arguments)
         except Exception as e:
             return {"error": f"Tool execution failed: {e}", "success": False}
+
+    # -- subagents ---------------------------------------------------------
+
+    def has_subagent(self, agent_id: str) -> bool:
+        return self.subagents is not None and self.subagents.has_agent(agent_id)
+
+    def stop_subagent(self, agent_id: str) -> dict[str, Any]:
+        if self.subagents is None:
+            return {"error": "Subagents are not available in this session.", "success": False}
+        return self.subagents.stop(agent_id)
+
+    def _subagent(
+        self,
+        prompt: str,
+        agent_id: str | None = None,
+        label: str | None = None,
+        persona: str | None = None,
+        background: bool = False,
+        cwd: str | None = None,
+        model_alias: str | None = None,
+        reasoning_effort: str | None = None,
+    ) -> dict[str, Any]:
+        if self.subagents is None:
+            return {"error": "Subagents are not available in this session.", "success": False}
+        return self.subagents.run(
+            prompt,
+            agent_id=agent_id,
+            label=label,
+            persona=persona,
+            background=background,
+            cwd=cwd,
+            model_alias=model_alias,
+            reasoning_effort=reasoning_effort,
+        )
+
+    def _stop_subagent(self, agent_id: str) -> dict[str, Any]:
+        return self.stop_subagent(agent_id)
 
     # -- skill-provided tools ----------------------------------------------
 

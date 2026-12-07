@@ -35,6 +35,8 @@ _TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 GATE_IMAGE = "image"
 #   "interactive" -> a user can answer (not an autonomous exec-mode run)
 GATE_INTERACTIVE = "interactive"
+#   "delegation" -> this agent is allowed to spawn subagents (depth < limit)
+GATE_DELEGATION = "delegation"
 
 
 @dataclass(frozen=True)
@@ -84,12 +86,16 @@ _BUILTIN_TABLE: dict[str, tuple[str, str | None]] = {
     "load_skill": ("_load_skill", None),
     "update_plan": ("_update_plan", None),
     "ask_user": ("_ask_user", GATE_INTERACTIVE),
+    "subagent": ("_subagent", GATE_DELEGATION),
+    "stop_subagent": ("_stop_subagent", GATE_DELEGATION),
 }
 
 BUILTIN_TOOL_NAMES = frozenset(_BUILTIN_TABLE)
 
 # Read-only built-in tools whose handlers do not mutate workspace state or
 # console output and may run concurrently within one assistant tool-call batch.
+# ``subagent`` is also safe to dispatch concurrently so multiple foreground
+# delegations issued in one assistant turn run in parallel.
 CONCURRENCY_SAFE_BUILTIN_TOOLS = frozenset({
     "read_file",
     "read_image",
@@ -99,6 +105,7 @@ CONCURRENCY_SAFE_BUILTIN_TOOLS = frozenset({
     "web_search",
     "web_fetch",
     "inspect_processes",
+    "subagent",
 })
 
 
@@ -285,6 +292,7 @@ class ToolRegistry:
         persona_tools: frozenset[str] | None,
         supports_image: bool,
         interactive: bool = True,
+        delegation: bool = True,
     ) -> list[dict[str, Any]]:
         """Return the OpenAI tool schemas to advertise for the current turn.
 
@@ -297,6 +305,7 @@ class ToolRegistry:
         gate_ok = {
             GATE_IMAGE: supports_image,
             GATE_INTERACTIVE: interactive,
+            GATE_DELEGATION: delegation,
         }
         allow_skill_tools = persona_tools is None or "load_skill" in persona_tools
         advertised: list[dict[str, Any]] = []
