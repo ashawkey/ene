@@ -21,6 +21,7 @@ from ene.utils.process import (
 )
 
 from .constants import (
+    EXEC_DEFAULT_TIMEOUT_SECONDS,
     EXEC_DISPLAY_FLUSH_LINES,
     EXEC_DISPLAY_FLUSH_SECONDS,
     EXEC_READER_EXIT_GRACE_SECONDS,
@@ -44,7 +45,10 @@ def _command_output_encoding() -> str:
 
 class CommandToolsMixin:
     def _exec_command(
-        self, command: str, cwd: str | None = None, timeout: float | None = 300
+        self,
+        command: str,
+        cwd: str | None = None,
+        timeout: float | None = EXEC_DEFAULT_TIMEOUT_SECONDS,
     ) -> dict[str, Any]:
         """Execute a non-interactive shell command, streaming merged output."""
         if timeout is not None and timeout <= 0:

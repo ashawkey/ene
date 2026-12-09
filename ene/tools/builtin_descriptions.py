@@ -2,7 +2,7 @@
 
 from typing import Any, Callable
 
-from .constants import MAX_READ_LINES
+from .constants import EXEC_DEFAULT_TIMEOUT_SECONDS, MAX_READ_LINES
 from .formatting import ToolCallDescription, quote_tool_call_value
 
 
@@ -18,7 +18,7 @@ def _describe_exec(args: dict[str, Any]) -> ToolCallDescription:
     qualifiers = []
     if args.get("cwd"):
         qualifiers.append(f"cwd {args['cwd']}")
-    if "timeout" in args and args["timeout"] != 300:
+    if "timeout" in args and args["timeout"] != EXEC_DEFAULT_TIMEOUT_SECONDS:
         qualifiers.append("no timeout" if args["timeout"] is None else f"timeout {args['timeout']}s")
     return _description(
         "exec_command", quote_tool_call_value(args["command"], compact=False), *qualifiers

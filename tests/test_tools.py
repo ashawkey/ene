@@ -1766,6 +1766,7 @@ def test_exec_command_describe_shows_full_command():
     """exec_command must show the complete shell command, never truncate it."""
     import json
 
+    from ene.tools.constants import EXEC_DEFAULT_TIMEOUT_SECONDS
     from ene.tools.formatting import build_tool_call_description
 
     describe = tools.describe_tool_call
@@ -1777,9 +1778,40 @@ def test_exec_command_describe_shows_full_command():
     assert "…" not in desc.primary
     assert "cwd src" in desc.qualifiers
 
+    # Default timeout is omitted; non-default and null timeouts are shown.
+    default_desc = build_tool_call_description(
+        "exec_command", {"command": "echo hi", "timeout": EXEC_DEFAULT_TIMEOUT_SECONDS}
+    )
+    assert default_desc.qualifiers == ()
+    custom_desc = build_tool_call_description(
+        "exec_command", {"command": "echo hi", "timeout": 300}
+    )
+    assert custom_desc.qualifiers == ("timeout 300s",)
+    none_desc = build_tool_call_description(
+        "exec_command", {"command": "echo hi", "timeout": None}
+    )
+    assert none_desc.qualifiers == ("no timeout",)
+
     # Other tools keep the compact label so the terminal stays readable.
     long_query = "q " * 50
     assert "…" in describe("web_search", {"query": long_query})
+
+
+def test_exec_command_default_timeout_is_synchronized():
+    """Default timeout stays in sync across constant, handler signature, and schema."""
+    import inspect
+
+    from ene.tools.commands import CommandToolsMixin
+    from ene.tools.constants import EXEC_DEFAULT_TIMEOUT_SECONDS
+    from ene.tools.schemas import BUILTIN_TOOL_SCHEMAS
+
+    assert EXEC_DEFAULT_TIMEOUT_SECONDS == 120
+    sig = inspect.signature(CommandToolsMixin._exec_command)
+    assert sig.parameters["timeout"].default == EXEC_DEFAULT_TIMEOUT_SECONDS
+
+    exec_schema = BUILTIN_TOOL_SCHEMAS["exec_command"]["function"]
+    assert f"{EXEC_DEFAULT_TIMEOUT_SECONDS} seconds by default" in exec_schema["description"]
+    assert f"default: {EXEC_DEFAULT_TIMEOUT_SECONDS}" in exec_schema["parameters"]["properties"]["timeout"]["description"]
 
 
 def test_exec_command_streams_full_output(tmp_path):

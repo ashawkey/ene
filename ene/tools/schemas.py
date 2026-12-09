@@ -12,6 +12,7 @@ from ene.models import REASONING_EFFORTS
 from ene.plan import MAX_PLAN_STEPS, PLAN_STATUSES
 
 from .constants import (
+    EXEC_DEFAULT_TIMEOUT_SECONDS,
     MAX_ASK_OPTIONS,
     MAX_GLOB_RESULTS,
     MAX_GREP_MATCHES,
@@ -237,7 +238,9 @@ _BUILTIN_TOOL_SCHEMAS_LIST = [
                     "Each call starts a fresh shell with stdin closed: directory changes and exported "
                     "variables do not persist (use cwd), and commands cannot read input, so pass "
                     "non-interactive flags. "
-                    "The command times out after 300 seconds by default; set timeout=null to disable the timeout. "
+                    f"The command times out after {EXEC_DEFAULT_TIMEOUT_SECONDS} seconds by default; "
+                    "pass a larger timeout for longer tests/builds, set timeout=null to disable it, "
+                    "or use start_process for long-running work. "
                     "Returns the output followed by exit, interruption, and timeout status. Large output is "
                     "compacted with full capture available in an artifact."
                 ),
@@ -249,7 +252,7 @@ _BUILTIN_TOOL_SCHEMAS_LIST = [
                         "timeout": {
                             "type": ["number", "null"],
                             "exclusiveMinimum": 0,
-                            "description": "Timeout in seconds (default: 300); null disables the timeout",
+                            "description": f"Timeout in seconds (default: {EXEC_DEFAULT_TIMEOUT_SECONDS}); null disables the timeout",
                         },
                     },
                     "required": ["command"],
@@ -283,8 +286,9 @@ _BUILTIN_TOOL_SCHEMAS_LIST = [
             "function": {
                 "name": "grep_files",
                 "description": (
-                    f"Search file contents using ripgrep regex (or literal string with fixed_strings=true). "
-                    f"Returns at most {MAX_GREP_MATCHES:,} matching lines with file path and line number "
+                    "Search file contents using ripgrep regex (or literal string with fixed_strings=true). "
+                    "Prefer this to exec_command with grep or rg. Respects .gitignore and "
+                    f"returns at most {MAX_GREP_MATCHES:,} matching lines with file path and line number "
                     "(each line clipped to 200 characters), or unique matching file paths when files_only=true."
                 ),
                 "parameters": {
@@ -292,7 +296,7 @@ _BUILTIN_TOOL_SCHEMAS_LIST = [
                     "properties": {
                         "pattern": {"type": "string", "description": "Regex pattern (or literal text when fixed_strings=true) to search for"},
                         "path": {"type": "string", "description": "File or directory to search (default: current directory)"},
-                        "file_glob": {"type": "string", "description": "Filename filter, e.g. '*.py' or '*.ts'"},
+                        "file_glob": {"type": "string", "description": "Filename filter, e.g. '*.py', '*.ts', or '*.{py,md}'"},
                         "case_insensitive": {"type": "boolean", "description": "Case-insensitive search (default: false)"},
                         "files_only": {"type": "boolean", "description": "Return only unique matching file paths instead of matching lines (default: false)"},
                         "context_lines": {

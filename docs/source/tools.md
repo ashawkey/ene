@@ -10,7 +10,7 @@ Built-in tools (availability depends on the model and persona):
 | `edit_file` | Surgical text replacement in files (whitespace-tolerant match) |
 | `multi_edit` | Apply an ordered batch of edits to one file atomically (all-or-nothing) |
 | `ls` | List a directory's immediate contents (gitignore-aware) |
-| `exec_command` | Run foreground shell commands with real-time streaming output |
+| `exec_command` | Run foreground shell commands with real-time streaming output (120-second default timeout, configurable) |
 | `glob_files` | Find files matching a glob pattern (gitignore-aware) |
 | `grep_files` | Search file contents using ripgrep regex or literal strings (`files_only`, `context_lines`, `fixed_strings`; gitignore-aware) |
 | `web_search` | Search the web via DuckDuckGo |

@@ -10,6 +10,7 @@ MAX_STREAMING_BUFFER_CHARS = 1_000_000
 MAX_EXEC_ARTIFACT_BYTES = 100 * 1024 * 1024
 MAX_PROCESS_LOG_BYTES = 100 * 1024 * 1024
 MAX_PROCESS_LOG_TAIL_CHARS = MAX_TOOL_OUTPUT_CHARS
+EXEC_DEFAULT_TIMEOUT_SECONDS = 120
 EXEC_READER_JOIN_TIMEOUT = 5
 # Once the shell has exited its pipe holds at most one buffer of output, so a
 # reader still blocked after this grace period is held open by a background
