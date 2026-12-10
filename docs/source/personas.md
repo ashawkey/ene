@@ -12,7 +12,7 @@ Discovery order (first match wins):
 |---------|-------|---------|
 | `coder` | all | The default coding agent (project-aware, full tool access) |
 | `chat` | `web_search`, `web_fetch` | General chatbot without file/shell access |
-| `explorer` | read-only file/search and skill tools | Read-only codebase research and analysis |
+| `explorer` | read-only file/search and skill tools (no shell) | Read-only codebase research; cannot read git history or diffs or run tests |
 | `reviewer` | selected file, shell, web, and skill tools | Evidence-grounded academic paper reviewer |
 | `orchestrator` | `read_file`, `subagent`, `stop_subagent`, `load_skill`, `update_plan`, `ask_user` | Delegate one bounded implementation/review task to fresh background subagents until independent review passes |
 

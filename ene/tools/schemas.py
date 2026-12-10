@@ -483,7 +483,8 @@ _BUILTIN_TOOL_SCHEMAS_LIST = [
                         "type": "string",
                         "description": (
                             "Persona name for a new subagent (default: 'coder'; use "
-                            "'explorer' for read-only codebase research)"
+                            "'explorer' for read-only file research without shell, git, "
+                            "or tests)"
                         ),
                     },
                     "background": {
