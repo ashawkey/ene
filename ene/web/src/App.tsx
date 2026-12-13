@@ -63,6 +63,9 @@ export default function App() {
   const [sound, setSound] = useState(loadSound)
   const soundRef = useRef(sound)
   soundRef.current = sound
+  const onQuestion = useCallback(() => {
+    if (soundRef.current) playChime('question')
+  }, [])
   const searchRef = useRef<HTMLInputElement>(null)
   const previousStates = useRef(new Map<string, string>())
   const listSignature = useRef('')
@@ -134,16 +137,19 @@ export default function App() {
       const list = pendingOrder.current ? sortByOrder(received, pendingOrder.current) : received
       // A session that finishes while not in view gets an unread marker.
       const finished: string[] = []
+      let chime = false
       for (const session of list) {
         const before = previousStates.current.get(session.id)
         if (before === 'working' && session.state !== 'working' &&
           (session.id !== activeRef.current || document.visibilityState === 'hidden')) {
           finished.push(session.id)
+          // Web panes chime on the live question itself, not this summary.
+          if (session.state !== 'input' || session.attached_by !== 'web') chime = true
         }
       }
       previousStates.current = new Map(list.map((session) => [session.id, session.state]))
       // One chime per update, however many sessions finished together.
-      if (finished.length && soundRef.current) playChime()
+      if (chime && soundRef.current) playChime()
       setUnread((current) => {
         const alive = new Set(list.map((session) => session.id))
         const next = new Set([...current, ...finished].filter((id) => alive.has(id)))
@@ -349,6 +355,7 @@ export default function App() {
             onDetach={() => detach(session.id)}
             detaching={busyId === session.id}
             onGone={() => updateSessions((current) => current.map((item) => (item.id === session.id ? { ...item, attached_by: '' } : item)))}
+            onQuestion={onQuestion}
             onMenu={() => setSidebarOpen(true)}
             findOpen={findOpen}
             onFindOpen={setFindOpen}

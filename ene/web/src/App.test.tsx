@@ -3,6 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import App from './App'
 import { gitBranch } from './lib/api'
+import { playChime } from './lib/chime'
+
+vi.mock('./lib/chime', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./lib/chime')>()),
+  playChime: vi.fn(),
+}))
 
 vi.mock('./lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./lib/api')>()),
@@ -69,6 +75,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
+  vi.mocked(playChime).mockClear()
 })
 
 describe('App', () => {
@@ -126,6 +133,38 @@ describe('App', () => {
     fireEvent.click(options.getByRole('button', { name: 'Regex (Alt+R)' }))
     expect(find.queryByText('Invalid')).not.toBeInTheDocument()
   })
+  it.each(['visible', 'hidden'] as const)('plays only the question chime in a %s tab and respects mute', async (tabState) => {
+    window.localStorage.removeItem('ene.sound')
+    signIn()
+    visibility = tabState
+    const pane = FakeSocket.all.find((socket) => socket.url.includes('session=s1'))!
+    const question = (seq: number) => ({
+      type: 'prompt_open', seq,
+      data: { id: `q${seq}`, kind: 'choice', message: 'Which?', choices: [], default: '', options: [{ label: 'A' }, { label: 'B' }] },
+    })
+    await act(async () => {
+      pane.open()
+      pane.push({ type: 'state', session: 's1', stream_id: 'x', latest_seq: 2, replay_from: 1, prompt: null })
+      pane.push(question(1))
+      pane.push({ type: 'prompt_resolved', seq: 2, data: { id: 'q1' } })
+    })
+    expect(playChime).not.toHaveBeenCalled()
+
+    act(() => {
+      control().push({ type: 'sessions', sessions: [session('input')] })
+      pane.push(question(3))
+      pane.push(question(3))
+    })
+    expect(playChime).toHaveBeenCalledExactlyOnceWith('question')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sound: on' }))
+    act(() => {
+      pane.push({ type: 'prompt_resolved', seq: 4, data: { id: 'q3' } })
+      pane.push(question(5))
+    })
+    expect(playChime).toHaveBeenCalledTimes(1)
+  })
+
   it('marks the session in view read when the tab is shown again', () => {
     signIn('working')
     visibility = 'hidden'

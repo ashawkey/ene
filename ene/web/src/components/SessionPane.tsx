@@ -51,6 +51,7 @@ export function SessionPane({
   onDetach,
   detaching,
   onGone,
+  onQuestion,
   onMenu,
   findOpen,
   onFindOpen,
@@ -64,11 +65,12 @@ export function SessionPane({
   onDetach: () => void
   detaching: boolean
   onGone: () => void
+  onQuestion: () => void
   onMenu: () => void
   findOpen: boolean
   onFindOpen: (open: boolean) => void
 }) {
-  const session = useSession(summary.id, onGone, active)
+  const session = useSession(summary.id, onGone, active, onQuestion)
   const { view } = session
   const connected = session.status === 'open'
   const timeline = useRef<TimelineHandle | null>(null)

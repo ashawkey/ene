@@ -1,13 +1,18 @@
 import { store } from './storage'
 
-/** Notification sound played when a session finishes out of view. */
+/** Notification sounds for completed work and new questions. */
 
 const KEY = 'ene.sound'
 const VOLUME = 0.6
 
 // Wind chime: four airy strikes, loosely staggered, each with a faint
 // inharmonic overtone (free-bar ratio 2.76) that fades sooner.
-const STRIKES: Array<[frequency: number, offset: number]> = [[1760, 0], [2217, 0.11], [1976, 0.26], [2637, 0.38]]
+type Strike = [frequency: number, offset: number]
+const STRIKES: Record<'finished' | 'question', Strike[]> = {
+  finished: [[1760, 0], [2217, 0.11], [1976, 0.26], [2637, 0.38]],
+  // Two lower, rising notes distinguish a question from completed work.
+  question: [[880, 0], [1319, 0.16]],
+}
 const DURATION = 1.4
 const PEAK = 0.18
 const PARTIALS: Array<[ratio: number, level: number, decay: number]> = [[1, 1, 1], [2.76, 0.15, 0.4]]
@@ -55,7 +60,7 @@ export function armChime(): () => void {
   return remove
 }
 
-export function playChime() {
+export function playChime(kind: keyof typeof STRIKES = 'finished') {
   const ctx = audio()
   if (!ctx) return
   if (ctx.state === 'suspended') void ctx.resume().catch(() => {})
@@ -64,7 +69,7 @@ export function playChime() {
     const master = ctx.createGain()
     master.gain.value = VOLUME
     master.connect(ctx.destination)
-    for (const [frequency, offset] of STRIKES) {
+    for (const [frequency, offset] of STRIKES[kind]) {
       for (const [ratio, level, decay] of PARTIALS) {
         const osc = ctx.createOscillator()
         const envelope = ctx.createGain()

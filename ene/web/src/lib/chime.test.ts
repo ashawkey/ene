@@ -48,8 +48,12 @@ describe('chime', () => {
     expect(() => playChime()).not.toThrow()
   })
 
-  it('schedules the wind chime strikes', async () => {
+  it.each([
+    ['finished', [1760, 2217, 1976, 2637]],
+    ['question', [880, 1319]],
+  ] as const)('schedules the %s chime strikes', async (kind, fundamentals) => {
     const started: number[] = []
+    const frequencies: number[] = []
     const param = () => ({ value: 0, setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() })
     const node = () => ({ gain: param(), connect: vi.fn((next) => next) })
     class FakeContext {
@@ -61,15 +65,17 @@ describe('chime', () => {
       createOscillator = () => ({
         ...node(),
         type: '',
-        frequency: param(),
+        frequency: { setValueAtTime: (frequency: number) => frequencies.push(frequency) },
         start: (at: number) => started.push(at),
         stop: vi.fn(),
       })
     }
     vi.stubGlobal('AudioContext', FakeContext)
     const { playChime } = await import('./chime')
-    playChime()
-    // Four strikes, each a fundamental plus one overtone.
-    expect(started).toHaveLength(8)
+    if (kind === 'finished') playChime()
+    else playChime(kind)
+    // Each strike schedules a fundamental plus one overtone.
+    expect(started).toHaveLength(fundamentals.length * 2)
+    expect(frequencies.filter((_, index) => index % 2 === 0)).toEqual(fundamentals)
   })
 })

@@ -170,7 +170,7 @@ export function Sidebar({
   onReorder: (ids: string[]) => void
   onNew: () => void
   onTheme: () => void
-  /** Chime when a session finishes out of view. */
+  /** Play notification sounds for completed work and new questions. */
   sound: boolean
   onSound: () => void
   onLogout: () => void

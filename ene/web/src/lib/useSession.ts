@@ -28,7 +28,7 @@ const BATCHED = new Set<string>(['assistant_delta', 'thinking_delta', 'thinking_
  * agent before the drop is not delivered twice. A rejection puts the text back
  * into the composer instead of losing it.
  */
-export function useSession(sessionId: string, onGone: () => void, visible = true) {
+export function useSession(sessionId: string, onGone: () => void, visible = true, onQuestion?: () => void) {
   const [view, setView] = useState<SessionView>(initialView)
   const viewRef = useRef(view)
   const [draft, setDraftState] = useState(() => store.get(draftKey(sessionId)) ?? '')
@@ -42,6 +42,8 @@ export function useSession(sessionId: string, onGone: () => void, visible = true
   // Largest frame the hub accepts (from the state frame); a bigger one would
   // close the socket, and an outbox entry would then be re-sent forever.
   const frameLimit = useRef(Infinity)
+  // The state frame marks the end of replay; only live questions make sound.
+  const replayThrough = useRef(Infinity)
 
   const setDraft = useCallback((text: string) => {
     draftRef.current = text
@@ -157,10 +159,14 @@ export function useSession(sessionId: string, onGone: () => void, visible = true
     if (message.type === 'state') {
       if (typeof raw.csrf === 'string') setCsrf(raw.csrf)
       if (typeof raw.max_frame_bytes === 'number') frameLimit.current = raw.max_frame_bytes
+      if (typeof raw.latest_seq === 'number') replayThrough.current = raw.latest_seq
     }
     const [next, signals] = reduce(viewRef.current, message)
     if (next !== viewRef.current) {
+      const newQuestion = message.type === 'prompt_open' && typeof message.seq === 'number' &&
+        message.seq > replayThrough.current && next.prompt && next.prompt.id !== viewRef.current.prompt?.id
       viewRef.current = next
+      if (newQuestion) onQuestion?.()
       if (!visibleRef.current) {
         // Rendered when the pane is shown again.
       } else if (!BATCHED.has(message.type)) commit()
@@ -172,7 +178,7 @@ export function useSession(sessionId: string, onGone: () => void, visible = true
       }
     }
     if (signals.length) handleSignals(signals)
-  }, [commit, handleSignals])
+  }, [commit, handleSignals, onQuestion])
 
   const socket = useSocket({
     url: () => {
