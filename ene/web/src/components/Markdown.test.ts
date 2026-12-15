@@ -25,4 +25,13 @@ describe('splitBlocks', () => {
     const after = splitBlocks('A\n\nB more\n\nC')
     expect(after[0]).toBe(before[0])
   })
+
+  it('keeps $$ display math blocks with blank lines together', () => {
+    const text = 'Intro\n\n$$\na = 1\n\nb = 2\n$$\n\nAfter'
+    expect(splitBlocks(text)).toEqual(['Intro', '$$\na = 1\n\nb = 2\n$$', 'After'])
+  })
+
+  it('does not treat single-line $$...$$ as an unclosed block fence', () => {
+    expect(splitBlocks('$$a = 1$$\n\nNext')).toEqual(['$$a = 1$$', 'Next'])
+  })
 })

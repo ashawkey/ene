@@ -1,15 +1,19 @@
+import 'katex/dist/katex.min.css'
 import { Check, Copy } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import type { ReactNode } from 'react'
+import type { ComponentProps, ReactNode } from 'react'
 import { createContext, memo, useContext, useMemo, useState } from 'react'
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
 import type { Components } from 'react-markdown'
+import rehypeKatex from 'rehype-katex'
 import remarkGfm from 'remark-gfm'
+import remarkMath from 'remark-math'
 
 import { rawFileUrl } from '../lib/api'
 import { useFileExists } from '../lib/fileExists'
 import { highlight } from '../lib/highlight'
 import { fileTarget, isExternalHref, isWebUrl, remarkLinks } from '../lib/links'
+import { preprocessMath, remarkDisplayDoubleDollar } from '../lib/math'
 import { copyText } from './ui'
 
 /** *text* may be a function, to build large text only when copied. */
@@ -142,11 +146,12 @@ const components: Components = {
 }
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})/
+const MATH_FENCE = /^ {0,3}(\${2,})[ \t]*$/
 
 /**
  * Split Markdown at blank lines between top-level blocks (never inside a
- * fenced code block, nor before an indented continuation line). Earlier
- * blocks of a growing text come out byte-identical, so they can be memoized.
+ * fenced code or `$$` math block, nor before an indented continuation line).
+ * Earlier blocks of a growing text come out byte-identical, so they can be memoized.
  */
 export function splitBlocks(text: string): string[] {
   const lines = text.split('\n')
@@ -156,9 +161,15 @@ export function splitBlocks(text: string): string[] {
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index]
     const marker = FENCE.exec(line)?.[1]
-    if (marker) {
+    if (marker && (fence === null || fence[0] !== '$')) {
       if (fence === null) fence = marker
       else if (marker[0] === fence[0] && marker.length >= fence.length && !line.trim().slice(marker.length)) fence = null
+      continue
+    }
+    const mathMarker = MATH_FENCE.exec(line)?.[1]
+    if (mathMarker && (fence === null || fence[0] === '$')) {
+      if (fence === null) fence = mathMarker
+      else if (mathMarker.length >= fence.length) fence = null
       continue
     }
     if (fence !== null || line.trim() !== '' || index === start) continue
@@ -171,12 +182,27 @@ export function splitBlocks(text: string): string[] {
   return blocks
 }
 
-const REMARK_PLUGINS = [remarkGfm, remarkLinks]
+const REMARK_PLUGINS: ComponentProps<typeof ReactMarkdown>['remarkPlugins'] = [
+  remarkGfm,
+  remarkMath,
+  remarkDisplayDoubleDollar,
+  remarkLinks,
+]
+const REHYPE_PLUGINS: ComponentProps<typeof ReactMarkdown>['rehypePlugins'] = [
+  [rehypeKatex, { strict: false, trust: false }],
+]
 
 const MarkdownBlock = memo(function MarkdownBlock({ text }: { text: string }) {
+  const source = useMemo(() => preprocessMath(text), [text])
   return (
-    <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components} urlTransform={urlTransform} skipHtml>
-      {text}
+    <ReactMarkdown
+      remarkPlugins={REMARK_PLUGINS}
+      rehypePlugins={REHYPE_PLUGINS}
+      components={components}
+      urlTransform={urlTransform}
+      skipHtml
+    >
+      {source}
     </ReactMarkdown>
   )
 })

@@ -719,6 +719,9 @@ button.chip:hover { color: var(--text); background: var(--hover); }
 .markdown table { border-collapse: collapse; font-size: 13px; }
 .markdown th, .markdown td { padding: 5px 10px; border: 1px solid var(--line); text-align: left; }
 .markdown th { background: var(--hover); }
+.markdown .katex { font-size: 1.05em; }
+.markdown .katex-display { overflow-x: auto; overflow-y: hidden; margin: 0.65em 0; padding: 2px 0; }
+.markdown .katex-display > .katex { white-space: nowrap; }
 .md-img { color: var(--text-3); }
 .md-image { display: inline-block; vertical-align: top; max-width: 100%; padding: 0; margin: 2px 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: repeating-conic-gradient(var(--hover) 0% 25%, transparent 0% 50%) 50% / 16px 16px; }
 button.md-image { cursor: zoom-in; }

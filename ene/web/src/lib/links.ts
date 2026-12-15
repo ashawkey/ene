@@ -108,8 +108,8 @@ export function splitLinks(text: string): TextPiece[] {
 
 type MdNode = { type: string; value?: string; url?: string; children?: MdNode[]; data?: Record<string, unknown> }
 
-// Inside these, text is already a link, or is code handled by the renderer.
-const SKIP = new Set(['link', 'linkReference', 'definition', 'code', 'inlineCode', 'html'])
+// Inside these, text is already a link, or is code/math handled by the renderer.
+const SKIP = new Set(['link', 'linkReference', 'definition', 'code', 'inlineCode', 'html', 'math', 'inlineMath'])
 
 /** Remark plugin: turn URLs and file paths in plain text into link nodes. */
 export function remarkLinks() {
