@@ -1,6 +1,6 @@
 <p align="center">
   <picture>
-    <img alt="Ene logo" src="docs/public/favicon.svg" width="84">
+    <img alt="Ene logo" src="https://raw.githubusercontent.com/ashawkey/ene/main/docs/public/favicon.svg" width="84">
   </picture>
   <br>
   <strong>Ene</strong>
@@ -18,9 +18,9 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/source/assets/webui-overview-dark.webp">
-    <source media="(prefers-color-scheme: light)" srcset="docs/source/assets/webui-overview-light.webp">
-    <img alt="Ene Web UI showing multi-session sidebar, inline diffs, live task plan, round metrics, and Git workspace inspector" src="docs/source/assets/webui-overview-light.webp" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ashawkey/ene/main/docs/source/assets/webui-overview-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/ashawkey/ene/main/docs/source/assets/webui-overview-light.webp">
+    <img alt="Ene Web UI showing multi-session sidebar, inline diffs, live task plan, round metrics, and Git workspace inspector" src="https://raw.githubusercontent.com/ashawkey/ene/main/docs/source/assets/webui-overview-light.webp" width="100%">
   </picture>
   <sub><code>ene hub</code> — manage live sessions from any browser with inline diffs, Git-aware file browsing, interactive terminals, and per-round telemetry.</sub>
 </p>
