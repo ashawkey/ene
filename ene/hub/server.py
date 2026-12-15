@@ -49,12 +49,26 @@ from ene.live import (
     LiveBusyError,
     LiveError,
     _atomic_write,
+    find_conversation,
     kill_session,
     list_records,
     merge_indicator_update,
     start_session,
 )
 from ene.plan import normalize_plan
+from ene.starred import (
+    StarredError,
+    build_resume_launch,
+    canonical_workspace,
+    describe_starred,
+    list_starred,
+    star_from_record,
+    star_session,
+    starred_stat,
+    sync_starred_metadata,
+    unstar_session,
+    validate_conversation_id,
+)
 from ene.terminal import AtFileCompleter
 from ene.utils.io import EventHub
 from ene.utils.persistence import atomic_write_json
@@ -639,6 +653,10 @@ class Hub:
         # Last polled snapshot of every live session on this machine, attached
         # by this hub or not.
         self._records: list[dict] = []
+        # Global starred-session index snapshot and stat marker, kept in sync
+        # with ~/.ene/starred.json by the registry poller and mutations.
+        self._starred: list[dict] = []
+        self._starred_stat: tuple[int, int] | None = None
         self._poll_stop = threading.Event()
         self._poll_thread: threading.Thread | None = None
         # Serializes attach/detach so two concurrent browser requests cannot
@@ -719,6 +737,11 @@ class Hub:
             attached = {sid: s.summary() for sid, s in self._sessions.items()}
             records = list(self._records)
             order = list(self._order)
+            starred = list(self._starred)
+        starred_set = {
+            (item.get("workspace", ""), item.get("conversation_id", ""))
+            for item in starred
+        }
         listing: list[dict] = []
         seen: set[str] = set()
         for record in records:
@@ -729,22 +752,28 @@ class Hub:
                 # Keep the record's workspace, which the worker owns. The
                 # model follows live `model_changed` events, which arrive
                 # before the next registry poll.
+                cwd = record.get("workspace", summary["cwd"])
+                cid = summary.get("conversation_id", "") or record.get("conversation_id", "")
                 summary = {
                     **summary,
-                    "cwd": record.get("workspace", summary["cwd"]),
+                    "cwd": cwd,
+                    "conversation_id": cid,
                     "model": summary["model"] or record.get("model", ""),
+                    "starred": (cwd, cid) in starred_set,
                 }
                 listing.append(summary)
                 continue
             name = record.get("name") or runtime_id[:8]
+            cwd = record.get("workspace", "")
+            cid = record.get("conversation_id", "")
             listing.append({
                 "id": runtime_id,
                 "title": name,
                 "name": record.get("name", ""),
-                "cwd": record.get("workspace", ""),
+                "cwd": cwd,
                 "model": record.get("model", ""),
                 "host": "",
-                "conversation_id": record.get("conversation_id", ""),
+                "conversation_id": cid,
                 "preview": str(record.get("last_user_message", ""))[:PREVIEW_LIMIT],
                 "attached_by": (
                     record.get("attached_by", "terminal")
@@ -754,17 +783,84 @@ class Hub:
                 "state": _record_state(record),
                 "watchers": _count(record.get("watchers")),
                 "background": _count(record.get("background")),
+                "starred": (cwd, cid) in starred_set,
             })
         # A session attached by this hub is authoritative even if the poll
         # snapshot predates it.
         for runtime_id, summary in attached.items():
             if runtime_id not in seen:
-                listing.append(summary)
+                cwd = summary.get("cwd", "")
+                cid = summary.get("conversation_id", "")
+                listing.append({**summary, "starred": (cwd, cid) in starred_set})
         # Arranged sessions first, in their saved order; the rest keep
         # registry (creation) order after them.
         rank = {runtime_id: index for index, runtime_id in enumerate(order)}
         listing.sort(key=lambda item: rank.get(item["id"], len(rank)))
         return listing
+
+    def _starred_list(self) -> list[dict]:
+        """Stopped starred sessions, newest starred first.
+
+        Live starred sessions stay in their regular live group with a star
+        marker rather than being listed twice.
+        """
+        with self._registry_lock:
+            starred = list(self._starred)
+            records = list(self._records)
+            attached = list(self._sessions.values())
+        live_keys: set[tuple[str, str]] = set()
+        for record in records:
+            ws = record.get("workspace", "")
+            cid = record.get("conversation_id", "")
+            if ws and cid:
+                live_keys.add((ws, cid))
+        for session in attached:
+            ws = str(session.meta.get("cwd", ""))
+            cid = str(session.meta.get("conversation_id", ""))
+            if ws and cid:
+                live_keys.add((ws, cid))
+        return [
+            {
+                "workspace": item["workspace"],
+                "conversation_id": item["conversation_id"],
+                "name": item.get("name", ""),
+                "model": item.get("model", ""),
+                "persona": item.get("persona", ""),
+                "reasoning_effort": item.get("reasoning_effort", ""),
+                "starred_at": item.get("starred_at", 0.0),
+                "updated_at": item.get("updated_at", 0.0),
+                "preview": item.get("preview", ""),
+                "available": bool(item.get("available")),
+            }
+            for item in starred
+            if (item["workspace"], item["conversation_id"]) not in live_keys
+        ]
+
+    def _summary_with_starred(self, summary: dict) -> dict:
+        with self._registry_lock:
+            starred_set = {
+                (item.get("workspace", ""), item.get("conversation_id", ""))
+                for item in self._starred
+            }
+        key = (summary.get("cwd", ""), summary.get("conversation_id", ""))
+        return {**summary, "starred": key in starred_set}
+
+    def _refresh_starred(self, *, force: bool = False) -> bool:
+        """Reload the starred-session cache when ``starred.json`` changed."""
+        stat = starred_stat()
+        with self._registry_lock:
+            same = stat == self._starred_stat
+        if not force and same:
+            return False
+        try:
+            entries = describe_starred()
+        except Exception:
+            return False
+        with self._registry_lock:
+            changed = entries != self._starred or stat != self._starred_stat
+            self._starred = entries
+            self._starred_stat = stat
+        return changed
 
     def reorder_sessions(self, ids: list[str]) -> None:
         """Put ``ids`` first in the shared order and save it.
@@ -796,7 +892,9 @@ class Hub:
         with self._registry_lock:
             changed = _registry_digest(records) != _registry_digest(self._records)
             self._records = records
-        if changed:
+            has_starred = bool(self._starred)
+        starred_changed = self._refresh_starred(force=changed and has_starred)
+        if changed or starred_changed:
             self._notify_control()
         return records
 
@@ -944,6 +1042,96 @@ class Hub:
         self.refresh_records()
         return self.attach_session(str(record["runtime_id"]))
 
+    def star_live_or_conversation(
+        self,
+        *,
+        runtime_id: str = "",
+        workspace: str = "",
+        conversation_id: str = "",
+    ) -> None:
+        """Star a live session (by runtime ID) or a persisted conversation."""
+        if runtime_id:
+            with self._registry_lock:
+                session = self._sessions.get(runtime_id)
+                record = next(
+                    (r for r in self._records if str(r.get("runtime_id", "")) == runtime_id),
+                    None,
+                )
+            if record is not None:
+                star_from_record(record)
+            elif session is not None:
+                ws = str(session.meta.get("cwd", ""))
+                cid = str(session.meta.get("conversation_id", ""))
+                if not ws or not cid:
+                    raise StarredError("Session has no persisted conversation to star yet")
+                star_session(
+                    workspace=ws,
+                    conversation_id=cid,
+                    name=str(session.meta.get("name", "")),
+                    model=str(session.meta.get("model", "")),
+                )
+            else:
+                raise LiveError(f"Live session not found: {runtime_id}")
+        else:
+            star_session(workspace=workspace, conversation_id=conversation_id)
+        self._refresh_starred(force=True)
+        self._notify_control()
+
+    def unstar_live_or_conversation(
+        self,
+        *,
+        runtime_id: str = "",
+        workspace: str = "",
+        conversation_id: str = "",
+    ) -> bool:
+        """Unstar a live session (by runtime ID) or a persisted conversation."""
+        if runtime_id:
+            with self._registry_lock:
+                session = self._sessions.get(runtime_id)
+                record = next(
+                    (r for r in self._records if str(r.get("runtime_id", "")) == runtime_id),
+                    None,
+                )
+            if record is not None:
+                workspace = str(record.get("workspace", ""))
+                conversation_id = str(record.get("conversation_id", ""))
+            elif session is not None:
+                workspace = str(session.meta.get("cwd", ""))
+                conversation_id = str(session.meta.get("conversation_id", ""))
+            else:
+                raise LiveError(f"Live session not found: {runtime_id}")
+        removed = unstar_session(workspace, conversation_id)
+        self._refresh_starred(force=True)
+        self._notify_control()
+        return removed
+
+    def resume_starred_session(self, workspace: str, conversation_id: str) -> RemoteSession:
+        """Start (or attach if already live) a starred session and attach the hub."""
+        ws = canonical_workspace(workspace)
+        cid = validate_conversation_id(conversation_id)
+        existing = find_conversation(ws, cid)
+        if existing is not None:
+            session = self.attach_session(str(existing["runtime_id"]))
+            self.warm_path_index(session)
+            return session
+        entry = next(
+            (
+                item
+                for item in list_starred()
+                if item["workspace"] == ws and item["conversation_id"] == cid
+            ),
+            None,
+        )
+        if entry is None:
+            raise StarredError("Starred session not found.")
+        name, launch_ws, options = build_resume_launch(entry)
+        record = start_session(name=name, workspace=launch_ws, options=options)
+        sync_starred_metadata(launch_ws, cid, resumed=True)
+        self.refresh_records()
+        session = self.attach_session(str(record["runtime_id"]))
+        self.warm_path_index(session)
+        return session
+
     def end_session(self, runtime_id: str) -> None:
         """Stop a live worker. Refuses one that a terminal currently owns."""
         with self._attach_lock:
@@ -1088,6 +1276,7 @@ class Hub:
                 for session in self._sessions.values():
                     session._loop = self._loop
                 self._order = order
+            self._refresh_starred(force=True)
             self._start_poller()
             try:
                 yield
@@ -1348,7 +1537,10 @@ class Hub:
         @app.get("/api/sessions")
         async def sessions(request: Request):
             require_login(request)
-            return {"sessions": self._session_list()}
+            return {
+                "sessions": self._session_list(),
+                "starred": self._starred_list(),
+            }
 
         @app.get("/api/fs")
         async def browse(request: Request, path: str = ""):
@@ -1559,7 +1751,7 @@ class Hub:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             except LiveError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
-            return {"session": session.summary()}
+            return {"session": self._summary_with_starred(session.summary())}
 
         @app.post("/api/sessions/order")
         async def reorder(request: Request):
@@ -1595,7 +1787,7 @@ class Hub:
                 raise HTTPException(status_code=404, detail=str(exc)) from exc
             # Off the loop: the hub lock may be held by a running completion.
             await loop.run_in_executor(None, self.warm_path_index, session)
-            return {"session": session.summary()}
+            return {"session": self._summary_with_starred(session.summary())}
 
         @app.post("/api/sessions/{session_id}/detach")
         async def detach(session_id: str, request: Request):
@@ -1621,6 +1813,90 @@ class Hub:
             except LiveError as exc:
                 raise HTTPException(status_code=404, detail=str(exc)) from exc
             return {"ok": True}
+
+        @app.post("/api/starred")
+        async def star(request: Request):
+            require_csrf(request)
+            body = await read_json_body(request, MAX_BODY_BYTES)
+            runtime_id = str(body.get("runtime_id", "")).strip()
+            workspace = str(body.get("workspace", "")).strip()
+            conversation_id = str(body.get("conversation_id", "")).strip()
+            if not runtime_id and not (workspace and conversation_id):
+                raise HTTPException(
+                    status_code=400,
+                    detail="A runtime_id or (workspace, conversation_id) is required.",
+                )
+            loop = asyncio.get_running_loop()
+            try:
+                await loop.run_in_executor(
+                    None,
+                    lambda: self.star_live_or_conversation(
+                        runtime_id=runtime_id,
+                        workspace=workspace,
+                        conversation_id=conversation_id,
+                    ),
+                )
+            except LiveError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except StarredError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            return {
+                "sessions": self._session_list(),
+                "starred": self._starred_list(),
+            }
+
+        @app.post("/api/starred/remove")
+        async def unstar(request: Request):
+            require_csrf(request)
+            body = await read_json_body(request, MAX_BODY_BYTES)
+            runtime_id = str(body.get("runtime_id", "")).strip()
+            workspace = str(body.get("workspace", "")).strip()
+            conversation_id = str(body.get("conversation_id", "")).strip()
+            if not runtime_id and not (workspace and conversation_id):
+                raise HTTPException(
+                    status_code=400,
+                    detail="A runtime_id or (workspace, conversation_id) is required.",
+                )
+            loop = asyncio.get_running_loop()
+            try:
+                await loop.run_in_executor(
+                    None,
+                    lambda: self.unstar_live_or_conversation(
+                        runtime_id=runtime_id,
+                        workspace=workspace,
+                        conversation_id=conversation_id,
+                    ),
+                )
+            except LiveError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except StarredError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            return {
+                "sessions": self._session_list(),
+                "starred": self._starred_list(),
+            }
+
+        @app.post("/api/starred/resume")
+        async def resume_starred(request: Request):
+            require_csrf(request)
+            body = await read_json_body(request, MAX_BODY_BYTES)
+            workspace = str(body.get("workspace", "")).strip()
+            conversation_id = str(body.get("conversation_id", "")).strip()
+            if not workspace or not conversation_id:
+                raise HTTPException(
+                    status_code=400,
+                    detail="workspace and conversation_id are required.",
+                )
+            loop = asyncio.get_running_loop()
+            try:
+                session = await loop.run_in_executor(
+                    None, self.resume_starred_session, workspace, conversation_id
+                )
+            except LiveBusyError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            except (StarredError, LiveError) as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            return {"session": self._summary_with_starred(session.summary())}
 
         # -- managed processes of an attached session -----------------------
 
@@ -2150,6 +2426,7 @@ class Hub:
             "csrf": csrf,
             "host": self.hostname,
             "sessions": self._session_list(),
+            "starred": self._starred_list(),
         })
         seq = self._control.latest_seq
 
@@ -2163,6 +2440,7 @@ class Hub:
                     await websocket.send_json({
                         "type": "sessions",
                         "sessions": self._session_list(),
+                        "starred": self._starred_list(),
                     })
                     # One-shot hints after the list that contains their target.
                     for event in events:

@@ -2,16 +2,35 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { createRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { SessionSummary } from '../lib/protocol'
+import type { SessionSummary, StarredSession } from '../lib/protocol'
 import { Sidebar } from './Sidebar'
 
 const session = (id: string, attached_by: string): SessionSummary => ({
-  id, title: '', name: `proj-${id}`, cwd: `/work/${id}`, model: 'fast', host: 'box', conversation_id: '', preview: '', attached_by, state: 'done',
+  id, title: '', name: `proj-${id}`, cwd: `/work/${id}`, model: 'fast', host: 'box', conversation_id: `conv-${id}`, preview: '', attached_by, state: 'done',
 })
 
-function renderSidebar(sessions: SessionSummary[], Component = Sidebar) {
+const starredItem = (id: string, overrides: Partial<StarredSession> = {}): StarredSession => ({
+  workspace: `/work/${id}`,
+  conversation_id: `conv-${id}`,
+  name: `saved-${id}`,
+  model: 'fast',
+  persona: '',
+  reasoning_effort: '',
+  starred_at: 100,
+  updated_at: 100,
+  preview: 'host web',
+  available: true,
+  ...overrides,
+})
+
+function renderSidebar(
+  sessions: SessionSummary[],
+  Component = Sidebar,
+  starred: StarredSession[] = [],
+) {
   const props = {
     sessions,
+    starred,
     host: 'box',
     activeId: null,
     unread: new Set<string>(),
@@ -28,6 +47,9 @@ function renderSidebar(sessions: SessionSummary[], Component = Sidebar) {
     onDetach: vi.fn(),
     onEnd: vi.fn(),
     onReorder: vi.fn(),
+    onToggleStar: vi.fn(),
+    onResumeStarred: vi.fn(),
+    onUnstar: vi.fn(),
     onNew: vi.fn(),
     onTheme: vi.fn(),
     sound: false,
@@ -212,5 +234,47 @@ describe('session search', () => {
     expect(document.querySelector('.session-title')?.textContent).toBe('my-session')
     expect(document.querySelector('.session-sub')?.textContent).toBe('repo')
     expect(screen.queryByText('last user message')).not.toBeInTheDocument()
+  })
+})
+
+describe('starred sessions', () => {
+  it('renders stopped starred sessions after In a terminal and resumes on click', () => {
+    const stopped = starredItem('web')
+    const props = renderSidebar(
+      [session('w', 'web'), session('t', 'terminal')],
+      Sidebar,
+      [stopped],
+    )
+    const headings = [...document.querySelectorAll('.session-groups h3')].map((el) => el.childNodes[0]?.textContent)
+    expect(headings).toEqual(['Open here', 'In a terminal', 'Starred'])
+
+    fireEvent.click(screen.getByText('saved-web'))
+    expect(props.onResumeStarred).toHaveBeenCalledExactlyOnceWith(stopped)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Unstar session' }))
+    expect(props.onUnstar).toHaveBeenCalledExactlyOnceWith(stopped)
+  })
+
+  it('disables resuming unavailable starred sessions while allowing unstar', () => {
+    const missing = starredItem('gone', { available: false })
+    const props = renderSidebar([], Sidebar, [missing])
+    const mainBtn = screen.getByText('saved-gone').closest('button') as HTMLButtonElement
+    expect(mainBtn).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Unstar session' }))
+    expect(props.onUnstar).toHaveBeenCalledExactlyOnceWith(missing)
+  })
+
+  it('allows starring live sessions including terminal-owned ones', () => {
+    const termSession = session('t', 'terminal')
+    const props = renderSidebar([termSession])
+    fireEvent.click(screen.getByRole('button', { name: 'Star session' }))
+    expect(props.onToggleStar).toHaveBeenCalledExactlyOnceWith(termSession)
+  })
+
+  it('resumes the first available starred match on Enter when no live session matches', () => {
+    const stopped = starredItem('site')
+    const props = renderSidebar([session('a', 'web')], Sidebar, [stopped])
+    search('saved-site')
+    expect(props.onResumeStarred).toHaveBeenCalledExactlyOnceWith(stopped)
   })
 })

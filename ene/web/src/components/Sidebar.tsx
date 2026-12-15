@@ -1,10 +1,10 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
-import { Bell, BellOff, Link2, LogOut, Moon, Monitor, PanelLeftClose, PanelLeftOpen, Plus, Power, Search, Sun, SunMoon, Terminal, Unlink, X } from 'lucide-react'
+import { AlertTriangle, Bell, BellOff, Link2, LogOut, Moon, Monitor, PanelLeftClose, PanelLeftOpen, Play, Plus, Power, Search, Star, StarOff, Sun, SunMoon, Terminal, Unlink, X } from 'lucide-react'
 import type { HTMLAttributes, PointerEvent, RefObject } from 'react'
 
 import { basename, sessionTitle } from '../lib/format'
 import { MOD_KEY } from '../lib/platform'
-import type { SessionSummary } from '../lib/protocol'
+import type { SessionSummary, StarredSession } from '../lib/protocol'
 import { moveWithinGroup } from '../lib/sessionOrder'
 import type { LinkStatus } from '../lib/socket'
 import type { ThemeChoice } from '../lib/theme'
@@ -20,9 +20,18 @@ const DRAG_THRESHOLD = 4
 /** A row drag in progress: `gap` is the insertion point (0..rows) within the group. */
 type Drag = { group: number; from: number; gap: number }
 
+export const starredId = (item: Pick<StarredSession, 'workspace' | 'conversation_id'>) =>
+  `starred:${item.workspace}\0${item.conversation_id}`
+
 function matches(session: SessionSummary, needle: string) {
   if (!needle) return true
   return [session.name, session.title, session.preview, session.cwd, session.model]
+    .some((value) => value?.toLowerCase().includes(needle))
+}
+
+function matchesStarred(item: StarredSession, needle: string) {
+  if (!needle) return true
+  return [item.name, item.conversation_id, item.workspace, item.model, item.preview]
     .some((value) => value?.toLowerCase().includes(needle))
 }
 
@@ -35,6 +44,7 @@ function SessionRow({
   onAttach,
   onDetach,
   onEnd,
+  onToggleStar,
   onMove,
   rowClass = '',
   rowProps,
@@ -47,6 +57,7 @@ function SessionRow({
   onAttach: () => void
   onDetach: () => void
   onEnd: () => void
+  onToggleStar?: () => void
   /** Move the row one place up (-1) or down (1) in its group; absent when it cannot move. */
   onMove?: (delta: number) => void
   rowClass?: string
@@ -89,6 +100,17 @@ function SessionRow({
           {tasks ? <span className="pill-mini" data-tip="Background processes">{tasks}</span> : null}
         </span>
       </button>
+      {onToggleStar && session.conversation_id ? (
+        <IconButton
+          icon={Star}
+          size="sm"
+          className={`row-action star-btn ${session.starred ? 'starred' : ''}`}
+          label={session.starred ? 'Unstar session' : 'Star session'}
+          active={Boolean(session.starred)}
+          disabled={busy}
+          onClick={onToggleStar}
+        />
+      ) : null}
       {owned ? (
         <IconButton
           icon={Unlink}
@@ -124,8 +146,60 @@ function SessionRow({
   )
 }
 
+function StarredRow({
+  item,
+  busy,
+  onResume,
+  onUnstar,
+}: {
+  item: StarredSession
+  busy: boolean
+  onResume: () => void
+  onUnstar: () => void
+}) {
+  const title = item.name || item.conversation_id.slice(0, 12)
+  const tip = item.available
+    ? `${item.workspace}${item.preview ? ` · ${item.preview}` : ''} · Click to resume`
+    : `Saved history not found in ${item.workspace}`
+  return (
+    <div className={`session-row starred-stopped ${item.available ? '' : 'unavailable'}`}>
+      <button
+        type="button"
+        className="session-main"
+        disabled={busy || !item.available}
+        onClick={onResume}
+        data-tip={tip}
+      >
+        {item.available ? (
+          <Star size={14} className="starred-icon" aria-hidden="true" />
+        ) : (
+          <AlertTriangle size={14} className="state-icon unavailable-icon" aria-hidden="true" />
+        )}
+        <span className="session-text">
+          <span className="session-title">
+            <span className="clamp">{title}</span>
+          </span>
+          {item.workspace ? <span className="session-sub clamp">{basename(item.workspace)}</span> : null}
+        </span>
+        <span className="session-meta">
+          {busy ? <Spinner size={13} /> : item.available ? <Play size={12} className="attach-hint" /> : null}
+        </span>
+      </button>
+      <IconButton
+        icon={StarOff}
+        size="sm"
+        className="row-action"
+        label="Unstar session"
+        disabled={busy}
+        onClick={onUnstar}
+      />
+    </div>
+  )
+}
+
 export function Sidebar({
   sessions,
+  starred = [],
   host,
   activeId,
   unread,
@@ -142,6 +216,9 @@ export function Sidebar({
   onDetach,
   onEnd,
   onReorder,
+  onToggleStar,
+  onResumeStarred,
+  onUnstar,
   onNew,
   onTheme,
   sound,
@@ -149,6 +226,7 @@ export function Sidebar({
   onLogout,
 }: {
   sessions: SessionSummary[]
+  starred?: StarredSession[]
   /** Hub machine name shown in place of the product name. */
   host: string
   activeId: string | null
@@ -168,6 +246,9 @@ export function Sidebar({
   onEnd: (id: string) => void
   /** The full new session order (every id) after a row was moved. */
   onReorder: (ids: string[]) => void
+  onToggleStar?: (session: SessionSummary) => void
+  onResumeStarred?: (item: StarredSession) => void
+  onUnstar?: (item: StarredSession) => void
   onNew: () => void
   onTheme: () => void
   /** Play notification sounds for completed work and new questions. */
@@ -178,6 +259,7 @@ export function Sidebar({
   const [filter, setFilter] = useState('')
   const needle = filter.trim().toLowerCase()
   const visible = sessions.filter((session) => matches(session, needle))
+  const visibleStarred = starred.filter((item) => matchesStarred(item, needle))
   const groups: Array<[string, SessionSummary[]]> = [
     ['Open here', visible.filter((session) => session.attached_by === 'web')],
     ['Available', visible.filter((session) => !session.attached_by)],
@@ -366,6 +448,10 @@ export function Sidebar({
                 const [first] = [...groups[0][1], ...groups[1][1]]
                 if (first?.attached_by === 'web') onSelect(first.id)
                 else if (first) onAttach(first.id)
+                else {
+                  const firstStarred = visibleStarred.find((item) => item.available)
+                  if (firstStarred && onResumeStarred) onResumeStarred(firstStarred)
+                }
               } else if (event.key === 'Escape') {
                 setFilter('')
                 event.currentTarget.blur()
@@ -375,7 +461,7 @@ export function Sidebar({
         </label>
         <div className={`session-groups ${drag ? 'reordering' : ''}`}>
           {sessions.length === 0 ? (
-            <div className="sidebar-empty">
+            <div className={`sidebar-empty ${visibleStarred.length ? 'compact' : ''}`}>
               <Monitor size={22} strokeWidth={1.4} />
               <span>No live sessions</span>
               <button type="button" className="btn primary" onClick={onNew}><Plus size={15} />New session</button>
@@ -400,10 +486,28 @@ export function Sidebar({
                   onAttach={() => onAttach(session.id)}
                   onDetach={() => onDetach(session.id)}
                   onEnd={() => onEnd(session.id)}
+                  onToggleStar={onToggleStar ? () => onToggleStar(session) : undefined}
                 />
               ))}
             </section>
           ) : null)}
+          {visibleStarred.length ? (
+            <section key="Starred">
+              <h3>Starred<span>{visibleStarred.length}</span></h3>
+              {visibleStarred.map((item) => {
+                const key = starredId(item)
+                return (
+                  <StarredRow
+                    key={key}
+                    item={item}
+                    busy={busyId === key}
+                    onResume={() => onResumeStarred?.(item)}
+                    onUnstar={() => onUnstar?.(item)}
+                  />
+                )
+              })}
+            </section>
+          ) : null}
         </div>
         <div className="sidebar-foot">
           <LinkDot status={status} />

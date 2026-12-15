@@ -34,6 +34,7 @@ from ene.live import (
 )
 from ene.model_config import resolve_session_model
 from ene.replay import HiddenMessages, compact_replay, hidden_message
+from ene.starred import sync_starred_metadata
 from ene.tools.process_manager import format_process_status, process_status_snapshot
 from ene.ui import AgentConsole
 from ene.utils.io import AgentEvent, CancellationToken, EventHub, InputBroker, PromptBroker
@@ -548,6 +549,12 @@ class Worker:
             workspace=self.record["workspace"],
             conversation_id=self.agent._session_id,
         )
+        try:
+            sync_starred_metadata(
+                self.record["workspace"], self.agent._session_id, name=name
+            )
+        except Exception:
+            pass
         self._publish_session_name(name)
         return name
 
@@ -585,6 +592,21 @@ class Worker:
     def _model_changed(self, model: str) -> None:
         """Record a `/model` switch so session listings show the new model."""
         self.record = update_record(self.runtime_id, model=model)
+        options = (
+            self.record.get("options")
+            if isinstance(self.record.get("options"), dict)
+            else {}
+        )
+        agent = getattr(self, "agent", None)
+        if options.get("base_url") is None and agent is not None:
+            try:
+                sync_starred_metadata(
+                    self.record["workspace"],
+                    agent._session_id,
+                    model=agent.model_alias or "",
+                )
+            except Exception:
+                pass
         self.events.publish("model_changed", model=model)
 
     def _publish_session_name(self, name: str) -> None:

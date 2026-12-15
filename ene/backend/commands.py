@@ -112,6 +112,7 @@ class AgentCommandsMixin:
         "fork": "Fork from before a user prompt into a new session (/fork [name])",
         "resume": "Save current, then resume a previous session (/resume [session_id])",
         "name": "Show or set the live session name (/name [name])",
+        "star": "Star or unstar this session (/star [on|off])",
         "exit": "Exit the agent (also: /quit)",
         "quit": "Exit the agent (alias of /exit)",
     }
@@ -123,7 +124,7 @@ class AgentCommandsMixin:
     # (including managed-process controls) or affect only the *next* API call qualify.
     INSTANT_COMMANDS = frozenset({
         "help", "usage", "ps", "agents", "context", "system_prompt", "auth",
-        "effort", "name",
+        "effort", "name", "star",
     })
     # The same, but only in their bare inspection/listing form: given an
     # argument these mutate state used or persisted by the running round.
@@ -198,6 +199,8 @@ class AgentCommandsMixin:
             self._cmd_resume(raw)
         elif cmd == "name":
             self._cmd_name(raw)
+        elif cmd == "star":
+            self._cmd_star(raw)
         elif cmd == "model":
             self._cmd_model(raw)
         elif cmd == "login":
@@ -1237,3 +1240,45 @@ class AgentCommandsMixin:
         finally:
             if temporary and provider is not None:
                 provider.close()
+
+    def _cmd_star(self, raw: str) -> None:
+        import os
+        from ene.starred import StarredError, is_starred, star_session, unstar_session
+
+        conversation_id = getattr(self, "_session_id", "")
+        if not conversation_id:
+            self.console.warn("Session has not been initialized yet.")
+            return
+        work_dir = getattr(self, "work_dir", None) or os.getcwd()
+        parts = raw.split(maxsplit=1)
+        arg = parts[1].strip().lower() if len(parts) > 1 else ""
+        if arg not in {"", "on", "off"}:
+            self.console.warn("Usage: /star [on|off]")
+            return
+        currently = is_starred(work_dir, conversation_id)
+        want_star = (not currently) if not arg else (arg == "on")
+        try:
+            if not want_star:
+                if unstar_session(work_dir, conversation_id):
+                    self.console.system("Unstarred this session.")
+                else:
+                    self.console.system("This session is not starred.")
+                return
+            persona_obj = getattr(self, "persona", None)
+            persona_name = getattr(persona_obj, "name", "") if persona_obj is not None else ""
+            _, created = star_session(
+                workspace=work_dir,
+                conversation_id=conversation_id,
+                name=getattr(self, "session_name", ""),
+                model=getattr(self, "model_alias", ""),
+                persona=persona_name,
+                reasoning_effort=getattr(self, "reasoning_effort", "") or "",
+            )
+            if created:
+                self.console.system(
+                    "Starred this session. Resume from anywhere with 'ene r --starred'."
+                )
+            else:
+                self.console.system("This session is already starred.")
+        except StarredError as exc:
+            self.console.error(str(exc))

@@ -62,11 +62,13 @@ Prefer `--api-key-env`: `--api-key` can expose secrets in shell history and proc
 | Command | Purpose |
 |---|---|
 | `ene [NAME] [OPTIONS]` / `ene new [NAME] [OPTIONS]` | Start a new, optionally named session. |
-| `ene resume [SESSION_ID] [OPTIONS]` (`r`) | Resume a specific conversation, or omit the ID to choose interactively. |
+| `ene resume [SESSION_ID] [--starred] [OPTIONS]` (`r`) | Resume a saved conversation in the current workspace, or pass `--starred` to resume a starred session from any workspace. |
 | `ene models` | List configured model aliases and resolved defaults. |
-| `ene list` (`ls`, `l`) | List live sessions and whether each is working or done. |
+| `ene list [--starred]` (`ls`, `l`) | List live sessions (`--starred` lists starred sessions, including stopped ones). |
 | `ene attach [NAME_OR_ID]` (`a`) | Attach by unique name or ID prefix; omit it to open the picker. |
 | `ene kill [NAME_OR_ID]` (`k`) | Terminate one live session, or omit the identifier to select multiple sessions interactively. |
+| `ene star [NAME_OR_ID]` | Star a session in `~/.ene/starred.json` so it can be resumed from any workspace after it stops. |
+| `ene unstar [NAME_OR_ID]` | Remove a session from `~/.ene/starred.json`. |
 | `ene notify NAME_OR_ID [TEXT] [--source LABEL]` | Send an [inbox notification](tools.md#inbox-notifications) to a live session; reads stdin when `TEXT` is omitted. |
 | `ene status` | Show disk usage for entries under the current project's `.ene/`. |
 | `ene clean [--history] [ENTRY ...]` | Remove disposable project state or selected entries; `--history` also removes sessions. |
@@ -149,6 +151,7 @@ Input whose first word contains another `/`, such as `/data/run/ckpt`, is sent t
 | `/clear` | Stop this session and attach to a new unnamed one; the old conversation remains resumable |
 | `/resume [session_id]` | Save this conversation and activate a stopped one in this live session; omit the ID for a named picker |
 | `/name [name]` | Show or set the live session name; use `/name` to inspect it |
+| `/star [on\|off]` | Star or unstar the current session in `~/.ene/starred.json` for cross-workspace resume |
 | `/exit` or `/quit` | Exit the agent and stop the live session (also Ctrl+K) |
 
 - `/context` renders assistant content as Markdown when inspecting a message.
@@ -235,7 +238,7 @@ Prefix a command with `!` to run it directly without involving the model:
 - Further messages append to the queued one, from the terminal or the Web UI. Commands, `!` shell input, and `/wait` messages are never combined; they wait until the queue is empty.
 - Press `Up` at an empty prompt to edit the queued message.
 - [Inbox notifications](tools.md#inbox-notifications) queue separately and run after your messages.
-- Read-only commands such as `/usage`, `/context`, `/ps`, `/agents`, `/sa`, and `/auth` run immediately, as does `/name [name]`.
+- Read-only commands such as `/usage`, `/context`, `/ps`, `/agents`, `/sa`, and `/auth` run immediately, as do `/name [name]` and `/star [on|off]`.
 - Commands that change conversation or provider state wait.
 
 ## Concurrent agents in one workspace

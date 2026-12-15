@@ -2,7 +2,7 @@
 
 Usage:
     ene [NAME] [OPTIONS]
-    ene {new,resume,r,models,list,ls,l,attach,a,kill,k,status,clean,hub,update,lib} ...
+    ene {new,resume,r,models,list,ls,l,attach,a,kill,k,star,unstar,status,clean,hub,update,lib} ...
 """
 
 import argparse
@@ -548,12 +548,14 @@ def cmd_chat(args: Args):
 
 def cmd_live_list() -> None:
     from ene.live import list_records
+    from ene.starred import starred_keys
 
     console = AgentConsole()
     records = list_records()
     if not records:
         console.system("No live sessions.")
         return
+    starred = starred_keys()
     table = _output_table("Live sessions")
     table.add_column("Name", style="cyan")
     table.add_column("ID", style="dim")
@@ -573,12 +575,278 @@ def cmd_live_list() -> None:
             state = f"{activity}{_background_marker(record)} · attached ({owner})"
         else:
             state = _live_status_label(record)
+        name = record.get("name") or "-"
+        if (record.get("workspace", ""), record.get("conversation_id", "")) in starred:
+            name = f"★ {name}"
         table.add_row(
-            record.get("name") or "-", str(record.get("runtime_id", ""))[:8], state,
+            name, str(record.get("runtime_id", ""))[:8], state,
             record.get("model") or "-", record.get("conversation_id") or "-",
             record.get("workspace") or "-",
         )
     console.table(table)
+
+
+def _starred_state_label(item: dict, live_by_id: dict[str, dict]) -> str:
+    if item.get("live"):
+        record = live_by_id.get(item.get("runtime_id", ""))
+        if record is not None:
+            if record.get("status", "ready") != "ready":
+                return f"… {record.get('status', 'starting')}"
+            if record.get("attached"):
+                owner = record.get("attached_by") or "terminal"
+                return f"● running · attached ({owner})"
+            return f"● running ({_live_status_label(record)})"
+        return "● running"
+    if not item.get("available"):
+        return "✕ missing"
+    return "○ stopped"
+
+
+def cmd_starred_list() -> None:
+    from ene.live import list_records
+    from ene.starred import describe_starred
+
+    console = AgentConsole()
+    live_records = list_records()
+    items = describe_starred(live_records=live_records)
+    if not items:
+        console.system("No starred sessions.")
+        return
+    live_by_id = {str(r.get("runtime_id", "")): r for r in live_records}
+    table = _output_table("Starred sessions")
+    table.add_column("Name", style="cyan")
+    table.add_column("State")
+    table.add_column("Model")
+    table.add_column("Conversation", style="dim")
+    table.add_column("Workspace", style="dim")
+    for item in items:
+        table.add_row(
+            item.get("name") or "-",
+            _starred_state_label(item, live_by_id),
+            item.get("model") or "-",
+            item.get("conversation_id") or "-",
+            item.get("workspace") or "-",
+        )
+    console.table(table)
+
+
+def _pick_starred_session(
+    console: AgentConsole, items: list[dict], live_records: list[dict], *, message: str
+) -> dict | None:
+    if not items:
+        console.system("No starred sessions.")
+        return None
+    live_by_id = {str(r.get("runtime_id", "")): r for r in live_records}
+    choices = _live_choice_labels([
+        (
+            item.get("name") or item["conversation_id"],
+            _starred_state_label(item, live_by_id),
+            item.get("workspace", ""),
+        )
+        for item in items
+    ])
+    picked = console.select_terminal(message, choices)
+    if picked is None:
+        return None
+    return items[choices.index(picked)]
+
+
+def _launch_starred(
+    args: Args, entry: dict, live_records: list[dict], console: AgentConsole
+) -> None:
+    from ene.live import LiveError, start_session
+    from ene.starred import StarredError, build_resume_launch, sync_starred_metadata
+
+    if entry.get("live"):
+        live_record = next(
+            (
+                r for r in live_records
+                if str(r.get("runtime_id", "")) == entry.get("runtime_id")
+            ),
+            None,
+        )
+        if live_record is not None:
+            if live_record.get("status", "ready") != "ready":
+                console.error(
+                    f"Live session is still {live_record.get('status', 'starting')}."
+                )
+                return
+            _attach_live(live_record)
+            return
+
+    overrides: dict = {
+        "model": args.model,
+        "persona": args.persona,
+        "verbose": args.verbose,
+        "stream": args.stream,
+        "reasoning_effort": args.reasoning_effort,
+        "name": args.name,
+    }
+    temp_overrides = {
+        key: getattr(args, key)
+        for key in (
+            "base_url", "api_key", "api_key_env", "api",
+            "model_profile", "context_length", "max_output_tokens",
+        )
+        if getattr(args, key) is not None
+    }
+    overrides.update(temp_overrides)
+    try:
+        name, workspace, options = build_resume_launch(entry, overrides=overrides)
+        if temp_overrides:
+            model_options = resolve_session_model(options, conf)
+            options.pop("api_key_env", None)
+            if args.base_url is not None:
+                options["api_key"] = model_options["api_key"]
+        record = start_session(name=name, workspace=workspace, options=options)
+        sync_starred_metadata(workspace, entry["conversation_id"], resumed=True)
+        _attach_live(record)
+    except (StarredError, LiveError, ValueError) as exc:
+        console.error(str(exc))
+
+
+def cmd_resume_starred(args: Args, identifier: str | None) -> None:
+    from ene.live import list_records
+    from ene.starred import StarredError, describe_starred, resolve_starred
+
+    console = AgentConsole()
+    live_records = list_records()
+    items = describe_starred(live_records=live_records)
+    if identifier:
+        try:
+            entry = resolve_starred(identifier, entries=items)
+        except StarredError as exc:
+            console.error(str(exc))
+            return
+    else:
+        entry = _pick_starred_session(
+            console, items, live_records, message="Pick a starred session to resume"
+        )
+        if entry is None:
+            return
+    _launch_starred(args, entry, live_records, console)
+
+
+def cmd_star(identifier: str | None) -> None:
+    from ene.live import LiveError, list_records, resolve
+    from ene.session_store import saved_session_summaries
+    from ene.starred import StarredError, star_from_record, star_session, starred_keys
+
+    console = AgentConsole()
+    if identifier:
+        try:
+            record = resolve(identifier, fuzzy_name=True)
+        except LiveError as live_exc:
+            summaries = saved_session_summaries()
+            exact = [
+                s for s in summaries
+                if s["id"] == identifier or (s["name"] and s["name"] == identifier)
+            ]
+            if len(exact) == 1:
+                summary = exact[0]
+                try:
+                    entry, created = star_session(
+                        workspace=os.getcwd(),
+                        conversation_id=summary["id"],
+                        name=summary.get("name", ""),
+                    )
+                except StarredError as exc:
+                    console.error(str(exc))
+                    return
+                label = entry.get("name") or entry["conversation_id"]
+                console.system(
+                    f"Starred '{label}'." if created else f"'{label}' is already starred."
+                )
+                return
+            console.error(str(live_exc))
+            return
+        try:
+            entry, created = star_from_record(record)
+        except StarredError as exc:
+            console.error(str(exc))
+            return
+        label = entry.get("name") or entry["conversation_id"]
+        console.system(
+            f"Starred '{label}'." if created else f"'{label}' is already starred."
+        )
+        return
+
+    starred = starred_keys()
+    records = sorted(
+        (
+            r for r in list_records()
+            if r.get("status", "ready") == "ready"
+            and r.get("conversation_id")
+            and (r.get("workspace", ""), r.get("conversation_id", "")) not in starred
+        ),
+        key=_live_picker_sort_key,
+    )
+    if not records:
+        console.system("No unstarred live sessions available.")
+        return
+    choices = _live_choice_labels([
+        (
+            r.get("name") or str(r["runtime_id"])[:8],
+            _live_status_label(r),
+            r.get("workspace", ""),
+        )
+        for r in records
+    ])
+    picked = console.select_terminal("Pick a session to star", choices)
+    if picked is None:
+        return
+    record = records[choices.index(picked)]
+    try:
+        entry, _ = star_from_record(record)
+    except StarredError as exc:
+        console.error(str(exc))
+        return
+    label = entry.get("name") or entry["conversation_id"]
+    console.system(f"Starred '{label}'.")
+
+
+def cmd_unstar(identifier: str | None) -> None:
+    from ene.live import LiveError, list_records, resolve
+    from ene.starred import (
+        StarredError,
+        StarredNotFoundError,
+        describe_starred,
+        resolve_starred,
+        unstar_session,
+    )
+
+    console = AgentConsole()
+    live_records = list_records()
+    items = describe_starred(live_records=live_records)
+    if identifier:
+        try:
+            entry = resolve_starred(identifier, entries=items)
+        except StarredNotFoundError:
+            try:
+                record = resolve(identifier, fuzzy_name=True)
+            except LiveError:
+                console.error(f"Starred session not found: {identifier}")
+                return
+            workspace = record.get("workspace", "")
+            conversation_id = record.get("conversation_id", "")
+            if conversation_id and unstar_session(workspace, conversation_id):
+                label = record.get("name") or conversation_id
+                console.system(f"Unstarred '{label}'.")
+            else:
+                console.error(f"Session is not starred: {identifier}")
+            return
+        except StarredError as exc:
+            console.error(str(exc))
+            return
+    else:
+        entry = _pick_starred_session(
+            console, items, live_records, message="Pick a starred session to remove"
+        )
+        if entry is None:
+            return
+    unstar_session(entry["workspace"], entry["conversation_id"])
+    label = entry.get("name") or entry["conversation_id"]
+    console.system(f"Unstarred '{label}'.")
 
 
 def cmd_attach(identifier: str | None) -> None:
@@ -691,9 +959,19 @@ def build_parser() -> argparse.ArgumentParser:
         "resume", aliases=["r"], help="resume a saved session"
     )
     resume.add_argument("session", nargs="?", metavar="SESSION_ID")
+    resume.add_argument(
+        "--starred",
+        action="store_true",
+        help="resume a starred session from any workspace",
+    )
     _add_session_options(resume)
     commands.add_parser("models", help="list configured models")
-    commands.add_parser("list", aliases=["ls", "l"], help="list live sessions")
+    ls_cmd = commands.add_parser("list", aliases=["ls", "l"], help="list live sessions")
+    ls_cmd.add_argument(
+        "--starred",
+        action="store_true",
+        help="list starred sessions (including stopped ones)",
+    )
     attach = commands.add_parser(
         "attach", aliases=["a"], help="attach to a live session"
     )
@@ -702,6 +980,10 @@ def build_parser() -> argparse.ArgumentParser:
         "kill", aliases=["k"], help="terminate a live session"
     )
     kill.add_argument("session", nargs="?", metavar="NAME_OR_ID")
+    star = commands.add_parser("star", help="star a session for quick resume from anywhere")
+    star.add_argument("session", nargs="?", metavar="NAME_OR_ID")
+    unstar = commands.add_parser("unstar", help="remove a session from starred sessions")
+    unstar.add_argument("session", nargs="?", metavar="NAME_OR_ID")
     notify = commands.add_parser(
         "notify", help="send an inbox notification to a live session"
     )
@@ -729,7 +1011,7 @@ def _normalize_invocation(raw_args: list[str]) -> list[str]:
         return ["new"]
     if raw_args[0] in {
         "new", "resume", "r", "models", "list", "ls", "l", "attach", "a", "kill", "k",
-        "notify", "status", "clean", "hub", "update", "lib",
+        "star", "unstar", "notify", "status", "clean", "hub", "update", "lib",
     } or raw_args[0] in {"-h", "--help"}:
         return raw_args
     return ["new", *raw_args]
@@ -747,11 +1029,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "models":
         cmd_models()
     elif args.command in {"list", "ls", "l"}:
-        cmd_live_list()
+        if args.starred:
+            cmd_starred_list()
+        else:
+            cmd_live_list()
     elif args.command in {"attach", "a"}:
         cmd_attach(args.session)
     elif args.command in {"kill", "k"}:
         cmd_kill(args.session)
+    elif args.command == "star":
+        cmd_star(args.session)
+    elif args.command == "unstar":
+        cmd_unstar(args.session)
     elif args.command == "notify":
         return cmd_notify(args.session, args.text, args.source)
     elif args.command == "status":
@@ -769,7 +1058,7 @@ def main(argv: list[str] | None = None) -> int:
             session_id = args.session or ""
         else:
             name = args.name
-        cmd_chat(Args(
+        chat_args = Args(
             model=args.model,
             base_url=args.base_url,
             api_key=args.api_key,
@@ -784,7 +1073,40 @@ def main(argv: list[str] | None = None) -> int:
             stream=args.stream,
             reasoning_effort=args.reasoning_effort,
             resume=session_id,
-        ))
+        )
+        if args.command in {"resume", "r"} and args.starred:
+            cmd_resume_starred(chat_args, args.session)
+            return 0
+        if args.command in {"resume", "r"} and args.session:
+            local_history = (
+                Path.cwd() / ".ene" / "sessions" / args.session / "history.jsonl"
+            )
+            if not local_history.is_file():
+                from ene.live import list_records
+                from ene.starred import (
+                    StarredAmbiguousError,
+                    StarredNotFoundError,
+                    describe_starred,
+                    resolve_starred,
+                )
+
+                live_records = list_records()
+                items = describe_starred(live_records=live_records)
+                try:
+                    entry = resolve_starred(args.session, entries=items)
+                except StarredNotFoundError:
+                    pass
+                except StarredAmbiguousError as exc:
+                    AgentConsole().error(str(exc))
+                    return 0
+                else:
+                    label = entry.get("name") or entry["conversation_id"]
+                    AgentConsole().system(
+                        f"Resuming starred session '{label}' in {entry['workspace']}"
+                    )
+                    _launch_starred(chat_args, entry, live_records, AgentConsole())
+                    return 0
+        cmd_chat(chat_args)
     return 0
 
 

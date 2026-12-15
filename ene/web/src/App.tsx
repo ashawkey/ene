@@ -7,13 +7,13 @@ import { ResizeHandle } from './components/ResizeHandle'
 import type { InspectorTab } from './components/Inspector'
 import { isInspectorTab, rememberInspectorTab } from './components/Inspector'
 import { SessionPane } from './components/SessionPane'
-import { Sidebar } from './components/Sidebar'
+import { Sidebar, starredId } from './components/Sidebar'
 import { IconButton, LinkBanner, Spinner, Toasts, useMedia } from './components/ui'
 import { armChime, loadSound, playChime, saveSound } from './lib/chime'
-import { attachSession, detachSession, endSession, errorMessage, listSessions, logout, reorderSessions, setCsrf } from './lib/api'
+import { attachSession, detachSession, endSession, errorMessage, listSessions, logout, reorderSessions, resumeStarred, setCsrf, starSession, unstarSession } from './lib/api'
 import { sessionTitle } from './lib/format'
 import { hasShortcutModifier } from './lib/platform'
-import type { SessionSummary } from './lib/protocol'
+import type { SessionSummary, StarredSession } from './lib/protocol'
 import { requestFilesFocus } from './lib/search'
 import { sortByOrder } from './lib/sessionOrder'
 import { useSocket } from './lib/socket'
@@ -35,6 +35,7 @@ export default function App() {
   // null: unknown (connecting), false: needs login, true: signed in.
   const [auth, setAuth] = useState<boolean | null>(null)
   const [sessions, setSessions] = useState<SessionSummary[]>([])
+  const [starred, setStarred] = useState<StarredSession[]>([])
   // The hub's machine name, used to tell several hubs apart; falls back to
   // the address in the URL until the hub reports it.
   const [host, setHost] = useState(() => location.hostname || 'ene')
@@ -69,6 +70,7 @@ export default function App() {
   const searchRef = useRef<HTMLInputElement>(null)
   const previousStates = useRef(new Map<string, string>())
   const listSignature = useRef('')
+  const starredSignature = useRef('')
   // An order sent to the hub but not yet confirmed; lists that predate it
   // must not snap the sidebar back.
   const pendingOrder = useRef<string[] | null>(null)
@@ -77,6 +79,10 @@ export default function App() {
   const updateSessions = useCallback((update: SessionSummary[] | ((current: SessionSummary[]) => SessionSummary[])) => {
     listSignature.current = ''
     setSessions(update)
+  }, [])
+  const updateStarred = useCallback((update: StarredSession[] | ((current: StarredSession[]) => StarredSession[])) => {
+    starredSignature.current = ''
+    setStarred(update)
   }, [])
   const activeRef = useRef(activeId)
   activeRef.current = activeId
@@ -162,6 +168,14 @@ export default function App() {
         listSignature.current = signature
         setSessions(list)
       }
+      if (Array.isArray(message.starred)) {
+        const nextStarred = message.starred as StarredSession[]
+        const nextStarredSig = JSON.stringify(nextStarred)
+        if (nextStarredSig !== starredSignature.current) {
+          starredSignature.current = nextStarredSig
+          setStarred(nextStarred)
+        }
+      }
     },
   })
 
@@ -212,6 +226,41 @@ export default function App() {
     toast('Session ended.', 'success', 2500)
   }), [run, updateSessions])
 
+  const toggleStar = useCallback(async (session: SessionSummary) => {
+    try {
+      const result = session.starred
+        ? await unstarSession({ runtime_id: session.id })
+        : await starSession({ runtime_id: session.id })
+      updateSessions(result.sessions)
+      updateStarred(result.starred)
+    } catch (exc) {
+      toast(errorMessage(exc))
+    }
+  }, [updateSessions, updateStarred])
+
+  const resumeStarredItem = useCallback((item: StarredSession) => run(starredId(item), async () => {
+    const session = await resumeStarred(item.workspace, item.conversation_id)
+    markOwned(session)
+    updateStarred((current) => current.filter(
+      (entry) => !(entry.workspace === item.workspace && entry.conversation_id === item.conversation_id),
+    ))
+    select(session.id)
+  }), [markOwned, run, select, updateStarred])
+
+  const unstarItem = useCallback(async (item: StarredSession) => {
+    try {
+      const result = await unstarSession({
+        workspace: item.workspace,
+        conversation_id: item.conversation_id,
+      })
+      updateSessions(result.sessions)
+      updateStarred(result.starred)
+      toast('Removed from starred.', 'success', 2500)
+    } catch (exc) {
+      toast(errorMessage(exc))
+    }
+  }, [updateSessions, updateStarred])
+
   const reorder = useCallback(async (ids: string[]) => {
     pendingOrder.current = ids
     updateSessions((current) => sortByOrder(current, ids))
@@ -240,8 +289,9 @@ export default function App() {
       // Local sign-out proceeds regardless.
     }
     updateSessions([])
+    updateStarred([])
     setAuth(false)
-  }, [updateSessions])
+  }, [updateSessions, updateStarred])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -311,6 +361,7 @@ export default function App() {
     <div className={`app ${inspector ? 'with-inspector' : ''} ${rail ? 'rail-mode' : ''}`}>
       <Sidebar
         sessions={sessions}
+        starred={starred}
         host={host}
         activeId={activeId}
         unread={unread}
@@ -327,6 +378,9 @@ export default function App() {
         onDetach={detach}
         onEnd={end}
         onReorder={reorder}
+        onToggleStar={toggleStar}
+        onResumeStarred={resumeStarredItem}
+        onUnstar={unstarItem}
         onNew={() => {
           setCreating(true)
           setSidebarOpen(false)
@@ -353,6 +407,7 @@ export default function App() {
             inspectorMaximized={inspectorMaximized}
             onToggleInspectorWidth={toggleInspectorWidth}
             onDetach={() => detach(session.id)}
+            onToggleStar={() => toggleStar(session)}
             detaching={busyId === session.id}
             onGone={() => updateSessions((current) => current.map((item) => (item.id === session.id ? { ...item, attached_by: '' } : item)))}
             onQuestion={onQuestion}

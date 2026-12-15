@@ -1,4 +1,4 @@
-import { CaseSensitive, ChevronDown, ChevronUp, Folder, GitBranch, History, PanelLeft, Pencil, PanelRightClose, PanelRightOpen, RefreshCw, Regex, Search, Unlink, WholeWord, X } from 'lucide-react'
+import { CaseSensitive, ChevronDown, ChevronUp, Folder, GitBranch, History, PanelLeft, Pencil, PanelRightClose, PanelRightOpen, RefreshCw, Regex, Search, Star, Unlink, WholeWord, X } from 'lucide-react'
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 
 import { gitBranch } from '../lib/api'
@@ -49,6 +49,7 @@ export function SessionPane({
   inspectorMaximized,
   onToggleInspectorWidth,
   onDetach,
+  onToggleStar,
   detaching,
   onGone,
   onQuestion,
@@ -63,6 +64,7 @@ export function SessionPane({
   inspectorMaximized: boolean
   onToggleInspectorWidth: () => void
   onDetach: () => void
+  onToggleStar?: () => void
   detaching: boolean
   onGone: () => void
   onQuestion: () => void
@@ -249,6 +251,15 @@ export function SessionPane({
               active={inspector !== null}
               onClick={() => onInspector(inspector ? null : lastInspectorTab())}
             />
+            {onToggleStar && summary.conversation_id ? (
+              <IconButton
+                icon={Star}
+                className={`star-btn ${summary.starred ? 'starred' : ''}`}
+                label={summary.starred ? 'Unstar session' : 'Star session'}
+                active={Boolean(summary.starred)}
+                onClick={onToggleStar}
+              />
+            ) : null}
             <IconButton icon={Unlink} label="Detach (keeps running)" busy={detaching} onClick={onDetach} />
             <LinkDot status={session.status} />
           </div>

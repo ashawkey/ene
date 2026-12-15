@@ -27,9 +27,12 @@ def make_hub():
 
 @pytest.fixture(autouse=True)
 def isolated_order(tmp_path, monkeypatch):
-    """Keep the saved sidebar order away from the developer's real one."""
+    """Keep the saved sidebar order and starred index away from the developer's real ones."""
+    from ene import starred as starred_module
+
     path = tmp_path / "hub-order.json"
     monkeypatch.setattr(hub_module, "HUB_ORDER_PATH", path)
+    monkeypatch.setattr(starred_module, "STARRED_PATH", tmp_path / "starred.json")
     return path
 
 

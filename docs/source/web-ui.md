@@ -62,11 +62,13 @@ The sidebar groups every live session on the machine:
 | **Open here** | Attached by this hub | Click to switch |
 | **Available** | Running, unattached | Click to attach |
 | **In a terminal** | Owned by a terminal | Run `/detach` or Ctrl+D there first |
+| **Starred** | Stopped starred sessions from `~/.ene/starred.json` | Click to resume in its workspace |
 
 - **Title:** the sidebar, header, and browser tab show the session name, or the session ID if unnamed. Sidebar rows show the workspace folder under the title.
 - **Order:** drag a row within **Open here** or **Available**, or press Alt+Up/Down on it. The order is shared by every browser on this hub and kept in `~/.ene/hub-order.json`, so it survives reloads and hub restarts. New sessions go last; sessions in a terminal and search results cannot be moved.
 - **Scroll position:** each session keeps its place when you switch away; one that was following the latest output stays at the bottom.
 - **Rename:** click the session name in the header; Enter saves (same as `/name <name>`), Escape cancels.
+- **Star:** click the star icon on any sidebar row or in the session header (same as `/star`). Live starred sessions stay in their live group; stopped ones appear under **Starred** at the bottom so you can resume them after a stop or reboot.
 - **Fork:** `/fork [name]` opens the new session here and switches to it; the original stays open under **Open here**.
 - **Detach:** the unlink icon in the session header or on an "Open here" sidebar row; one click. The worker keeps running.
 - **Git branch:** the header chip shows the current branch (or short commit when detached) and refreshes after each round. Click **Refresh Git branch** beside the chip to check immediately after switching branches outside the Web UI.

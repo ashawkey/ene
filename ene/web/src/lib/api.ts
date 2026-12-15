@@ -14,6 +14,7 @@ import type {
   ProcessOutput,
   SessionOptions,
   SessionSummary,
+  StarredSession,
   TerminalInfo,
   TerminalListing,
 } from './protocol'
@@ -105,6 +106,12 @@ export const reorderSessions = (ids: string[]) =>
   post<{ sessions: SessionSummary[] }>('/api/sessions/order', { ids }).then((data) => data.sessions)
 export const detachSession = (id: string) => post<{ ok: boolean }>(`${sid(id)}/detach`, undefined, 60_000)
 export const endSession = (id: string) => post<{ ok: boolean }>(`${sid(id)}/end`, undefined, 60_000)
+export const starSession = (body: { runtime_id?: string; workspace?: string; conversation_id?: string }) =>
+  post<{ sessions: SessionSummary[]; starred: StarredSession[] }>('/api/starred', body)
+export const unstarSession = (body: { runtime_id?: string; workspace?: string; conversation_id?: string }) =>
+  post<{ sessions: SessionSummary[]; starred: StarredSession[] }>('/api/starred/remove', body)
+export const resumeStarred = (workspace: string, conversation_id: string) =>
+  post<{ session: SessionSummary }>('/api/starred/resume', { workspace, conversation_id }, 120_000).then((data) => data.session)
 
 export const listFiles = (id: string, path: string) => get<DirListing>(`${sid(id)}/files`, { path })
 export const readFile = (id: string, path: string) => get<FilePreview>(`${sid(id)}/file`, { path })

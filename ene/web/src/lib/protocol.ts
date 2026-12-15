@@ -16,6 +16,20 @@ export type SessionSummary = {
   state: SessionState
   watchers?: number
   background?: number
+  starred?: boolean
+}
+
+export type StarredSession = {
+  workspace: string
+  conversation_id: string
+  name: string
+  model: string
+  persona: string
+  reasoning_effort: string
+  starred_at: number
+  updated_at: number
+  preview: string
+  available: boolean
 }
 
 export type PromptOption = {

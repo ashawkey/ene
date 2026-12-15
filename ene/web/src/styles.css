@@ -482,6 +482,11 @@ button.chip:hover { color: var(--text); background: var(--hover); }
   text-align: left;
 }
 .session-row.locked .session-main { opacity: 0.6; }
+.session-row.starred-stopped .session-main { opacity: 0.82; }
+.session-row.starred-stopped:hover .session-main { opacity: 1; }
+.session-row.unavailable .session-main { opacity: 0.45; cursor: not-allowed; }
+.starred-icon { flex: none; color: var(--warn, #d97706); fill: currentColor; }
+.unavailable-icon { flex: none; color: var(--text-3); }
 .session-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 .session-title { display: flex; align-items: center; gap: 6px; font-weight: 560; font-size: 13.5px; min-width: 0; }
 .session-sub { color: var(--text-3); font-size: 12px; }
@@ -492,8 +497,13 @@ button.chip:hover { color: var(--text); background: var(--hover); }
 .row-action { opacity: 0; margin-right: 4px; }
 .row-action + .row-action { margin-left: -2px; }
 .session-row:hover .row-action, .row-action.armed, .row-action:focus-visible { opacity: 1; }
+.star-btn.starred { color: var(--warn, #d97706); }
+.star-btn.starred svg { fill: currentColor; }
+.session-row .row-action.star-btn.starred { opacity: 0.72; }
+.session-row:hover .row-action.star-btn.starred { opacity: 1; }
 @media (hover: none) { .row-action { opacity: 0.6; } .attach-hint { opacity: 1; } }
 .sidebar-empty { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 36px 12px; color: var(--text-3); }
+.sidebar-empty.compact { padding: 18px 12px 14px; }
 .sidebar-foot { display: flex; align-items: center; gap: 4px; padding: 8px 8px 8px 10px; border-top: 1px solid var(--line); }
 .sidebar-scrim { display: none; }
 
