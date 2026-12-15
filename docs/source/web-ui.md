@@ -1,6 +1,13 @@
 # Web UI
 
-Start `ene hub` to create and manage live sessions from your browser.
+Start `ene hub` to work with Ene from any browser—locally on your workstation or remotely over a tunnel. The Web UI shares the same detached live workers as the CLI, turning your browser into a multi-session coding workbench.
+
+![Ene Web UI overview showing the multi-session sidebar, inline diffs, live task plan, round telemetry, and Git workspace inspector](assets/webui-overview-light.webp)
+
+- **Multi-session sidebar:** create, search, drag-reorder, attach, detach, and monitor live sessions across workspaces—with live status icons, unread markers, and audio chimes.
+- **Rich conversation timeline:** collapsible reasoning and tool calls, inline diffs, clickable file links, inline local images, live task plans, interactive `ask_user` cards, conversation search (`Ctrl/Cmd+F`), and one-click **Retry**, **Rewind**, and **Fork**.
+- **Built-in workspace inspector:** Git-aware file tree, side-by-side diffs against `HEAD`, Git file history, drag-and-drop uploads and zip downloads, persistent multi-tab PTY terminals, live process and subagent viewers, and per-round token/speed charts.
+- **Light & dark themes, desktop & mobile:** resizable panels, collapsible icon rail, keyboard shortcuts, and automatic reconnection with draft preservation.
 
 ## Architecture
 
@@ -137,6 +144,8 @@ Open the side panel with the panel icon in the session header (it reopens the la
 - A running round counts in the totals and appears as a faded bar and highlighted row. It updates after each model response and tool batch.
 - TTFT and tokens/s need streamed responses; rounds without them show "—". Speed counts output tokens (including reasoning) after the first token.
 
+![Statistics inspector showing session totals, context gauge, and per-round token and time charts](assets/webui-stats-light.webp)
+
 ## Files
 
 - **Tabs:** **Files** (the tree), **Changes** (Git-changed files, with their count), and **Search** (text search).
@@ -181,6 +190,8 @@ Right-click a row, press the context-menu key, or click the `…` button that ap
 | Zip download | 1,000 files, 2 GB before compression; symlinks leaving the workspace are skipped |
 
 ### File viewer
+
+![File viewer modal displaying a side-by-side Git diff against HEAD in dark mode](assets/webui-diff-dark.webp)
 
 - **Views:** tabs under the path switch between **Changes** (a side-by-side diff against `HEAD`, unified on narrow screens), **File** (syntax highlighting, raster images, video and audio players), **Preview** and **Source** for Markdown, and **History** in a Git repository. A changed file opens on **Changes**.
 - **Actions:** `@` mentions the file; `…` copies its path or contents, downloads it, or reloads it. Tools for the current view (find, wrap, change navigation) sit at the right of the tabs.

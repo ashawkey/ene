@@ -10,24 +10,25 @@ export interface NavigationSection {
 
 export const siteConfig = {
   title: 'Ene Documentation',
-  description: 'Documentation for Ene, a terminal-first AI coding agent.',
+  description:
+    'Documentation for Ene, a Python-first AI coding agent with a browser Web UI, detachable live sessions, and reusable skills.',
   navigation: [
     {
       title: 'Getting Started',
       pages: [{ slug: '' }],
     },
     {
-      title: 'Skills',
-      pages: [{ slug: 'skills' }, { slug: 'bundled-skills' }, { slug: 'library' }],
-    },
-    {
       title: 'Usage',
       pages: [
+        { slug: 'web-ui' },
         { slug: 'commands' },
         { slug: 'tools' },
         { slug: 'personas' },
-        { slug: 'web-ui' },
       ],
+    },
+    {
+      title: 'Skills',
+      pages: [{ slug: 'skills' }, { slug: 'bundled-skills' }, { slug: 'library' }],
     },
   ] satisfies readonly NavigationSection[],
 }

@@ -1,5 +1,17 @@
 # Getting Started
 
+Ene is a Python-first AI coding agent built around detachable live sessions, transparent context, and reusable skills. Work from your terminal, attach from any browser with the built-in [Web UI](web-ui.md), or automate tasks through the Python API.
+
+![Ene Web UI showing multi-session sidebar, inline diffs, live task plan, round metrics, and Git workspace inspector](assets/webui-overview-light.webp)
+
+## Key capabilities
+
+- **Shared terminal & Web UI:** start a session in your terminal, detach (`Ctrl+D`), and open it in `ene hub` with Git diffs, a workspace file explorer, persistent browser terminals, process viewers, and per-round charts. See [Web UI](web-ui.md).
+- **Persistent, rewindable sessions:** live workers keep running when you close your terminal or tab. Queue prompts mid-round, `/fork` explorations, and `/rewind` both conversation history and tracked file edits.
+- **Transparent context:** inspect the exact system prompt (`/system_prompt`) and messages (`/context`) with no hidden memory. Append-only history keeps prompt cache hit rates high, with automatic `/models` context discovery and full-handoff [compaction](commands.md#context-compaction).
+- **Non-blocking background work:** run managed shell commands (`start_process`) and parallel or background `subagent` tasks that wake the session via [inbox notifications](tools.md#inbox-notifications).
+- **Reusable skills, personas & Git library:** load [Agent Skills](skills.md) on demand (13 [bundled workflows](bundled-skills.md) plus custom `SKILL.md` / `tools.py`), switch declarative [personas](personas.md), and sync them across machines with [`ene lib`](library.md).
+
 ## Install
 
 Requires Python 3.10+.
@@ -156,6 +168,18 @@ Prefix a shell command with `!` to run it directly without asking the model:
 **Tools execute automatically with your shell permissions.** Ene is not a security boundary; use an OS sandbox or container to constrain commands.
 
 See [CLI](commands.md) and [Tools](tools.md) for the complete interfaces.
+
+## Web UI
+
+Launch the browser workbench to manage live sessions locally or over a remote tunnel:
+
+```bash
+ene hub --port 8765
+```
+
+- **Shared sessions:** open new sessions from the browser or attach to detached terminal sessions.
+- **Built-in workspace inspector:** review side-by-side Git diffs, browse and upload files, open persistent PTY terminals, inspect background processes and subagents, and track per-round token and speed charts.
+- **Access control:** set `ene_web_token` in `~/.ene.yaml` (or use the generated startup token). See [Web UI](web-ui.md) for setup and remote tunnels.
 
 ## Python API
 
