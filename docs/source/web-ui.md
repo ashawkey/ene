@@ -70,6 +70,7 @@ The sidebar groups every live session on the machine:
 - **Rename:** click the session name in the header; Enter saves (same as `/name <name>`), Escape cancels.
 - **Star:** click the star icon on any sidebar row or in the session header (same as `/star`). Live starred sessions stay in their live group; stopped ones appear under **Starred** at the bottom so you can resume them after a stop or reboot.
 - **Fork:** `/fork [name]` opens the new session here and switches to it; the original stays open under **Open here**.
+- **Clear:** `/clear` starts a new unnamed session in the same workspace with the same model, switches to it automatically, and stops the old one (its conversation remains resumable).
 - **Detach:** the unlink icon in the session header or on an "Open here" sidebar row; one click. The worker keeps running.
 - **Git branch:** the header chip shows the current branch (or short commit when detached) and refreshes after each round. Click **Refresh Git branch** beside the chip to check immediately after switching branches outside the Web UI.
 - **End:** the power icon on a sidebar row; click twice to confirm. Terminal-owned sessions cannot be ended from the browser.

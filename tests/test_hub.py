@@ -526,7 +526,11 @@ def test_remote_session_tracks_commands_for_authoritative_state():
         "type": "commands",
         "data": {"commands": {"help": "Show help", "review": "Skill — Review code"}},
     })
-    assert session.commands == {"help": "Show help", "review": "Skill — Review code"}
+    assert session.commands == {
+        "help": "Show help",
+        "review": "Skill — Review code",
+        **hub_module.HUB_COMMANDS,
+    }
 
 
 def test_remote_session_tracks_process_status_for_authoritative_state():
@@ -584,7 +588,11 @@ def test_remote_session_hydrates_state_from_attach_payload():
     assert session.processes["processes"][0]["last_line"] == "collecting"
     assert session.context_status["context_tokens"] == 10
     assert session.active_indicator == {"label": "Executing", "started_at": 5.0}
-    assert session.commands == {"help": "Show help", "review": "Skill — Review code"}
+    assert session.commands == {
+        "help": "Show help",
+        "review": "Skill — Review code",
+        **hub_module.HUB_COMMANDS,
+    }
     assert session.prompt["choices"] == ["a", "b"]
     assert session.pending["text"] == "queued"
     assert session.summary()["name"] == "review"
@@ -2388,3 +2396,222 @@ def test_remote_session_keeps_choice_questions_and_the_plan():
 def test_record_state_reports_a_waiting_question_first():
     assert hub_module._record_state({"busy": True, "awaiting_input": True}) == "input"
     assert hub_module._record_state({"busy": True}) == "working"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("/clear", True),
+        ("  /CLEAR  ", True),
+        ("/clear ignored-name", True),
+        ("/clear/path", False),
+        ("/clearing", False),
+        ("please /clear", False),
+        ("", False),
+    ],
+)
+def test_is_clear_command(text, expected):
+    assert hub_module._is_clear_command(text) is expected
+
+
+def test_hub_clear_session_replaces_with_same_workspace_and_model(monkeypatch, tmp_path):
+    hub = make_hub()
+    old = add_session(hub, "s1", cwd=str(tmp_path), model="claude")
+    old.context_status = {"context_tokens": 10, "context_limit": 100, "reasoning_effort": "medium"}
+    hub._records = [{
+        "runtime_id": "s1",
+        "name": "work",
+        "workspace": str(tmp_path),
+        "model": "gpt",
+        "options": {"model": "gpt", "persona": "explorer", "resume": "old-conv", "draft": "stale"},
+    }]
+
+    started = []
+    ended = []
+
+    def fake_start(*, name, workspace, options):
+        started.append((name, workspace, options))
+        rec = {"runtime_id": "s2", "name": name, "workspace": workspace, "model": options["model"], "options": options}
+        hub._records.append(rec)
+        return rec
+
+    def fake_attach(runtime_id):
+        return add_session(hub, runtime_id, cwd=str(tmp_path), model="claude")
+
+    def fake_end(runtime_id):
+        ended.append(runtime_id)
+        hub._sessions.pop(runtime_id, None)
+        hub._records = [r for r in hub._records if r["runtime_id"] != runtime_id]
+        hub._notify_control()
+
+    monkeypatch.setattr(hub_module, "start_session", fake_start)
+    monkeypatch.setattr(hub, "refresh_records", lambda: list(hub._records))
+    monkeypatch.setattr(hub, "attach_session", fake_attach)
+    monkeypatch.setattr(hub, "warm_path_index", lambda session: None)
+    monkeypatch.setattr(hub, "end_session", fake_end)
+
+    with TestClient(hub.app) as client:
+        hub._order = ["s0", "s1", "s9"]
+        login(client)
+        headers = {"origin": "http://testserver"}
+        with client.websocket_connect("/api/ws", headers=headers) as control:
+            receive_type(control, "sessions")
+            replacement = hub.clear_session("s1")
+            assert replacement.id == "s2"
+            listing = receive_type(control, "sessions")
+            assert "s2" in [item["id"] for item in listing["sessions"]]
+            focus = control.receive_json()
+            assert focus == {"type": "focus", "id": "s2", "source": "s1"}
+
+    assert started == [(
+        "",
+        str(tmp_path),
+        {
+            "model": "claude",
+            "persona": "explorer",
+            "resume": None,
+            "verbose": False,
+            "stream": True,
+            "reasoning_effort": "medium",
+        },
+    )]
+    assert ended == ["s1"]
+    assert hub._order == ["s0", "s2", "s9"]
+
+
+def test_hub_clear_session_strips_temporary_endpoint_options(monkeypatch, tmp_path):
+    hub = make_hub()
+    add_session(hub, "s1", cwd=str(tmp_path), model="temp-id")
+    hub._records = [{
+        "runtime_id": "s1",
+        "workspace": str(tmp_path),
+        "model": "temp-id",
+        "options": {
+            "model": "temp-id",
+            "base_url": "http://localhost:8000/v1",
+            "api": "chat_completions",
+            "model_profile": "qwen3.8-27b",
+            "context_length": 65536,
+            "max_output_tokens": 4096,
+            "persona": "coder",
+        },
+    }]
+    launched = []
+
+    def fake_start(*, name, workspace, options):
+        launched.append(options)
+        return {"runtime_id": "s2", "workspace": workspace, "options": options}
+
+    monkeypatch.setattr(hub_module, "start_session", fake_start)
+    monkeypatch.setattr(hub, "refresh_records", lambda: list(hub._records))
+    monkeypatch.setattr(hub, "attach_session", lambda rid: add_session(hub, rid, cwd=str(tmp_path)))
+    monkeypatch.setattr(hub, "warm_path_index", lambda session: None)
+    monkeypatch.setattr(hub, "end_session", lambda rid: hub._sessions.pop(rid, None))
+
+    hub.clear_session("s1")
+
+    assert launched == [{
+        "persona": "coder",
+        "resume": None,
+        "verbose": False,
+        "stream": True,
+    }]
+
+
+def test_hub_clear_session_keeps_current_session_on_failure(monkeypatch, tmp_path):
+    hub = make_hub()
+    add_session(hub, "s1", cwd=str(tmp_path), model="gpt")
+    ended = []
+    killed = []
+
+    monkeypatch.setattr(hub, "refresh_records", lambda: [])
+    monkeypatch.setattr(hub, "end_session", ended.append)
+    monkeypatch.setattr(hub_module, "kill_session", killed.append)
+
+    # Case 1: start_session fails -> old session stays alive.
+    monkeypatch.setattr(
+        hub_module, "start_session",
+        lambda **_: (_ for _ in ()).throw(live.LiveError("model unavailable")),
+    )
+    with pytest.raises(live.LiveError, match="model unavailable"):
+        hub.clear_session("s1")
+    assert hub.get_session("s1") is not None
+    assert ended == []
+
+    # Case 2: attach_session fails -> newly started worker is cleaned up, old stays alive.
+    orphan = {"runtime_id": "s2", "workspace": str(tmp_path)}
+    monkeypatch.setattr(hub_module, "start_session", lambda **_: orphan)
+    monkeypatch.setattr(
+        hub, "attach_session",
+        lambda rid: (_ for _ in ()).throw(live.LiveError("attach failed")),
+    )
+    with pytest.raises(live.LiveError, match="attach failed"):
+        hub.clear_session("s1")
+    assert killed == [orphan]
+    assert hub.get_session("s1") is not None
+    assert ended == []
+
+
+def test_websocket_submit_clear_replaces_and_focuses_session(monkeypatch, tmp_path):
+    hub = make_hub()
+    add_session(hub, "s1", cwd=str(tmp_path), model="gpt")
+    started = threading.Event()
+    proceed = threading.Event()
+
+    def fake_clear(runtime_id):
+        started.set()
+        proceed.wait(timeout=2)
+        add_session(hub, "s2", cwd=str(tmp_path), model="gpt")
+        hub._control.publish("session_focus", id="s2", source=runtime_id)
+        hub._notify_control()
+        hub._sessions.pop(runtime_id, None)
+        hub._notify_control()
+
+    monkeypatch.setattr(hub, "clear_session", fake_clear)
+
+    with TestClient(hub.app) as client:
+        login(client)
+        headers = {"origin": "http://testserver"}
+        with (
+            client.websocket_connect("/api/ws", headers=headers) as control,
+            client.websocket_connect("/api/ws?session=s1", headers=headers) as sock,
+        ):
+            receive_type(control, "sessions")
+            state = receive_type(sock, "state")
+            assert "clear" in state["commands"]
+
+            sock.send_json({"type": "submit", "text": "/clear", "action_id": "a1"})
+            assert receive_type(sock, "accepted")["action_id"] == "a1"
+            assert started.wait(timeout=2)
+
+            # A second /clear while the first is in flight is rejected cleanly.
+            sock.send_json({"type": "submit", "text": "/clear", "action_id": "a2"})
+            assert receive_type(sock, "accepted")["action_id"] == "a2"
+            rejected = receive_type(sock, "submission_rejected")
+            assert rejected["data"]["action_id"] == "a2"
+            assert "already clearing" in rejected["data"]["error"]
+
+            proceed.set()
+            focus = receive_type(control, "focus")
+            assert focus == {"type": "focus", "id": "s2", "source": "s1"}
+
+
+def test_websocket_submit_clear_reports_error_and_keeps_session(monkeypatch, tmp_path):
+    hub = make_hub()
+    add_session(hub, "s1", cwd=str(tmp_path), model="gpt")
+    monkeypatch.setattr(
+        hub, "clear_session",
+        lambda rid: (_ for _ in ()).throw(live.LiveError("startup timed out")),
+    )
+
+    with TestClient(hub.app) as client:
+        login(client)
+        headers = {"origin": "http://testserver"}
+        with client.websocket_connect("/api/ws?session=s1", headers=headers) as sock:
+            receive_type(sock, "state")
+            sock.send_json({"type": "submit", "text": "/clear", "action_id": "a1"})
+            assert receive_type(sock, "accepted")["action_id"] == "a1"
+            err = receive_type(sock, "error")
+            assert "startup timed out" in err["data"]["text"]
+    assert hub.get_session("s1") is not None
+    assert "s1" not in hub._clearing

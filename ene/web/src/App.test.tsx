@@ -228,4 +228,66 @@ describe('App', () => {
     expect(screen.getByRole('alert').textContent).toMatch(/Host header/)
     expect(screen.queryByPlaceholderText('Token')).toBeNull()
   })
+
+  it('switches to a cleared replacement even when the old session closes before focus arrives', () => {
+    const makeSession = (id: string, title: string) => ({
+      ...session('done'), id, title, name: title,
+    })
+    window.localStorage.setItem('ene.active', 's1')
+    render(<App />)
+    act(() => {
+      control().open()
+      control().push({
+        type: 'sessions', csrf: 'c', host: 'box',
+        sessions: [makeSession('s0', 'zero'), makeSession('s1', 'one')],
+      })
+    })
+    expect(screen.getByRole('region', { name: 'one' })).toHaveClass('active')
+
+    // Old session closes with 4404 first, forcing a temporary fallback to s0.
+    const oldPane = FakeSocket.all.find((socket) => socket.url.includes('session=s1'))!
+    act(() => {
+      oldPane.readyState = 3
+      oldPane.onclose?.({ code: 4404 })
+    })
+    expect(screen.getByRole('region', { name: 'zero' })).toHaveClass('active')
+
+    // Control socket then delivers the replacement list followed by focus.
+    act(() => {
+      control().push({
+        type: 'sessions',
+        sessions: [makeSession('s0', 'zero'), makeSession('s2', 'two')],
+      })
+    })
+    act(() => {
+      control().push({ type: 'focus', id: 's2', source: 's1' })
+    })
+    expect(screen.getByRole('region', { name: 'two' })).toHaveClass('active')
+  })
+
+  it('does not steal focus when the user switched away before a replacement focus arrives', () => {
+    const makeSession = (id: string, title: string) => ({
+      ...session('done'), id, title, name: title,
+    })
+    window.localStorage.setItem('ene.active', 's1')
+    render(<App />)
+    act(() => {
+      control().open()
+      control().push({
+        type: 'sessions', csrf: 'c', host: 'box',
+        sessions: [makeSession('s0', 'zero'), makeSession('s1', 'one')],
+      })
+    })
+    fireEvent.click(screen.getByRole('button', { name: /zero/ }))
+    expect(screen.getByRole('region', { name: 'zero' })).toHaveClass('active')
+
+    act(() => {
+      control().push({
+        type: 'sessions',
+        sessions: [makeSession('s0', 'zero'), makeSession('s2', 'two')],
+      })
+      control().push({ type: 'focus', id: 's2', source: 's1' })
+    })
+    expect(screen.getByRole('region', { name: 'zero' })).toHaveClass('active')
+  })
 })

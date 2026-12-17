@@ -70,7 +70,7 @@ from ene.starred import (
     validate_conversation_id,
 )
 from ene.terminal import AtFileCompleter
-from ene.utils.io import EventHub
+from ene.utils.io import EventHub, is_slash_command
 from ene.utils.persistence import atomic_write_json
 
 
@@ -134,6 +134,21 @@ _SUMMARY_EVENTS = frozenset({
     "background_status", "session_meta", "model_changed", "user_message",
     "prompt_open", "prompt_resolved",
 })
+
+# Slash commands handled by the hub itself rather than forwarded to the worker
+# (mirrors LiveTerminal.LOCAL_COMMANDS for browser clients).
+HUB_COMMANDS = {
+    "clear": "Close the current session and start a new unnamed live session",
+}
+
+
+def _is_clear_command(text: str) -> bool:
+    """Whether *text* invokes the hub-local ``/clear`` command."""
+    stripped = text.strip()
+    if not is_slash_command(stripped):
+        return False
+    return stripped.split(maxsplit=1)[0].lower() == "/clear"
+
 
 # Discovery file: written by the hub so a second ``ene hub`` can detect that
 # one is already running on this machine.
@@ -377,7 +392,7 @@ class RemoteSession:
         self.background = 0
         self.context_status: dict | None = None
         self.active_indicator: dict | None = None
-        self.commands: dict[str, str] = {}
+        self.commands: dict[str, str] = dict(HUB_COMMANDS)
         self.info: dict[str, str] = {}
         # Per-round statistics, owned and persisted by the agent; the hub only
         # relays them (see ``round_stats`` / ``round_history`` events).
@@ -414,7 +429,7 @@ class RemoteSession:
         self.background = 0
         self.context_status = None
         self.active_indicator = None
-        self.commands = {}
+        self.commands = dict(HUB_COMMANDS)
         self.info = {}
         self.rounds = []
         self.active_round = None
@@ -478,15 +493,18 @@ class RemoteSession:
         indicator = status.get("active_indicator")
         self.active_indicator = dict(indicator) if isinstance(indicator, dict) else None
         commands = status.get("commands")
-        self.commands = (
-            {
-                name: description
-                for name, description in commands.items()
-                if isinstance(name, str) and isinstance(description, str)
-            }
-            if isinstance(commands, dict)
-            else {}
-        )
+        self.commands = {
+            **(
+                {
+                    name: description
+                    for name, description in commands.items()
+                    if isinstance(name, str) and isinstance(description, str)
+                }
+                if isinstance(commands, dict)
+                else {}
+            ),
+            **HUB_COMMANDS,
+        }
         model = status.get("model")
         if isinstance(model, str) and model:
             self.meta["model"] = model
@@ -548,11 +566,16 @@ class RemoteSession:
         elif etype == "commands":
             commands = data.get("commands")
             if isinstance(commands, dict):
-                self.commands = {
-                    name: description
-                    for name, description in commands.items()
-                    if isinstance(name, str) and isinstance(description, str)
+                merged = {
+                    **{
+                        name: description
+                        for name, description in commands.items()
+                        if isinstance(name, str) and isinstance(description, str)
+                    },
+                    **HUB_COMMANDS,
                 }
+                self.commands = merged
+                data = {**data, "commands": merged}
         if etype in {"context_status", "thinking_start"} and isinstance(
             data.get("context_tokens"), (int, float)
         ):
@@ -649,6 +672,8 @@ class Hub:
 
         # Sessions this hub has attached, keyed by worker runtime_id.
         self._sessions: dict[str, RemoteSession] = {}
+        # Sessions currently executing a hub-side /clear replacement.
+        self._clearing: set[str] = set()
         self._registry_lock = threading.Lock()
         # Last polled snapshot of every live session on this machine, attached
         # by this hub or not.
@@ -877,6 +902,21 @@ class Hub:
                 order = list(self._order)
             self._notify_control()
             atomic_write_json(HUB_ORDER_PATH, {"order": order})
+
+    def _replace_in_order(self, old_id: str, new_id: str) -> None:
+        """Keep a cleared session's sidebar slot for its replacement."""
+        with self._order_lock:
+            with self._registry_lock:
+                if old_id not in self._order:
+                    return
+                self._order = _clean_order(
+                    [new_id if item == old_id else item for item in self._order]
+                )
+                order = list(self._order)
+            try:
+                atomic_write_json(HUB_ORDER_PATH, {"order": order})
+            except OSError:
+                pass
 
     def refresh_records(self) -> list[dict]:
         """Re-poll the live-session registry and publish any change.
@@ -1161,6 +1201,131 @@ class Hub:
         self._log(f"ended: {record.get('name') or runtime_id[:8]} (session {runtime_id[:8]})")
         self.refresh_records()
         self._notify_control()
+
+    def clear_session(self, runtime_id: str) -> RemoteSession:
+        """Start an unnamed replacement in the same workspace/model, attach it,
+        focus it for browsers viewing *runtime_id*, and stop the old session.
+
+        The replacement is started and attached before the old worker is
+        stopped, so a startup failure leaves the current session intact.
+        """
+        with self._registry_lock:
+            session = self._sessions.get(runtime_id)
+            records = list(self._records)
+        if session is None:
+            raise LiveError(f"Live session not found: {runtime_id}")
+        record = next(
+            (r for r in records if str(r.get("runtime_id", "")) == runtime_id),
+            None,
+        )
+        if record is None:
+            record = next(
+                (
+                    r for r in self.refresh_records()
+                    if str(r.get("runtime_id", "")) == runtime_id
+                ),
+                None,
+            )
+
+        workspace = str((record or {}).get("workspace") or session.meta.get("cwd") or "")
+        if not workspace:
+            raise LiveError("Session has no working directory.")
+
+        raw_options = (record or {}).get("options")
+        options = dict(raw_options) if isinstance(raw_options, dict) else {}
+        options.pop("draft", None)
+        options["resume"] = None
+        options.setdefault("verbose", False)
+        options.setdefault("stream", True)
+        if options.get("base_url") is not None:
+            # A temporary connection belongs only to its original live session.
+            for key in (
+                "model", "base_url", "api", "api_key", "api_key_env",
+                "model_profile", "context_length", "max_output_tokens",
+            ):
+                options.pop(key, None)
+        else:
+            model = str(
+                session.meta.get("model")
+                or (record or {}).get("model")
+                or options.get("model")
+                or ""
+            )
+            options["model"] = model
+        context_status = session.context_status
+        if isinstance(context_status, dict):
+            effort = context_status.get("reasoning_effort")
+            if isinstance(effort, str) and effort:
+                options["reasoning_effort"] = effort
+
+        new_record = start_session(name="", workspace=workspace, options=options)
+        new_id = str(new_record["runtime_id"])
+        try:
+            self.refresh_records()
+            new_session = self.attach_session(new_id)
+        except BaseException:
+            try:
+                kill_session(new_record)
+            except Exception:
+                pass
+            self.refresh_records()
+            raise
+
+        self._replace_in_order(runtime_id, new_id)
+        self._control.publish("session_focus", id=new_id, source=runtime_id)
+        self._notify_control()
+        self.warm_path_index(new_session)
+        try:
+            self.end_session(runtime_id)
+        except LiveError as exc:
+            self._log(
+                f"cleared {runtime_id[:8]} into {new_id[:8]}, "
+                f"but could not stop the old session: {exc}"
+            )
+        return new_session
+
+    def _request_clear(self, runtime_id: str, text: str, action_id: str) -> bool:
+        """Accept a browser ``/clear`` submission and run the replacement off
+        the WebSocket receive loop so heartbeats stay responsive."""
+        with self._registry_lock:
+            session = self._sessions.get(runtime_id)
+            if session is None:
+                return False
+            already_clearing = runtime_id in self._clearing
+            if not already_clearing:
+                self._clearing.add(runtime_id)
+        if already_clearing:
+            error = "Session is already clearing."
+            session.ingest({
+                "type": "submission_rejected",
+                "data": {"action_id": action_id, "error": error},
+            })
+            session.ingest({"type": "warning", "data": {"text": error}})
+            return True
+
+        session.ingest({
+            "type": "user_message",
+            "data": {"text": text.strip(), "source": "web"},
+        })
+        session.ingest({"type": "system", "data": {"text": "Starting a new session…"}})
+
+        def run() -> None:
+            try:
+                self.clear_session(runtime_id)
+            except Exception as exc:
+                self._log(f"could not clear session {runtime_id[:8]}: {exc}")
+                current = self.get_session(runtime_id)
+                if current is not None:
+                    current.ingest({
+                        "type": "error",
+                        "data": {"text": f"Could not start a new session: {exc}"},
+                    })
+            finally:
+                with self._registry_lock:
+                    self._clearing.discard(runtime_id)
+
+        threading.Thread(target=run, name="ene-hub-clear", daemon=True).start()
+        return True
 
     def _keep_attachments(self, runtime_id: str, text: str) -> None:
         """Attachments a delivered message mentions are kept for good."""
@@ -2835,10 +3000,18 @@ class Hub:
         the worker link is a blocking socket.
         """
         session = self.get_session(session_id)
-        link = session.link if session is not None else None
-        if session is None or link is None:
+        if session is None:
             return False
         action = payload.get("type")
+        if action == "submit":
+            text = str(payload.get("text", ""))
+            if _is_clear_command(text):
+                return self._request_clear(
+                    session_id, text, str(payload.get("action_id", ""))
+                )
+        link = session.link
+        if link is None:
+            return False
         loop = asyncio.get_running_loop()
         if action in {"submit", "withdraw_pending"}:
             message = {**payload, "source": "web"}

@@ -86,6 +86,9 @@ export default function App() {
   }, [])
   const activeRef = useRef(activeId)
   activeRef.current = activeId
+  // If the active session disappears (e.g. closed by /clear) right before its
+  // replacement's focus frame arrives, remember it so focus still switches.
+  const fallbackFrom = useRef<string | null>(null)
 
   useEffect(() => applyTheme(theme), [theme])
   useEffect(() => armChime(), [])
@@ -107,6 +110,8 @@ export default function App() {
   }, [])
 
   const select = useCallback((id: string | null) => {
+    fallbackFrom.current = null
+    activeRef.current = id
     setActiveId(id)
     store.set('ene.active', id)
     setSidebarOpen(false)
@@ -131,8 +136,14 @@ export default function App() {
     onFatal: (code) => (code === 4400 ? setOriginRefused(true) : setAuth(false)),
     onMessage: (message) => {
       if (message.type === 'focus') {
-        // A session forked from the one in view opens in its place.
-        if (typeof message.id === 'string' && message.source === activeRef.current) select(message.id)
+        // A session forked or cleared from the one in view opens in its place.
+        if (
+          typeof message.id === 'string'
+          && typeof message.source === 'string'
+          && (message.source === activeRef.current || message.source === fallbackFrom.current)
+        ) {
+          select(message.id)
+        }
         return
       }
       if (message.type !== 'sessions') return
@@ -186,8 +197,14 @@ export default function App() {
     if (auth !== true) return
     if (activeId && attached.some((session) => session.id === activeId)) return
     const fallback = attached[0]?.id ?? null
-    if (fallback !== activeId) select(fallback)
-  }, [attached, activeId, auth, select])
+    if (fallback !== activeId) {
+      if (activeId) fallbackFrom.current = activeId
+      activeRef.current = fallback
+      setActiveId(fallback)
+      store.set('ene.active', fallback)
+      if (fallback) markRead(fallback)
+    }
+  }, [attached, activeId, auth, markRead])
 
   const run = useCallback(async (id: string, action: () => Promise<void>) => {
     if (busyId) return
