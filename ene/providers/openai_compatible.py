@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 from typing import Any, Callable
 
@@ -20,6 +21,66 @@ from .types import (
     entry_model_id,
     extract_model_capabilities,
 )
+
+
+_MAX_TOKENS_KEYS = ("max_tokens", "max_completion_tokens")
+_MODERN_OPENAI_MODEL_RE = re.compile(
+    r"^(?:o[134](?:$|[-.])|gpt-(?:[5-9]|[1-9]\d+)(?:$|[-.]))"
+)
+_UNSUPPORTED_PARAM_MARKERS = (
+    "unsupported",
+    "not supported",
+    "unrecognized",
+    "unknown",
+    "not permitted",
+    "not allowed",
+    "extra_forbidden",
+    "unexpected",
+)
+
+
+def _preferred_max_tokens_key(model: str) -> str:
+    """Pick the Chat Completions output-limit field for *model*.
+
+    OpenAI's o-series and GPT-5+ models reject the legacy ``max_tokens``
+    field, while many compatible gateways still expect it.
+    """
+    name = re.split(r"[:/]", model)[-1].lower()
+    if _MODERN_OPENAI_MODEL_RE.match(name):
+        return "max_completion_tokens"
+    return "max_tokens"
+
+
+def _has_token_name(text: str, name: str) -> bool:
+    return re.search(rf"(?<![a-z0-9_]){re.escape(name)}(?![a-z0-9_])", text) is not None
+
+
+def _alternate_max_tokens_key(exc: Exception, current: str) -> str | None:
+    """Return the other output-limit field when *exc* rejects *current*."""
+    if current not in _MAX_TOKENS_KEYS:
+        return None
+    status = getattr(exc, "status_code", None)
+    if status is not None and status not in (400, 422):
+        return None
+    alternate = (
+        "max_completion_tokens"
+        if current == "max_tokens"
+        else "max_tokens"
+    )
+    parts = [str(exc)]
+    for attr in ("param", "code", "body"):
+        value = getattr(exc, attr, None)
+        if value:
+            parts.append(str(value))
+    text = " ".join(parts).lower()
+    if not _has_token_name(text, current):
+        return None
+    if (
+        _has_token_name(text, alternate)
+        or any(marker in text for marker in _UNSUPPORTED_PARAM_MARKERS)
+    ):
+        return alternate
+    return None
 
 
 def _detail_tokens(details: Any, name: str) -> int:
@@ -92,6 +153,8 @@ class OpenAICompatibleProvider(LLMProvider):
         # each round skips a new TCP and TLS handshake. Only cancel() closes it.
         self._client: Any = None
         self._client_lock = threading.Lock()
+        # Learned per-model wire field after an endpoint rejects the default.
+        self._max_tokens_keys: dict[str, str] = {}
 
     def _new_client(self):
         from openai import OpenAI
@@ -148,6 +211,9 @@ class OpenAICompatibleProvider(LLMProvider):
             return ModelCapabilities(context_length=limit) if limit is not None else None
         return self._discover_capabilities(model)
 
+    def _max_tokens_key(self, model: str) -> str:
+        return self._max_tokens_keys.get(model) or _preferred_max_tokens_key(model)
+
     def _kwargs(self, request: CompletionRequest) -> dict[str, Any]:
         # Serialize at the wire boundary: Messages become OpenAI wire dicts,
         # minus the keys this API does not accept.
@@ -165,7 +231,7 @@ class OpenAICompatibleProvider(LLMProvider):
             "stream": request.stream,
         }
         if request.max_output_tokens is not None:
-            kwargs["max_tokens"] = request.max_output_tokens
+            kwargs[self._max_tokens_key(request.model)] = request.max_output_tokens
         if request.stream:
             kwargs["stream_options"] = {"include_usage": True}
         if request.tools:
@@ -196,12 +262,29 @@ class OpenAICompatibleProvider(LLMProvider):
             kwargs["timeout"] = request.timeout
         return kwargs
 
+    def _create_chat(self, client: Any, request: CompletionRequest) -> Any:
+        kwargs = self._kwargs(request)
+        try:
+            return client.chat.completions.create(**kwargs)
+        except Exception as exc:
+            current = self._max_tokens_key(request.model)
+            alternate = (
+                _alternate_max_tokens_key(exc, current)
+                if current in kwargs else None
+            )
+            if alternate is None:
+                raise
+            self._max_tokens_keys[request.model] = alternate
+            retry_kwargs = dict(kwargs)
+            retry_kwargs[alternate] = retry_kwargs.pop(current)
+            return client.chat.completions.create(**retry_kwargs)
+
     def complete(self, request: CompletionRequest) -> CompletionResult:
         if request.stream:
             raise ValueError("complete() requires stream=False")
         client = self._acquire()
         try:
-            response = client.chat.completions.create(**self._kwargs(request))
+            response = self._create_chat(client, request)
             choice = response.choices[0]
             return CompletionResult(
                 message=message_from_sdk(choice.message),
@@ -216,7 +299,7 @@ class OpenAICompatibleProvider(LLMProvider):
             raise ValueError("open_stream() requires stream=True")
         client = self._acquire()
         try:
-            raw_stream = client.chat.completions.create(**self._kwargs(request))
+            raw_stream = self._create_chat(client, request)
         except BaseException:
             self._release(client)
             raise

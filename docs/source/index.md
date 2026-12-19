@@ -53,6 +53,7 @@ openai:
 
 - At session start (and on `/model` switches in live sessions), Ene queries `/models` (or `/codex/models` for `openai-codex`) using the endpoint's credentials. The startup header's **Model** row shows the effective context limit and maximum output budget.
 - Positive integer `max_model_len` or `context_window` fields on the exact model ID supply the serving context limit, including vLLM's `--max-model-len` setting.
+- Chat Completions sends `max_completion_tokens` for OpenAI o-series and GPT-5+ model IDs and `max_tokens` for other models. If an endpoint rejects the field as unsupported, Ene retries once with the other name and remembers it for that model.
 - When the catalog advertises `supported_reasoning_levels` (or `supported_reasoning_efforts` / `reasoning_efforts`), Ene uses those exact effort levels for `/effort` and the Web UI picker and sends selected values verbatim instead of remapping through static rules.
 - Discovery runs once per session model; `/model` resets it. Direct chat and batch calls without session initialization discover capabilities before their first request.
 - With a discovered or explicitly configured context, the default output budget is `min(profile output limit, context / 4)`. A 32,768-token server gets an 8,192-token output budget.

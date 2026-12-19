@@ -271,6 +271,233 @@ def test_openai_provider_builds_chat_request_and_normalizes_usage(monkeypatch):
     assert provider._active_client is None
 
 
+@pytest.mark.parametrize("model", [
+    "gpt-5", "gpt-5.4", "gpt-6-astra", "gpt-10", "openai/GPT-6.2-SOL",
+    "openai:gpt-5-mini", "o1", "o3-mini", "azure/openai/o4-mini",
+])
+def test_modern_openai_models_send_max_completion_tokens(model):
+    provider = OpenAICompatibleProvider(ProviderSettings(api_key="key", base_url="url"))
+    wire = provider._kwargs(CompletionRequest(
+        model=model,
+        messages=[Message.user("hello")],
+        stream=False,
+        max_output_tokens=1234,
+    ))
+    assert wire["max_completion_tokens"] == 1234
+    assert "max_tokens" not in wire
+
+
+class _UnsupportedParamError(Exception):
+    status_code = 400
+
+
+def test_openai_provider_retries_rejected_max_tokens_and_remembers(monkeypatch):
+    message = (
+        "Error code: 400 - {'error': {'message': \"Unsupported parameter: "
+        "'max_tokens' is not supported with this model. Use "
+        "'max_completion_tokens' instead.\", 'param': 'max_tokens', "
+        "'code': 'unsupported_parameter'}}"
+    )
+    response = NS(
+        choices=[NS(message=_message(), finish_reason="stop")],
+        usage=_usage(),
+    )
+
+    class Client:
+        def __init__(self):
+            self.calls = []
+            self.chat = NS(completions=NS(create=self.create))
+
+        def create(self, **kwargs):
+            self.calls.append(kwargs)
+            if "max_tokens" in kwargs:
+                raise _UnsupportedParamError(message)
+            return response
+
+    client = Client()
+    provider = OpenAICompatibleProvider(ProviderSettings(api_key="key", base_url="url"))
+    monkeypatch.setattr(provider, "_new_client", lambda: client)
+    request = CompletionRequest(
+        model="deployment-name",
+        messages=[Message.user("hello")],
+        stream=False,
+        max_output_tokens=1234,
+    )
+
+    assert provider.complete(request).message.text == "done"
+    assert client.calls[0]["max_tokens"] == 1234
+    assert "max_completion_tokens" not in client.calls[0]
+    assert client.calls[1]["max_completion_tokens"] == 1234
+    assert "max_tokens" not in client.calls[1]
+
+    assert provider.complete(request).message.text == "done"
+    assert len(client.calls) == 3
+    assert client.calls[2]["max_completion_tokens"] == 1234
+    assert "max_tokens" not in client.calls[2]
+
+
+def test_openai_provider_open_stream_retries_bad_request_and_remembers(monkeypatch):
+    import httpx
+    import openai
+
+    body = {
+        "error": {
+            "message": (
+                "Unsupported parameter: 'max_tokens' is not supported with "
+                "this model. Use 'max_completion_tokens' instead."
+            ),
+            "type": "invalid_request_error",
+            "param": "max_tokens",
+            "code": "unsupported_parameter",
+        }
+    }
+    req = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
+    resp = httpx.Response(400, request=req, json=body)
+    err = openai.BadRequestError(
+        message=f"Error code: 400 - {body}",
+        response=resp,
+        body=body,
+    )
+
+    class RawStream(list):
+        def close(self):
+            pass
+
+    chunk = NS(
+        choices=[NS(
+            finish_reason="stop",
+            delta=NS(
+                role="assistant",
+                content="ok",
+                reasoning=None,
+                reasoning_content=None,
+                tool_calls=None,
+                model_extra={},
+            ),
+        )],
+        usage=_usage(),
+    )
+
+    class Client:
+        def __init__(self):
+            self.calls = []
+            self.chat = NS(completions=NS(create=self.create))
+
+        def create(self, **kwargs):
+            self.calls.append(kwargs)
+            if "max_tokens" in kwargs:
+                raise err
+            return RawStream([chunk])
+
+    client = Client()
+    provider = OpenAICompatibleProvider(ProviderSettings(api_key="key", base_url="url"))
+    monkeypatch.setattr(provider, "_new_client", lambda: client)
+    request = CompletionRequest(
+        model="deployment-name",
+        messages=[Message.user("hello")],
+        stream=True,
+        max_output_tokens=1234,
+    )
+
+    stream = provider.open_stream(request)
+    try:
+        assert stream.consume().message.text == "ok"
+    finally:
+        stream.close()
+
+    assert provider._active_client is None
+    assert client.calls[0]["max_tokens"] == 1234
+    assert "max_completion_tokens" not in client.calls[0]
+    assert client.calls[1]["max_completion_tokens"] == 1234
+    assert "max_tokens" not in client.calls[1]
+
+    stream2 = provider.open_stream(request)
+    try:
+        assert stream2.consume().message.text == "ok"
+    finally:
+        stream2.close()
+    assert len(client.calls) == 3
+    assert client.calls[2]["max_completion_tokens"] == 1234
+    assert "max_tokens" not in client.calls[2]
+
+
+def test_openai_provider_does_not_swap_max_tokens_on_range_or_server_errors(monkeypatch):
+    class _ServerError(Exception):
+        status_code = 500
+
+    for error in (
+        _UnsupportedParamError(
+            "Error code: 400 - {'error': {'message': 'max_tokens is too large: "
+            "128000. This model supports at most 16384 completion tokens.', "
+            "'type': 'invalid_request_error', 'param': 'max_tokens'}}"
+        ),
+        _ServerError("HTTP 500: unsupported max_tokens internal proxy failure"),
+    ):
+        class Client:
+            def __init__(self, exc):
+                self.exc = exc
+                self.calls = []
+                self.chat = NS(completions=NS(create=self.create))
+
+            def create(self, **kwargs):
+                self.calls.append(kwargs)
+                raise self.exc
+
+        client = Client(error)
+        provider = OpenAICompatibleProvider(ProviderSettings(api_key="key", base_url="url"))
+        monkeypatch.setattr(provider, "_new_client", lambda: client)
+        request = CompletionRequest(
+            model="deployment-name",
+            messages=[Message.user("hello")],
+            stream=False,
+            max_output_tokens=128000,
+        )
+
+        with pytest.raises(type(error)):
+            provider.complete(request)
+        assert len(client.calls) == 1
+        assert provider._max_tokens_keys == {}
+
+
+def test_openai_provider_falls_back_to_max_tokens_for_legacy_gateway(monkeypatch):
+    response = NS(
+        choices=[NS(message=_message(), finish_reason="stop")],
+        usage=_usage(),
+    )
+
+    class Client:
+        def __init__(self):
+            self.calls = []
+            self.chat = NS(completions=NS(create=self.create))
+
+        def create(self, **kwargs):
+            self.calls.append(kwargs)
+            if "max_completion_tokens" in kwargs:
+                raise _UnsupportedParamError(
+                    "Unrecognized request argument supplied: max_completion_tokens"
+                )
+            return response
+
+    client = Client()
+    provider = OpenAICompatibleProvider(ProviderSettings(api_key="key", base_url="url"))
+    monkeypatch.setattr(provider, "_new_client", lambda: client)
+    request = CompletionRequest(
+        model="gpt-6-astra",
+        messages=[Message.user("hello")],
+        stream=False,
+        max_output_tokens=1234,
+    )
+
+    assert provider.complete(request).message.text == "done"
+    assert client.calls[0]["max_completion_tokens"] == 1234
+    assert client.calls[1]["max_tokens"] == 1234
+    assert "max_completion_tokens" not in client.calls[1]
+
+    assert provider.complete(request).message.text == "done"
+    assert client.calls[2]["max_tokens"] == 1234
+    assert "max_completion_tokens" not in client.calls[2]
+
+
 def test_openai_provider_stream_is_closed_and_normalized(monkeypatch):
     chunks = [
         NS(
