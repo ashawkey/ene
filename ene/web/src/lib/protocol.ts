@@ -112,6 +112,8 @@ export type ContextSnapshot = {
   model_icon?: string
   /** Absent when the model has no configurable reasoning effort. */
   reasoning_effort?: string
+  /** Native reasoning effort levels supported by the active model. */
+  reasoning_efforts?: string[]
 }
 
 export type Indicator = {
@@ -348,6 +350,8 @@ export type SessionOptions = {
   personas: string[]
   default_persona: string
   reasoning_efforts: string[]
+  /** Model alias → native effort levels it supports (empty when none). */
+  model_reasoning_efforts?: Record<string, string[]>
   /** Model alias → the effort it starts at when none is chosen. */
   default_reasoning_efforts: Record<string, string>
 }

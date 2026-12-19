@@ -403,3 +403,119 @@ def test_output_cap_shrinks_when_prompt_plus_cap_would_overrun_the_window(agent_
     agent.call_api()
 
     assert requests[-1].max_output_tokens == 100_000 - 50_000 - 2_000
+
+
+def test_models_discovery_extracts_reasoning_efforts_and_publishes_to_status(monkeypatch, tmp_path):
+    from ene.providers import ModelCapabilities
+
+    monkeypatch.setattr(config, "conf", {"openai": {
+        "next": {"model": "gateway-next", "api_key": "k", "base_url": "http://server/v1"},
+    }})
+
+    def handle(request):
+        return httpx.Response(200, json={"object": "list", "data": [
+            {
+                "id": "gateway-model",
+                "object": "model",
+                "context_window": 200000,
+                "default_reasoning_level": "medium",
+                "supported_reasoning_levels": [
+                    {"effort": "low"},
+                    {"effort": "medium"},
+                    {"effort": "ultra"},
+                ],
+            },
+            {
+                "id": "gateway-plain",
+                "object": "model",
+                "supported_reasoning_levels": [],
+            },
+        ]})
+
+    provider = OpenAICompatibleProvider(ProviderSettings())
+    client = OpenAI(
+        api_key="test-key", base_url="http://server/v1", max_retries=0,
+        http_client=httpx.Client(transport=httpx.MockTransport(handle)),
+    )
+    monkeypatch.setattr(provider, "_new_client", lambda: client)
+
+    caps = provider.model_capabilities("gateway-model")
+    assert caps == ModelCapabilities(
+        context_length=200000,
+        reasoning_efforts=("low", "medium", "ultra"),
+        default_reasoning_effort="medium",
+    )
+    plain = provider.model_capabilities("gateway-plain")
+    assert plain == ModelCapabilities(reasoning_efforts=())
+
+    monkeypatch.setattr(
+        OpenAICompatibleProvider,
+        "model_capabilities",
+        lambda self, model: (
+            ModelCapabilities(
+                context_length=200000,
+                reasoning_efforts=("low", "medium", "ultra"),
+                default_reasoning_effort="medium",
+            )
+            if model in ("gateway-model", "gateway-next")
+            else None
+        ),
+    )
+    agent = LLMAgent(
+        model="gateway-model",
+        api_key="k",
+        base_url="http://server/v1",
+        stream=False,
+        terminal_prompts=False,
+        console=AgentConsole(render_terminal=False),
+        work_dir=str(tmp_path),
+        reasoning_effort="high",
+    )
+    try:
+        agent._initialize_chat_session()
+        assert agent.supported_reasoning_efforts == ("low", "medium", "ultra")
+        # "high" is unsupported -> coerced to closest supported level ("medium").
+        assert agent.reasoning_effort == "medium"
+        status = agent._status_suffix().event_data()
+        assert status["reasoning_effort"] == "medium"
+        assert status["reasoning_efforts"] == ["low", "medium", "ultra"]
+
+        agent._cmd_effort("/effort ultra")
+        assert agent.reasoning_effort == "ultra"
+
+        sent = []
+        agent._blocking_completion = lambda req: sent.append(req) or CompletionResult(
+            Message.assistant("ok"), None, "stop"
+        )
+        agent.context.add(Message.user("hi"))
+        agent.call_api()
+        assert sent[0].reasoning_effort == "ultra"
+        assert sent[0].supported_reasoning_efforts == ("low", "medium", "ultra")
+
+        # Switching models in an active session discovers capabilities immediately.
+        agent._cmd_model("/model next")
+        assert agent.supported_reasoning_efforts == ("low", "medium", "ultra")
+        assert agent.context_length == 200000
+    finally:
+        agent.close()
+
+
+def test_codex_unknown_model_keeps_reasoning_control_consistent(tmp_path):
+    agent = LLMAgent(
+        model="gpt-7-future",
+        provider_name="openai-codex",
+        api_key="",
+        base_url="",
+        stream=False,
+        terminal_prompts=False,
+        console=AgentConsole(render_terminal=False),
+        work_dir=str(tmp_path),
+        reasoning_effort="high",
+    )
+    try:
+        assert agent.supported_reasoning_efforts == ("none", "minimal", "low", "medium", "high", "xhigh")
+        status = agent._status_suffix().event_data()
+        assert status["reasoning_effort"] == "high"
+        assert status["reasoning_efforts"] == ["none", "minimal", "low", "medium", "high", "xhigh"]
+    finally:
+        agent.close()

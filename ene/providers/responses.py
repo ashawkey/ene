@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Iterable
 
-from ene.models import reasoning_kwargs, resolve_model_profile
+from ene.models import DEFAULT_CODEX_EFFORTS, reasoning_kwargs, resolve_model_profile
 from ene.messages import ContentPart, ImagePart, Message, RawPart, TextPart, ToolCall
 from .types import CompletionRequest, CompletionResult, CompletionStream, ProviderError, ProviderUsage
 
@@ -111,16 +111,25 @@ def _prompt_cache_key(session_id: str | None) -> str | None:
     return value or None
 
 
-# Reasoning styles whose models accept the Responses ``reasoning`` field.
-_OPENAI_REASONING_STYLES = frozenset({"openai", "openai-astra", "openai-6"})
-
-
 def build_responses_body(
     request: CompletionRequest, *, state_key: str = "openai-codex",
     codex: bool = False, reasoning_style: str | None = None,
+    reasoning_efforts: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     instructions, items = _messages_to_input(request.messages, request.model, state_key)
-    style = reasoning_style or resolve_model_profile(request.model).reasoning
+    profile = resolve_model_profile(request.model)
+    style = reasoning_style or profile.reasoning
+    supported = (
+        request.supported_reasoning_efforts
+        if request.supported_reasoning_efforts is not None
+        else reasoning_efforts
+    )
+    if supported is None:
+        if style == "openai" and profile.reasoning_efforts:
+            supported = profile.reasoning_efforts
+        elif codex:
+            supported = DEFAULT_CODEX_EFFORTS
+    has_reasoning = bool(supported) if supported is not None else (style == "openai")
     body: dict[str, Any] = {
         "model": request.model,
         "store": False,
@@ -146,10 +155,11 @@ def build_responses_body(
     }
     if request.tools:
         body["tools"] = _responses_tools(request.tools, strict=None if codex else False)
-    if request.reasoning_effort is not None and (codex or style in _OPENAI_REASONING_STYLES):
+    if request.reasoning_effort is not None and has_reasoning:
         effort = reasoning_kwargs(
-            style if style in _OPENAI_REASONING_STYLES else "openai",
+            "openai",
             request.reasoning_effort,
+            supported_efforts=supported,
         )["reasoning_effort"]
         body["reasoning"] = {
             "effort": effort,
@@ -157,7 +167,7 @@ def build_responses_body(
         }
     if not codex and request.max_output_tokens is not None:
         body["max_output_tokens"] = request.max_output_tokens
-    if not codex and style not in _OPENAI_REASONING_STYLES:
+    if not codex and not has_reasoning:
         # Non-reasoning models need neither encrypted reasoning nor verbosity.
         body.pop("include")
         body["text"].pop("verbosity")

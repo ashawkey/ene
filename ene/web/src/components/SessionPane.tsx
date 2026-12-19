@@ -367,6 +367,7 @@ export function SessionPane({
             modelIcon={view.context?.model_icon}
             onModel={(alias) => session.command(`/model ${alias}`)}
             effort={view.context?.reasoning_effort}
+            efforts={view.context?.reasoning_efforts}
             onEffort={(level) => session.command(`/effort ${level}`)}
           />
         </div>

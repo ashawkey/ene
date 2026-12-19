@@ -15,6 +15,7 @@ class ProviderSettings:
     api_key: str = ""
     base_url: str = ""
     reasoning_style: str | None = None
+    reasoning_efforts: tuple[str, ...] | None = None
     api: str = "chat_completions"
 
 

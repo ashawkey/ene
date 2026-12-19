@@ -47,24 +47,25 @@ openai:
 - **Unique prefixes work:** `gpt-6` selects `gpt-6-astra` if unambiguous. Matching is case-sensitive; exact aliases win, and ambiguous prefixes list their matches.
 - **Defaults follow the model ID**, not the alias. Model-family matching is case-insensitive and accepts provider prefixes.
 - Omitting `model` sends the alias as the ID; unknown IDs fall back to **1,000,000 context tokens** and **32,000 output tokens** when serving limits are unavailable.
-- **Override budgets** per model with `context_length` and `max_output_tokens`.
+- **Override budgets and profiles** per model with `context_length`, `max_output_tokens`, `model_profile`, and `reasoning_efforts` (a list of allowed effort levels, or `[]` to disable effort controls).
 
-#### Automatic token budgets
+#### Automatic model capabilities
 
-- At session start, Ene queries `/models` using the endpoint's credentials for Chat Completions and API-key Responses. The startup header's **Model** row shows the context limit and maximum output budget.
-- A positive integer `max_model_len` on the exact model ID supplies the serving context limit, including vLLM's `--max-model-len` setting.
-- Discovery runs once per session model; `/model` resets it for the next request. Direct chat and batch calls without session initialization discover limits before their first request.
+- At session start (and on `/model` switches in live sessions), Ene queries `/models` (or `/codex/models` for `openai-codex`) using the endpoint's credentials. The startup header's **Model** row shows the effective context limit and maximum output budget.
+- Positive integer `max_model_len` or `context_window` fields on the exact model ID supply the serving context limit, including vLLM's `--max-model-len` setting.
+- When the catalog advertises `supported_reasoning_levels` (or `supported_reasoning_efforts` / `reasoning_efforts`), Ene uses those exact effort levels for `/effort` and the Web UI picker and sends selected values verbatim instead of remapping through static rules.
+- Discovery runs once per session model; `/model` resets it. Direct chat and batch calls without session initialization discover capabilities before their first request.
 - With a discovered or explicitly configured context, the default output budget is `min(profile output limit, context / 4)`. A 32,768-token server gets an 8,192-token output budget.
-- Explicit context limits skip discovery; explicit output limits are preserved. Missing metadata, unsupported endpoints, or failed discovery leave profile defaults in place. Discovery requests use a five-second timeout without retries.
+- Explicit context limits and output limits are preserved; discovery is skipped only when both context length and profile/effort controls are pinned explicitly. Missing metadata, unsupported endpoints, or failed discovery fall back to profile defaults. Discovery requests use a five-second timeout without retries.
 - A context-overflow error stating a smaller maximum context length updates an inferred limit and allows one corrected retry. Explicit context overrides are not replaced.
-- `/models` fields are not standardized. Set limits explicitly when your gateway omits them and its errors do not report the limit. A separate output-token hard cap cannot be inferred from the context window.
+- `/models` fields are not standardized across gateways. Set `context_length`, `model_profile`, or `reasoning_efforts` in `~/.ene.yaml` when your gateway omits them. A separate output-token hard cap cannot be inferred from the context window.
 - `ene models` lists configured/profile defaults without contacting endpoints; active-session status shows detected limits.
 
 #### Reasoning detection
 
 - Ene displays thinking returned in `reasoning_content` or `reasoning`, independently of whether the model profile supports effort control.
 - Without configured effort control, the startup header shows **auto (server default)**. `/effort` reports **detected (server default)** after a response includes reasoning text or reports nonzero reasoning-token usage.
-- `/models` does not standardize reasoning capabilities. Ene does not send guessed thinking toggles or generate test responses; absence of reasoning in one response does not prove it is unsupported.
+- When `/models` omits reasoning capabilities, Ene falls back to the model profile (or explicit `reasoning_efforts` in `~/.ene.yaml`) and never guesses thinking toggles or generates probe responses.
 - Thinking must be enabled on the served checkpoint or server. For [Qwen3-VL](commands.md#temporary-endpoints-and-model-profiles), `--reasoning-effort` does not switch thinking on or off.
 - Raw `<think>` text inside `content` remains ordinary answer text. Configure the server's reasoning parser to expose thinking separately.
 

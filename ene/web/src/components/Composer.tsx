@@ -77,6 +77,7 @@ export function Composer({
   modelIcon,
   onModel,
   effort,
+  efforts,
   onEffort,
 }: {
   sessionId: string
@@ -111,6 +112,8 @@ export function Composer({
   onModel: (alias: string) => void
   /** Current reasoning effort; absent when the model has no effort control. */
   effort?: string
+  /** Supported reasoning efforts for the active model. */
+  efforts?: string[]
   /** Set reasoning effort; same as `/effort <level>`. */
   onEffort: (level: string) => void
 }) {
@@ -543,7 +546,7 @@ export function Composer({
           />
           {effort ? (
             <EffortPicker
-              efforts={options.reasoning_efforts}
+              efforts={efforts?.length ? efforts : options.reasoning_efforts}
               effort={effort}
               disabled={!connected}
               onEffort={onEffort}
@@ -746,16 +749,18 @@ function EffortPicker({
   onEffort: (level: string) => void
 }) {
   const choices = efforts.includes(effort) ? efforts : [effort, ...efforts]
-  const tip = 'Reasoning effort (/effort)'
+  const fixed = choices.length <= 1
+  const locked = disabled || fixed
+  const tip = fixed ? 'Fixed reasoning effort' : 'Reasoning effort (/effort)'
   return (
-    <label className={`model-picker ${disabled ? 'disabled' : ''}`} data-tip={tip}>
+    <label className={`model-picker ${locked ? 'disabled' : ''}`} data-tip={tip}>
       <Brain size={13} />
       <span className="clamp">{effort}</span>
-      <ChevronDown size={12} className="model-caret" />
+      {fixed ? null : <ChevronDown size={12} className="model-caret" />}
       <select
         value={effort}
         aria-label="Reasoning effort"
-        disabled={disabled}
+        disabled={locked}
         onChange={(event) => {
           const next = event.target.value
           if (next && next !== effort) onEffort(next)

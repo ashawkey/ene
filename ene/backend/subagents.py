@@ -12,7 +12,11 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ene.config import CONFIG_PATH, conf
-from ene.models import REASONING_EFFORTS, resolve_model_alias
+from ene.models import (
+    REASONING_EFFORTS,
+    parse_configured_reasoning_efforts,
+    resolve_model_alias,
+)
 from ene.personas import DEFAULT_PERSONA, discover_personas, get_persona
 from ene.providers import provider_names
 from ene.ui import AgentConsole
@@ -659,6 +663,7 @@ class SubagentManager:
                     "max_output_tokens": parent.max_output_tokens,
                     "compaction_ratio": parent.compaction_ratio,
                     "model_profile": getattr(parent, "model_profile", None),
+                    "reasoning_efforts": getattr(parent, "_configured_reasoning_efforts", None),
                 },
                 parent_alias,
                 effort,
@@ -685,6 +690,10 @@ class SubagentManager:
                 "context_length": model_conf.get("context_length"),
                 "max_output_tokens": model_conf.get("max_output_tokens"),
                 "compaction_ratio": model_conf.get("compaction_ratio"),
+                "model_profile": model_conf.get("model_profile"),
+                "reasoning_efforts": parse_configured_reasoning_efforts(
+                    model_conf.get("reasoning_efforts")
+                ),
             },
             resolved_alias,
             effort,

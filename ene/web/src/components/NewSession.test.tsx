@@ -81,6 +81,39 @@ describe('new session dialog', () => {
     expect(createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ model: 'deep', persona: 'coder', reasoning_effort: 'medium' }))
   })
 
+  it('shows per-model reasoning efforts and disables reasoning for non-reasoning models', async () => {
+    vi.mocked(sessionOptions).mockResolvedValue({
+      models: ['astra', 'plain', 'kimi'],
+      default_model: 'astra',
+      personas: ['coder'],
+      default_persona: 'coder',
+      reasoning_efforts: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+      model_reasoning_efforts: {
+        astra: ['low', 'medium', 'high', 'xhigh', 'max'],
+        plain: [],
+        kimi: ['max'],
+      },
+      default_reasoning_efforts: { astra: 'high', plain: 'high', kimi: 'max' },
+    })
+    await openAt('/b')
+    const model = screen.getByRole('combobox', { name: /Model/ }) as HTMLSelectElement
+    const effort = screen.getByRole('combobox', { name: /Reasoning/ }) as HTMLSelectElement
+    expect([...effort.options].map((option) => option.value)).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
+    expect(effort.disabled).toBe(false)
+    expect(effort.value).toBe('high')
+
+    fireEvent.change(model, { target: { value: 'plain' } })
+    expect(effort.disabled).toBe(true)
+    expect(effort.value).toBe('')
+    expect([...effort.options].map((option) => option.textContent)).toEqual(['auto (server default)'])
+
+    fireEvent.change(model, { target: { value: 'kimi' } })
+    expect(effort.disabled).toBe(true)
+    expect(effort.value).toBe('max')
+    await start()
+    expect(createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ model: 'kimi', reasoning_effort: 'max' }))
+  })
+
   it('resumes the conversation picked for the working directory', async () => {
     await openAt('/a')
     fireEvent.click(screen.getByRole('button', { name: /old work/ }))

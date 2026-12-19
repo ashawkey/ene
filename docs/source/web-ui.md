@@ -46,7 +46,7 @@ Select **+** in the sidebar (or **New session** on the empty screen):
 
 - **Working directory:** type a path, browse folders, or pick a recent workspace. **New folder** in the browser creates a folder in the one shown; a typed path that does not exist offers to create it.
 - **Name:** optional, as with `ene new NAME`.
-- **Model / Persona / Reasoning:** CLI-equivalent choices, including the workspace's personas. Persona starts at `coder` and reasoning at the model's configured effort (else `high`), so both are always shown explicitly.
+- **Model / Persona / Reasoning:** CLI-equivalent choices, including the workspace's personas. Persona starts at `coder` and reasoning shows the selected model's supported effort levels (or `auto (server default)` when the model has no effort control).
 - **Conversation:** start fresh, or resume a saved conversation. Saved ones are grouped by date (newest first) and searchable by title, last request, or ID; live conversations cannot be selected twice.
 
 The hub starts and attaches the worker, then opens it. The dialog remembers your last choices.
@@ -118,7 +118,7 @@ The sidebar groups every live session on the machine:
 - Escape or the stop button stops the round.
 - **Attachments:** drop files on the message box, paste them, or click the paperclip. See [attachments](#attachments).
 - **Model:** the picker next to the send button shows the current model as `alias (model name)`; choosing another sends `/model <name>`. It is locked while a round runs.
-- **Reasoning effort:** the picker beside it sends `/effort <level>` and applies from the next model request, even mid-round. It is hidden for models without effort control.
+- **Reasoning effort:** the picker beside it lists the active model's supported effort levels (from API discovery, `~/.ene.yaml`, or the model profile), sends `/effort <level>`, and applies from the next model request, even mid-round. It is hidden for models without effort control.
 - **Status line:** above the composer while the agent works: activity, elapsed time, session tokens, and, while a reply streams, its time to first token (`TTFT 1.8s`) and estimated output speed (`~42 tok/s`).
 - **Background processes:** an "N running" chip in the status line stays visible, even while idle, until every background process exits; click it to open Processes.
 

@@ -259,6 +259,14 @@ function ConversationPicker({
   )
 }
 
+const effortsFor = (data: SessionOptions | null, modelAlias: string): string[] | null => {
+  if (!data) return null
+  if (data.model_reasoning_efforts && Object.prototype.hasOwnProperty.call(data.model_reasoning_efforts, modelAlias)) {
+    return data.model_reasoning_efforts[modelAlias]
+  }
+  return data.reasoning_efforts
+}
+
 export function NewSessionDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (session: SessionSummary) => void }) {
   const [last] = useState(remembered)
   const [cwd, setCwd] = useState(last.cwd ?? '')
@@ -308,7 +316,14 @@ export function NewSessionDialog({ onClose, onCreated }: { onClose: () => void; 
           setModel(nextModel)
           // Persona and reasoning are always explicit, never a hidden default.
           setPersona(pick(current.persona, data.personas, data.personas.includes(data.default_persona) ? data.default_persona : data.personas[0] ?? ''))
-          setEffort(pick(current.effort, data.reasoning_efforts, data.default_reasoning_efforts?.[nextModel] ?? 'high'))
+          const nextEfforts = effortsFor(data, nextModel) ?? []
+          if (!nextEfforts.length) {
+            setEffort('')
+          } else {
+            const fallback = data.default_reasoning_efforts?.[nextModel] ?? 'high'
+            const safeFallback = nextEfforts.includes(fallback) ? fallback : nextEfforts[nextEfforts.length - 1]
+            setEffort(pick(current.effort, nextEfforts, safeFallback))
+          }
         })
         .catch(() => !cancelled && setOptions(null))
         .finally(done)
@@ -330,9 +345,22 @@ export function NewSessionDialog({ onClose, onCreated }: { onClose: () => void; 
 
   const changeModel = (next: string) => {
     setModel(next)
+    const nextEfforts = effortsFor(options, next)
+    if (nextEfforts && !nextEfforts.length) {
+      setEffort('')
+      return
+    }
     // Each model starts at its own configured effort, as in the CLI.
     const preferred = options?.default_reasoning_efforts?.[next]
-    if (preferred) setEffort(preferred)
+    if (nextEfforts?.length) {
+      if (preferred && nextEfforts.includes(preferred)) {
+        setEffort(preferred)
+      } else if (!nextEfforts.includes(effort)) {
+        setEffort(nextEfforts[nextEfforts.length - 1])
+      }
+    } else if (preferred) {
+      setEffort(preferred)
+    }
   }
 
   const submit = async () => {
@@ -351,6 +379,8 @@ export function NewSessionDialog({ onClose, onCreated }: { onClose: () => void; 
   }
 
   const choices = (list: string[] | undefined, current: string) => (list?.length ? list : current ? [current] : [])
+  const activeEfforts = effortsFor(options, model)
+  const effortSupported = activeEfforts === null || activeEfforts.length > 0
   const loadingNote = checking ? <span className="field-note"><Spinner size={11} />loading…</span> : null
   const picked = saved.find((item) => item.id === resume)
   return (
@@ -416,8 +446,16 @@ export function NewSessionDialog({ onClose, onCreated }: { onClose: () => void; 
               </label>
               <label className="field">
                 <span className="field-label"><Brain size={14} />Reasoning</span>
-                <select value={effort} onChange={(event) => setEffort(event.target.value)}>
-                  {choices(options?.reasoning_efforts, effort).map((item) => <option key={item} value={item}>{item}</option>)}
+                <select
+                  value={effortSupported ? effort : ''}
+                  onChange={(event) => setEffort(event.target.value)}
+                  disabled={!effortSupported || (activeEfforts !== null && activeEfforts.length <= 1)}
+                >
+                  {effortSupported ? (
+                    choices(activeEfforts ?? undefined, effort).map((item) => <option key={item} value={item}>{item}</option>)
+                  ) : (
+                    <option value="">auto (server default)</option>
+                  )}
                 </select>
               </label>
             </div>

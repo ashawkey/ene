@@ -8,7 +8,11 @@ from urllib.parse import urlsplit
 
 from ene.config import CONFIG_PATH
 from ene.context import resolve_compaction_ratio
-from ene.models import resolve_model_alias, resolve_model_profile
+from ene.models import (
+    parse_configured_reasoning_efforts,
+    resolve_model_alias,
+    resolve_model_profile,
+)
 from ene.providers import provider_names
 
 
@@ -59,8 +63,15 @@ def resolve_session_model(options: dict[str, Any], config: dict) -> dict[str, An
     if api not in ("chat_completions", "responses"):
         raise ValueError("api must be 'chat_completions' or 'responses'")
     profile = options.get("model_profile")
+    if profile is None:
+        profile = model_conf.get("model_profile")
     if profile is not None:
+        if not isinstance(profile, str):
+            raise ValueError("model_profile must be a string")
         resolve_model_profile(model_conf.get("model", alias), profile)
+    configured_efforts = parse_configured_reasoning_efforts(
+        model_conf.get("reasoning_efforts")
+    )
     result = {
         "model": model_conf.get("model", alias),
         "model_alias": alias,
@@ -71,6 +82,7 @@ def resolve_session_model(options: dict[str, Any], config: dict) -> dict[str, An
         "model_profile": profile,
         "compaction_ratio": resolve_compaction_ratio(model_conf.get("compaction_ratio")),
         "reasoning_effort": options.get("reasoning_effort") or model_conf.get("reasoning_effort", "high"),
+        "reasoning_efforts": configured_efforts,
     }
     for field in ("context_length", "max_output_tokens"):
         override = options.get(field)

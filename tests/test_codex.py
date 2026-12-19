@@ -523,3 +523,81 @@ def test_oauth_refresh_network_error_stays_retryable(monkeypatch, tmp_path):
         provider._resolve_credential()
 
     assert info.value.retryable is True
+
+
+def test_codex_model_capabilities_discovers_real_efforts_and_context(monkeypatch, tmp_path):
+    store = CredentialStore(tmp_path / "auth.json")
+    store.write_oauth("openai-codex", _credential(account_id="acct-9"))
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, json={
+            "models": [
+                {
+                    "slug": "gpt-6.2-astra",
+                    "context_window": 372000,
+                    "default_reasoning_level": "medium",
+                    "supported_reasoning_levels": [
+                        {"effort": "low", "description": "Fast"},
+                        {"effort": "medium", "description": "Balanced"},
+                        {"effort": "high", "description": "Deep"},
+                        {"effort": "max", "description": "Max"},
+                        {"effort": "ultra", "description": "Ultra"},
+                    ],
+                },
+                {
+                    "slug": "gpt-nonreasoning",
+                    "context_window": 128000,
+                    "supported_reasoning_levels": [],
+                },
+            ],
+        })
+
+    provider = OpenAICodexProvider(ProviderSettings(), store=store)
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(provider, "_new_client", lambda timeout: client)
+
+    caps = provider.model_capabilities("gpt-6.2-astra")
+    assert caps is not None
+    assert caps.context_length == 372000
+    assert caps.reasoning_efforts == ("low", "medium", "high", "max", "ultra")
+    assert caps.default_reasoning_effort == "medium"
+    assert seen[0].url.path == "/backend-api/codex/models"
+    assert "client_version" in seen[0].url.params
+    assert seen[0].headers["chatgpt-account-id"] == "acct-9"
+    assert seen[0].headers["accept"] == "application/json"
+
+    none_caps = provider.model_capabilities("gpt-nonreasoning")
+    assert none_caps is not None
+    assert none_caps.reasoning_efforts == ()
+    assert provider.model_capabilities("missing-model") is None
+
+
+def test_codex_model_capabilities_falls_back_on_error_or_missing_auth(monkeypatch, tmp_path):
+    store = CredentialStore(tmp_path / "auth.json")
+    provider = OpenAICodexProvider(ProviderSettings(), store=store)
+    assert provider.model_capabilities("gpt-6.2-astra") is None
+
+    store.write_oauth("openai-codex", _credential())
+    client = httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(500)))
+    monkeypatch.setattr(provider, "_new_client", lambda timeout: client)
+    assert provider.model_capabilities("gpt-6.2-astra") is None
+
+
+def test_codex_sends_discovered_effort_verbatim_for_unknown_models():
+    body = _build_body(CompletionRequest(
+        model="gpt-7-future",
+        messages=[Message.user("inspect")],
+        reasoning_effort="ultra",
+        supported_reasoning_efforts=("low", "medium", "high", "max", "ultra"),
+    ))
+    assert body["reasoning"] == {"effort": "ultra", "summary": "auto"}
+
+    no_reasoning_body = _build_body(CompletionRequest(
+        model="gpt-nonreasoning",
+        messages=[Message.user("inspect")],
+        reasoning_effort="high",
+        supported_reasoning_efforts=(),
+    ))
+    assert "reasoning" not in no_reasoning_body

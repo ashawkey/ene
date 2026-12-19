@@ -30,7 +30,7 @@ ene --base-url http://localhost:8000/v1 \
     --model qwen-sft --model-profile qwen3.8-27b
 ```
 
-The server receives `qwen-sft`; the profile supplies reasoning behavior, image support, and fallback token limits. Ene discovers advertised serving limits automatically; see [automatic token budgets](index.md#automatic-token-budgets). The server must support the selected API and tool calling.
+The server receives `qwen-sft`; the profile supplies reasoning behavior, image support, and fallback token limits. Ene discovers advertised serving limits and reasoning levels automatically; see [automatic model capabilities](index.md#automatic-model-capabilities). The server must support the selected API and tool calling.
 
 **Connection and credentials**
 
@@ -137,7 +137,7 @@ Input whose first word contains another `/`, such as `/data/run/ckpt`, is sent t
 | `/login [provider\|model-alias]` | Authenticate an OAuth provider; defaults to the current provider |
 | `/logout [provider\|model-alias]` | Remove stored OAuth credentials |
 | `/auth [provider\|model-alias]` | Show authentication status |
-| `/effort [level]` | Show or set reasoning effort (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`) |
+| `/effort [level]` | Show or set reasoning effort using the active model's supported levels |
 | `/retry` | Drop the latest user turn, including later notification rounds, and send its prompt again; offers to revert the files it changed |
 | `/rewind` | In a terminal or the Web UI, restore conversation, tracked files, or both at an earlier user prompt; edit and branch |
 | `/fork [name]` | Fork an earlier user prompt into a new live session that starts with the selected prompt in its editor; this session keeps running and tracked files are unchanged. The Web UI opens the fork; in a terminal use `/switch` |

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from dataclasses import replace
@@ -31,24 +32,42 @@ from .types import (
     CompletionResult,
     CompletionStream,
     LLMProvider,
+    ModelCapabilities,
     ProviderError,
+    entry_model_id,
+    extract_model_capabilities,
 )
 
 CODEX_BASE_URL = "https://chatgpt.com/backend-api"
 CODEX_RESPONSES_URL = f"{CODEX_BASE_URL}/codex/responses"
+CODEX_MODELS_URL = f"{CODEX_BASE_URL}/codex/models"
 _RETRYABLE_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504, 529})
 _USAGE_LIMIT_CODES = frozenset({"usage_limit_reached", "usage_not_included", "rate_limit_exceeded"})
+_SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+")
 
 
 def _package_version() -> str:
-    try:
-        return version("ene")
-    except PackageNotFoundError:
-        return "dev"
+    for dist in ("ene-agent", "ene"):
+        try:
+            return version(dist)
+        except PackageNotFoundError:
+            continue
+    return "dev"
 
 
-def _build_body(request: CompletionRequest) -> dict[str, Any]:
-    return build_responses_body(request, codex=True)
+def _codex_client_version() -> str:
+    match = _SEMVER_RE.match(_package_version())
+    return match.group(0) if match else "0.1.5"
+
+
+def _build_body(
+    request: CompletionRequest,
+    *,
+    reasoning_efforts: tuple[str, ...] | None = None,
+) -> dict[str, Any]:
+    return build_responses_body(
+        request, codex=True, reasoning_efforts=reasoning_efforts,
+    )
 
 
 def _iter_sse(response: Any) -> Iterator[dict[str, Any]]:
@@ -94,6 +113,7 @@ class OpenAICodexProvider(LLMProvider):
         if settings.api_key:
             raise ValueError("openai-codex uses OAuth; api_key is not allowed")
         self._store = store or CredentialStore()
+        self._reasoning_efforts = settings.reasoning_efforts
         self._active_client: httpx.Client | None = None
         self._client: httpx.Client | None = None
         self._client_lock = threading.Lock()
@@ -170,6 +190,47 @@ class OpenAICodexProvider(LLMProvider):
             if self._active_client is client:
                 self._active_client = None
 
+    def model_capabilities(self, model: str) -> ModelCapabilities | None:
+        try:
+            credential = self._resolve_credential()
+        except ProviderError:
+            return None
+        client = self._acquire()
+        try:
+            headers = {**self._headers(credential), "Accept": "application/json"}
+            try:
+                response = client.get(
+                    CODEX_MODELS_URL,
+                    params={"client_version": _codex_client_version()},
+                    headers=headers,
+                    timeout=httpx.Timeout(5, connect=5),
+                )
+            except httpx.HTTPError:
+                return None
+            if not response.is_success:
+                return None
+            try:
+                payload = response.json()
+            except (json.JSONDecodeError, ValueError):
+                return None
+            if not isinstance(payload, dict):
+                return None
+            models = payload.get("models")
+            if not isinstance(models, list):
+                models = payload.get("data")
+            if not isinstance(models, list):
+                return None
+            for entry in models:
+                if entry_model_id(entry) == model:
+                    return extract_model_capabilities(entry)
+            return None
+        finally:
+            self._release(client)
+
+    def context_length(self, model: str) -> int | None:
+        caps = self.model_capabilities(model)
+        return caps.context_length if caps is not None else None
+
     def open_stream(self, request: CompletionRequest) -> CompletionStream:
         credential = self._resolve_credential()
         timeout = httpx.Timeout(request.timeout or 600, connect=30)
@@ -180,11 +241,15 @@ class OpenAICodexProvider(LLMProvider):
             if cache_key:
                 headers["session-id"] = cache_key
                 headers["x-client-request-id"] = cache_key
+            body = _build_body(
+                request,
+                reasoning_efforts=getattr(self, "_reasoning_efforts", None),
+            )
             outbound = client.build_request(
                 "POST",
                 CODEX_RESPONSES_URL,
                 headers=headers,
-                json=sanitize_unicode(_build_body(request)),
+                json=sanitize_unicode(body),
                 timeout=timeout,
             )
             response = client.send(outbound, stream=True)

@@ -19,7 +19,10 @@ class OpenAIResponsesProvider(OpenAICompatibleProvider):
 
     def _kwargs(self, request: CompletionRequest) -> dict[str, Any]:
         kwargs = build_responses_body(
-            request, state_key=self._state_key, reasoning_style=self._reasoning_style,
+            request,
+            state_key=self._state_key,
+            reasoning_style=self._reasoning_style,
+            reasoning_efforts=self._reasoning_efforts,
         )
         # Older SDKs support Responses but predate this optional wire field.
         cache_key = kwargs.pop("prompt_cache_key", None)

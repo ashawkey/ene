@@ -1377,23 +1377,24 @@ def test_effort_command_lists_choices_and_accepts_max():
     errors = []
     agent = type("Agent", (AgentCommandsMixin,), {})()
     agent.console = NS(system=output.append, error=errors.append)
-    agent.profile = NS(reasoning="anthropic")
+    agent.profile = NS(reasoning="anthropic", reasoning_efforts=("none", "low", "medium", "high", "max"))
     agent.reasoning_effort = "high"
     published = []
     agent._publish_context_status = lambda: published.append(agent.reasoning_effort)
 
     agent._cmd_effort("/effort")
     agent._cmd_effort("/effort max")
+    agent._cmd_effort("/effort xhigh")
 
     assert output[0] == (
         "Reasoning: anthropic, effort: high. "
-        "Available: none, minimal, low, medium, high, xhigh, max"
+        "Available: none, low, medium, high, max"
     )
     assert output[1] == "Reasoning effort set to max."
     assert agent.reasoning_effort == "max"
     # The Web UI effort picker follows the republished context status.
     assert published == ["max"]
-    assert errors == []
+    assert errors == ["Invalid reasoning effort 'xhigh'. Choose: none, low, medium, high, max"]
 
 
 def test_slash_command_catalog_includes_skills_without_shadowing_builtins():

@@ -91,17 +91,17 @@ def test_switch_resolves_prefix_and_preserves_state_on_ambiguity(monkeypatch):
     assert notices[-1] == "Already using model 'gpt-6-astra'."
 
 
-@pytest.mark.parametrize('alias, model_conf, context_length, max_output, reasoning', [
-    ('claude', {'model': 'azure/openai/GPT-6-SOL'}, 1_050_000, 128_000, 'openai-6'),
-    ('gpt-6-astra', {'model': 'custom-deployment'}, 1_000_000, 32_000, None),
-    ('gpt-6.1-sol', {}, 1_050_000, 128_000, 'openai-astra'),
-    ('opus', {'model': 'claude-opus-5-5'}, 1_000_000, 128_000, 'anthropic-always'),
-    ('gpt-6-sol', {}, 1_050_000, 128_000, 'openai-6'),
+@pytest.mark.parametrize('alias, model_conf, context_length, max_output, reasoning, efforts', [
+    ('claude', {'model': 'azure/openai/GPT-6-SOL'}, 1_050_000, 128_000, 'openai', ('none', 'low', 'medium', 'high', 'xhigh', 'max')),
+    ('gpt-6-astra', {'model': 'custom-deployment'}, 1_000_000, 32_000, None, ()),
+    ('gpt-6.1-sol', {}, 1_050_000, 128_000, 'openai', ('low', 'medium', 'high', 'xhigh', 'max')),
+    ('opus', {'model': 'claude-opus-5-5'}, 1_000_000, 128_000, 'anthropic', ('low', 'medium', 'high', 'max')),
+    ('gpt-6-sol', {}, 1_050_000, 128_000, 'openai', ('none', 'low', 'medium', 'high', 'xhigh', 'max')),
     ('small', {'model': 'gpt-6-luna', 'context_length': 200_000,
-               'max_output_tokens': 16_000}, 200_000, 16_000, 'openai-6'),
+               'max_output_tokens': 16_000}, 200_000, 16_000, 'openai', ('none', 'low', 'medium', 'high', 'xhigh', 'max')),
 ])
 def test_model_budgets_use_api_id_at_startup_switch_and_listing(
-    monkeypatch, tmp_path, alias, model_conf, context_length, max_output, reasoning,
+    monkeypatch, tmp_path, alias, model_conf, context_length, max_output, reasoning, efforts,
 ):
     monkeypatch.setattr(config, 'conf', {'openai': {alias: model_conf}})
     monkeypatch.setattr(cli, 'conf', config.conf)
@@ -116,6 +116,7 @@ def test_model_budgets_use_api_id_at_startup_switch_and_listing(
         assert agent.context_length == context_length
         assert agent.max_output_tokens == max_output
         assert agent.profile.reasoning == reasoning
+        assert agent.profile.reasoning_efforts == efforts
         # Switch through the same config path used by /model.
         agent.model_alias = 'previous'
         agent._cmd_model(f'/model {alias}')
@@ -126,6 +127,7 @@ def test_model_budgets_use_api_id_at_startup_switch_and_listing(
         assert agent.context_length == context_length
         assert agent.max_output_tokens == max_output
         assert agent.profile.reasoning == reasoning
+        assert agent.profile.reasoning_efforts == efforts
     finally:
         agent.close()
 

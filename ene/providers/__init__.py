@@ -15,6 +15,7 @@ from .types import (
     CompletionResult,
     CompletionStream,
     LLMProvider,
+    ModelCapabilities,
     ProviderError,
     ProviderUsage,
 )
@@ -34,6 +35,7 @@ __all__ = [
     "CompletionResult",
     "CompletionStream",
     "LLMProvider",
+    "ModelCapabilities",
     "OpenAICodexProvider",
     "OpenAICompatibleProvider",
     "OpenAIResponsesProvider",

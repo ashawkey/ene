@@ -14,7 +14,13 @@ from ene.context import (
     resolve_compaction_ratio,
 )
 from ene.messages import Message
-from ene.models import REASONING_EFFORTS, resolve_model_alias, resolve_model_profile
+from ene.models import (
+    REASONING_EFFORTS,
+    coerce_reasoning_effort,
+    parse_configured_reasoning_efforts,
+    resolve_model_alias,
+    resolve_model_profile,
+)
 from ene.providers import (
     AuthInteraction,
     CompletionRequest,
@@ -25,6 +31,18 @@ from ene.personas import DEFAULT_PERSONA, PersonaInfo, discover_personas, get_pe
 from ene.tools.constants import MAX_PROCESS_LOG_TAIL_CHARS
 from ene.utils.interrupt import RequestInterrupted, run_interruptible
 from ene.utils.io import EVENT_TEXT_LIMIT, is_slash_command
+
+
+def _available_reasoning_efforts(agent) -> tuple[str, ...]:
+    if hasattr(agent, "supported_reasoning_efforts"):
+        return agent.supported_reasoning_efforts
+    return getattr(agent.profile, "reasoning_efforts", ())
+
+
+def _effort_source_label(agent) -> str:
+    if hasattr(agent, "_reasoning_source_label"):
+        return agent._reasoning_source_label()
+    return agent.profile.reasoning or "configured"
 
 
 _RECAP_INPUT_MAX_CHARS = 24_000
@@ -335,13 +353,14 @@ class AgentCommandsMixin:
                 f"Recap model '{alias}' not found under 'openai' in the configuration"
             )
         model = model_conf.get("model", alias)
-        profile = resolve_model_profile(model)
+        profile = resolve_model_profile(model, model_conf.get("model_profile"))
         provider_name = model_conf.get("provider", "openai")
         provider = create_provider(provider_name, ProviderSettings(
             api_key=model_conf.get("api_key", ""),
             base_url=model_conf.get("base_url", ""),
             api=model_conf.get("api", "chat_completions"),
             reasoning_style=profile.reasoning,
+            reasoning_efforts=profile.reasoning_efforts or None,
         ))
         return provider, model, True
 
@@ -1054,17 +1073,21 @@ class AgentCommandsMixin:
 
     def _cmd_effort(self, raw: str):
         parts = raw.split(maxsplit=1)
-        choices = ", ".join(REASONING_EFFORTS)
+        efforts = _available_reasoning_efforts(self)
+        valid = efforts or REASONING_EFFORTS
+        choices = ", ".join(valid)
         if len(parts) == 1:
-            if self.profile.reasoning is not None:
-                description = f"Reasoning: {self.profile.reasoning}, effort: {self.reasoning_effort}."
+            if efforts:
+                description = (
+                    f"Reasoning: {_effort_source_label(self)}, effort: {self.reasoning_effort}."
+                )
             else:
-                status = "detected" if self._reasoning_observed else "auto"
+                status = "detected" if getattr(self, "_reasoning_observed", False) else "auto"
                 description = f"Reasoning: {status} (server default); effort control is not configured."
             self.console.system(f"{description} Available: {choices}")
             return
         effort = parts[1].strip().lower()
-        if effort not in REASONING_EFFORTS:
+        if effort not in valid:
             self.console.error(f"Invalid reasoning effort '{effort}'. Choose: {choices}")
             return
         self.reasoning_effort = effort
@@ -1106,15 +1129,26 @@ class AgentCommandsMixin:
 
         model_conf = openai_conf[target]
         model = model_conf.get("model", target)
-        profile = resolve_model_profile(model)
         provider_name = model_conf.get("provider", "openai")
-        settings = ProviderSettings(
-            api_key=model_conf.get("api_key", ""),
-            base_url=model_conf.get("base_url", ""),
-            api=model_conf.get("api", "chat_completions"),
-            reasoning_style=profile.reasoning,
-        )
+        profile_name = model_conf.get("model_profile")
         try:
+            if profile_name is not None and not isinstance(profile_name, str):
+                raise ValueError("model_profile must be a string")
+            profile = resolve_model_profile(model, profile_name)
+            configured_efforts = parse_configured_reasoning_efforts(
+                model_conf.get("reasoning_efforts")
+            )
+            settings = ProviderSettings(
+                api_key=model_conf.get("api_key", ""),
+                base_url=model_conf.get("base_url", ""),
+                api=model_conf.get("api", "chat_completions"),
+                reasoning_style=profile.reasoning,
+                reasoning_efforts=(
+                    configured_efforts
+                    if configured_efforts is not None
+                    else profile.reasoning_efforts or None
+                ),
+            )
             compaction_ratio = resolve_compaction_ratio(model_conf.get("compaction_ratio"))
             provider = create_provider(provider_name, settings)
         except ValueError as e:
@@ -1125,7 +1159,8 @@ class AgentCommandsMixin:
         self.model = model
         self.model_alias = target
         self.profile = profile
-        self.model_profile = None
+        self.model_profile = profile_name
+        self._configured_reasoning_efforts = configured_efforts
         self.provider_name = provider_name
         self._provider_settings = settings
         self.provider = provider
@@ -1139,6 +1174,17 @@ class AgentCommandsMixin:
         self.reasoning_effort = model_conf.get("reasoning_effort", self.reasoning_effort)
         self.show_thinking = True
         self._reasoning_observed = False
+        # In an active session, query serving capabilities immediately so the
+        # Web UI effort picker and limits reflect the switched model right away.
+        if getattr(self, "_session_id", None) is not None and hasattr(self, "_discover_model_limits"):
+            self._discover_model_limits()
+        efforts = _available_reasoning_efforts(self)
+        if efforts:
+            self.reasoning_effort = coerce_reasoning_effort(
+                self.reasoning_effort,
+                efforts,
+                default=getattr(self, "_discovered_default_effort", None),
+            )
         self.presence.update(model=self.model_alias or self.model)
         callback = getattr(self, "_model_changed", None)
         if callback is not None:
@@ -1146,8 +1192,8 @@ class AgentCommandsMixin:
         self._publish_context_status()
 
         reasoning = (
-            f"{self.profile.reasoning}/{self.reasoning_effort}"
-            if self.profile.reasoning is not None else "auto (server default)"
+            f"{_effort_source_label(self)}/{self.reasoning_effort}"
+            if efforts else "auto (server default)"
         )
         self.console.system(
             f"Switched to model: {self.model} via {self.provider_name} "

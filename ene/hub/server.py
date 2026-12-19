@@ -228,6 +228,12 @@ def discover_hub(port: int = DEFAULT_HUB_PORT) -> dict | None:
 def _context_snapshot(data: dict | None) -> dict | None:
     if not isinstance(data, dict):
         return None
+    raw_efforts = data.get("reasoning_efforts")
+    efforts = (
+        [item for item in raw_efforts if isinstance(item, str) and item]
+        if isinstance(raw_efforts, list)
+        else []
+    )
     return {
         **{
             key: int(data.get(key, 0))
@@ -241,6 +247,7 @@ def _context_snapshot(data: dict | None) -> dict | None:
             for key in ("model", "model_icon", "reasoning_effort")
             if isinstance(data.get(key), str)
         },
+        **({"reasoning_efforts": efforts} if efforts else {}),
     }
 
 
@@ -1831,13 +1838,64 @@ class Hub:
             """Model, persona, and reasoning choices for the new-session form."""
             require_login(request)
             from ene.config import conf
-            from ene.models import REASONING_EFFORTS
+            from ene.models import (
+                DEFAULT_CODEX_EFFORTS,
+                REASONING_EFFORTS,
+                coerce_reasoning_effort,
+                parse_configured_reasoning_efforts,
+                resolve_model_profile,
+            )
             from ene.personas import DEFAULT_PERSONA, list_personas
 
             configured = conf.get("openai")
             if not isinstance(configured, dict):
                 configured = {}
             models = list(configured)
+
+            discovered_efforts: dict[str, list[str]] = {}
+            for live_session in self._sessions.values():
+                ctx = live_session.context_status
+                if not isinstance(ctx, dict):
+                    continue
+                ctx_model = ctx.get("model")
+                ctx_efforts = ctx.get("reasoning_efforts")
+                if (
+                    isinstance(ctx_model, str)
+                    and ctx_model
+                    and isinstance(ctx_efforts, list)
+                    and ctx_efforts
+                ):
+                    discovered_efforts[ctx_model] = list(ctx_efforts)
+
+            model_reasoning_efforts: dict[str, list[str]] = {}
+            default_reasoning_efforts: dict[str, str] = {}
+            for alias, raw_entry in configured.items():
+                entry = raw_entry if isinstance(raw_entry, dict) else {}
+                model_id = str(entry.get("model") or alias)
+                efforts: tuple[str, ...] | None = None
+                try:
+                    efforts = parse_configured_reasoning_efforts(entry.get("reasoning_efforts"))
+                except ValueError:
+                    efforts = None
+                if efforts is None and model_id in discovered_efforts:
+                    efforts = tuple(discovered_efforts[model_id])
+                if efforts is None:
+                    profile_name = entry.get("model_profile")
+                    try:
+                        profile = resolve_model_profile(
+                            model_id,
+                            profile_name if isinstance(profile_name, str) else None,
+                        )
+                    except ValueError:
+                        profile = resolve_model_profile(model_id)
+                    efforts = profile.reasoning_efforts
+                    if not efforts and entry.get("provider") == "openai-codex":
+                        efforts = DEFAULT_CODEX_EFFORTS
+                model_reasoning_efforts[alias] = list(efforts)
+                preferred = str(entry.get("reasoning_effort") or "high")
+                default_reasoning_efforts[alias] = (
+                    coerce_reasoning_effort(preferred, efforts) if efforts else preferred
+                )
 
             def find_personas() -> list[str]:
                 work_dir = str(resolved_directory(cwd)) if cwd else None
@@ -1854,14 +1912,10 @@ class Hub:
                 "personas": personas,
                 "default_persona": DEFAULT_PERSONA,
                 "reasoning_efforts": list(REASONING_EFFORTS),
+                # Native effort levels per configured model alias (empty when none).
+                "model_reasoning_efforts": model_reasoning_efforts,
                 # The effort each model starts at when none is chosen.
-                "default_reasoning_efforts": {
-                    alias: str(
-                        (entry if isinstance(entry, dict) else {}).get("reasoning_effort")
-                        or "high"
-                    )
-                    for alias, entry in configured.items()
-                },
+                "default_reasoning_efforts": default_reasoning_efforts,
             }
 
         @app.get("/api/conversations")

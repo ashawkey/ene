@@ -48,6 +48,7 @@ from ene.tools.results import (
 )
 from ene.providers import (
     CompletionRequest,
+    ModelCapabilities,
     ProviderSettings,
     ProviderUsage,
     create_provider,
@@ -73,8 +74,10 @@ from ene.messages import ImagePart, Message, TextPart
 from ene.utils.presence import PEER_NOTICE, WorkspacePresence
 from ene.utils.rewind import ChangeTracker
 from ene.models import (
+    DEFAULT_CODEX_EFFORTS,
     REASONING_EFFORTS,
     ReasoningEffort,
+    coerce_reasoning_effort,
     resolve_model_profile,
 )
 from ene.utils.interrupt import (
@@ -311,6 +314,7 @@ class LLMAgent(
         api: str = "chat_completions",
         model_profile: str | None = None,
         compaction_ratio: float | None = None,
+        reasoning_efforts: tuple[str, ...] | None = None,
     ):
         self.compaction_ratio = resolve_compaction_ratio(compaction_ratio)
         self.model = model
@@ -318,11 +322,21 @@ class LLMAgent(
         self.profile = resolve_model_profile(model, model_profile)
         # Explicit profile override, inherited by subagents on the same model.
         self.model_profile = model_profile
+        self._configured_reasoning_efforts = (
+            tuple(reasoning_efforts) if reasoning_efforts is not None else None
+        )
+        self._discovered_reasoning_efforts: tuple[str, ...] | None = None
+        self._discovered_default_effort: str | None = None
         self.provider_name = provider_name
         self._provider_settings = ProviderSettings(
             api_key=api_key,
             base_url=base_url,
             reasoning_style=self.profile.reasoning,
+            reasoning_efforts=(
+                self._configured_reasoning_efforts
+                if self._configured_reasoning_efforts is not None
+                else self.profile.reasoning_efforts or None
+            ),
             api=api,
         )
         self.provider = create_provider(provider_name, self._provider_settings)
@@ -335,7 +349,12 @@ class LLMAgent(
         # Display returned thinking independently of effort-control support.
         self.show_thinking = True
         self._reasoning_observed = False
-        self.reasoning_effort = reasoning_effort
+        supported = self.supported_reasoning_efforts
+        self.reasoning_effort = (
+            coerce_reasoning_effort(reasoning_effort, supported)
+            if supported
+            else reasoning_effort
+        )
         self._model_limits_lock = threading.Lock()
         self._configure_model_limits(context_length, max_output_tokens)
         self.token_estimator = TokenEstimator()
@@ -533,12 +552,46 @@ class LLMAgent(
             self.token_totals["cached_prompt"] += usage.cached_prompt_tokens
             self.token_totals["reasoning"] += usage.reasoning_tokens
 
+    @property
+    def supported_reasoning_efforts(self) -> tuple[str, ...]:
+        """Native reasoning effort levels available for the active model."""
+        configured = getattr(self, "_configured_reasoning_efforts", None)
+        if configured is not None:
+            return configured
+        discovered = getattr(self, "_discovered_reasoning_efforts", None)
+        if discovered is not None:
+            return discovered
+        profile_efforts = getattr(self.profile, "reasoning_efforts", ())
+        if profile_efforts:
+            return profile_efforts
+        if getattr(self, "provider_name", None) == "openai-codex":
+            return DEFAULT_CODEX_EFFORTS
+        return ()
+
+    def _reasoning_source_label(self) -> str:
+        if self.profile.reasoning is not None:
+            return self.profile.reasoning
+        if getattr(self, "_configured_reasoning_efforts", None) is not None:
+            return "configured"
+        if getattr(self, "_discovered_reasoning_efforts", None) is not None:
+            return "api"
+        return "codex"
+
     def _configure_model_limits(
         self, context_length: int | None, max_output_tokens: int | None,
     ) -> None:
         self._context_length_override = context_length
         self._max_output_tokens_override = max_output_tokens
-        self._model_limits_checked = context_length is not None
+        self._discovered_reasoning_efforts = None
+        self._discovered_default_effort = None
+        configured_efforts = getattr(self, "_configured_reasoning_efforts", None)
+        model_profile = getattr(self, "model_profile", None)
+        # Skip discovery only when limits and reasoning capabilities are both
+        # explicitly pinned (explicit profile or configured reasoning_efforts).
+        self._model_limits_checked = (
+            context_length is not None
+            and (configured_efforts is not None or model_profile is not None)
+        )
         self.context_length = context_length if context_length is not None else self.profile.context_length
         self.max_output_tokens = max_output_tokens if max_output_tokens is not None else self.profile.max_output_tokens
         if context_length is not None and context_length > 0 and max_output_tokens is None:
@@ -551,18 +604,53 @@ class LLMAgent(
         self._compaction_floor_tokens = None
         self._publish_context_status()
 
+    def _apply_model_capabilities(self, caps: ModelCapabilities) -> None:
+        changed = False
+        if caps.context_length is not None and self._context_length_override is None:
+            self.context_length = caps.context_length
+            if self._max_output_tokens_override is None:
+                self.max_output_tokens = min(
+                    self.profile.max_output_tokens, max(1, caps.context_length // 4)
+                )
+            self._compaction_floor_tokens = None
+            changed = True
+        if caps.default_reasoning_effort is not None:
+            self._discovered_default_effort = caps.default_reasoning_effort
+        if caps.reasoning_efforts is not None:
+            self._discovered_reasoning_efforts = caps.reasoning_efforts
+            if self._configured_reasoning_efforts is None and caps.reasoning_efforts:
+                self.reasoning_effort = coerce_reasoning_effort(
+                    self.reasoning_effort,
+                    caps.reasoning_efforts,
+                    default=caps.default_reasoning_effort,
+                )
+            changed = True
+        if changed:
+            self._publish_context_status()
+
     def _discover_model_limits(self) -> None:
         with self._model_limits_lock:
             if self._model_limits_checked:
                 return
-            limit = run_interruptible(
-                lambda: self.provider.context_length(self.model),
+
+            def query() -> ModelCapabilities | None:
+                discover = getattr(self.provider, "model_capabilities", None)
+                if discover is not None:
+                    return discover(self.model)
+                limit_fn = getattr(self.provider, "context_length", None)
+                if limit_fn is not None:
+                    limit = limit_fn(self.model)
+                    return ModelCapabilities(context_length=limit) if limit is not None else None
+                return None
+
+            caps = run_interruptible(
+                query,
                 self.cancellation,
                 on_cancel=self.provider.cancel,
             )
             self._model_limits_checked = True
-            if limit is not None:
-                self._apply_context_limit(limit)
+            if caps is not None:
+                self._apply_model_capabilities(caps)
 
     def _context_tokens(self) -> int:
         """Live prompt-token estimate for the next request.
@@ -609,6 +697,16 @@ class LLMAgent(
 
     def _status_suffix(self) -> ContextStatus:
         """Context-window progress shown in the status bar."""
+        efforts = self.supported_reasoning_efforts
+        effective_effort = (
+            coerce_reasoning_effort(
+                self.reasoning_effort,
+                efforts,
+                default=self._discovered_default_effort,
+            )
+            if efforts
+            else ""
+        )
         return ContextStatus(
             tokens=self._context_tokens(),
             limit=self.context_length,
@@ -616,9 +714,8 @@ class LLMAgent(
             output_tokens=self.token_totals["completion"],
             cached_tokens=self.token_totals["cached_prompt"],
             model=self.model,
-            reasoning_effort=(
-                self.reasoning_effort if self.profile.reasoning is not None else ""
-            ),
+            reasoning_effort=effective_effort,
+            reasoning_efforts=efforts,
         )
 
     def _publish_context_status(self) -> None:
@@ -736,6 +833,7 @@ class LLMAgent(
                 stream=self.stream,
                 max_output_tokens=output_cap(),
                 reasoning_effort=self.reasoning_effort,
+                supported_reasoning_efforts=LLMAgent.supported_reasoning_efforts.fget(self),
                 session_id=self._session_id,
             )
 
@@ -982,7 +1080,7 @@ class LLMAgent(
                 f"Summary model '{alias}' not found under 'openai' in the configuration"
             )
         model = model_conf.get("model", alias)
-        profile = resolve_model_profile(model)
+        profile = resolve_model_profile(model, model_conf.get("model_profile"))
         provider = create_provider(
             model_conf.get("provider", "openai"),
             ProviderSettings(
@@ -990,6 +1088,7 @@ class LLMAgent(
                 base_url=model_conf.get("base_url", ""),
                 api=model_conf.get("api", "chat_completions"),
                 reasoning_style=profile.reasoning,
+                reasoning_efforts=profile.reasoning_efforts or None,
             ),
         )
         return provider, model, True
@@ -2342,9 +2441,9 @@ class LLMAgent(
             executor.shutdown(wait=True)
 
     def _startup_details(self) -> dict[str, str]:
-        reasoning = self.profile.reasoning
-        if reasoning is not None:
-            reasoning += f" · {self.reasoning_effort} effort"
+        efforts = self.supported_reasoning_efforts
+        if efforts:
+            reasoning = f"{self._reasoning_source_label()} · {self.reasoning_effort} effort"
         else:
             status = "detected" if self._reasoning_observed else "auto"
             reasoning = f"{status} (server default)"

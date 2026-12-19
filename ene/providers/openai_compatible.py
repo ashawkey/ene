@@ -15,7 +15,10 @@ from .types import (
     CompletionResult,
     CompletionStream,
     LLMProvider,
+    ModelCapabilities,
     ProviderUsage,
+    entry_model_id,
+    extract_model_capabilities,
 )
 
 
@@ -83,6 +86,7 @@ class OpenAICompatibleProvider(LLMProvider):
         self._api_key = settings.api_key
         self._base_url = settings.base_url
         self._reasoning_style = settings.reasoning_style
+        self._reasoning_efforts = settings.reasoning_efforts
         self._active_client: Any = None
         # One long-lived client per provider keeps its HTTP connection pool, so
         # each round skips a new TCP and TLS handshake. Only cancel() closes it.
@@ -114,7 +118,7 @@ class OpenAICompatibleProvider(LLMProvider):
             if self._active_client is client:
                 self._active_client = None
 
-    def context_length(self, model: str) -> int | None:
+    def _discover_capabilities(self, model: str) -> ModelCapabilities | None:
         from openai import APIError
 
         client = self._acquire()
@@ -128,12 +132,21 @@ class OpenAICompatibleProvider(LLMProvider):
             if not isinstance(models, list):
                 return None
             for entry in models:
-                if getattr(entry, "id", None) == model:
-                    limit = getattr(entry, "max_model_len", None)
-                    return limit if type(limit) is int and limit > 0 else None
+                if entry_model_id(entry) == model:
+                    return extract_model_capabilities(entry)
             return None
         finally:
             self._release(client)
+
+    def context_length(self, model: str) -> int | None:
+        caps = self._discover_capabilities(model)
+        return caps.context_length if caps is not None else None
+
+    def model_capabilities(self, model: str) -> ModelCapabilities | None:
+        if type(self).context_length is not _BASE_CONTEXT_LENGTH:
+            limit = self.context_length(model)
+            return ModelCapabilities(context_length=limit) if limit is not None else None
+        return self._discover_capabilities(model)
 
     def _kwargs(self, request: CompletionRequest) -> dict[str, Any]:
         # Serialize at the wire boundary: Messages become OpenAI wire dicts,
@@ -167,7 +180,18 @@ class OpenAICompatibleProvider(LLMProvider):
                 },
             }
         if request.reasoning_effort is not None:
-            kwargs.update(reasoning_kwargs(self._reasoning_style, request.reasoning_effort))
+            supported = (
+                request.supported_reasoning_efforts
+                if request.supported_reasoning_efforts is not None
+                else self._reasoning_efforts
+            )
+            kwargs.update(
+                reasoning_kwargs(
+                    self._reasoning_style,
+                    request.reasoning_effort,
+                    supported_efforts=supported,
+                )
+            )
         if request.timeout is not None:
             kwargs["timeout"] = request.timeout
         return kwargs
@@ -211,3 +235,6 @@ class OpenAICompatibleProvider(LLMProvider):
 
     def auth_status(self) -> str:
         return "API key configured" if self._api_key else "API key missing"
+
+
+_BASE_CONTEXT_LENGTH = OpenAICompatibleProvider.context_length

@@ -162,6 +162,9 @@ export function messageTime(item: { ts: number; at?: number | null }): number | 
 
 export function parseContext(data: Record<string, unknown> | null | undefined): ContextSnapshot | null {
   if (!data || typeof data.context_tokens !== 'number') return null
+  const rawEfforts = Array.isArray(data.reasoning_efforts)
+    ? data.reasoning_efforts.filter((item): item is string => typeof item === 'string' && item.length > 0)
+    : []
   return {
     context_tokens: num(data.context_tokens),
     context_limit: num(data.context_limit),
@@ -171,6 +174,7 @@ export function parseContext(data: Record<string, unknown> | null | undefined): 
     model: typeof data.model === 'string' ? data.model : undefined,
     model_icon: typeof data.model_icon === 'string' ? data.model_icon : undefined,
     reasoning_effort: typeof data.reasoning_effort === 'string' && data.reasoning_effort ? data.reasoning_effort : undefined,
+    reasoning_efforts: rawEfforts.length ? rawEfforts : undefined,
   }
 }
 

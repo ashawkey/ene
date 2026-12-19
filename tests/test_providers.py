@@ -45,16 +45,19 @@ class _Client:
 
 
 def test_reasoning_effort_maps_provider_specific_max_levels():
-    assert reasoning_kwargs("openai", "max") == {"reasoning_effort": "xhigh"}
-    assert reasoning_kwargs("anthropic", "max") == {
+    gpt5 = resolve_model_profile("gpt-5")
+    claude = resolve_model_profile("claude")
+    assert reasoning_kwargs(gpt5.reasoning, "max", supported_efforts=gpt5.reasoning_efforts) == {"reasoning_effort": "xhigh"}
+    assert reasoning_kwargs(claude.reasoning, "max", supported_efforts=claude.reasoning_efforts) == {
         "extra_body": {"output_config": {"effort": "max"}},
     }
-    assert reasoning_kwargs("anthropic", "xhigh") == {
+    assert reasoning_kwargs(claude.reasoning, "xhigh", supported_efforts=claude.reasoning_efforts) == {
         "extra_body": {"output_config": {"effort": "max"}},
     }
 
 
 def test_reasoning_effort_gemini_uses_standard_effort_with_thoughts():
+    profile = resolve_model_profile("gemini-3")
     thoughts = {"google": {"thinking_config": {"include_thoughts": True}}}
     for effort, mapped in {
         "none": "minimal",
@@ -64,88 +67,73 @@ def test_reasoning_effort_gemini_uses_standard_effort_with_thoughts():
         "xhigh": "high",
         "max": "high",
     }.items():
-        assert reasoning_kwargs("gemini", effort) == {
+        assert reasoning_kwargs(profile.reasoning, effort, supported_efforts=profile.reasoning_efforts) == {
             "reasoning_effort": mapped,
             "extra_body": thoughts,
         }
 
 
 def test_reasoning_effort_preserves_openai_and_deepseek_mappings():
-    # Legacy DeepSeek/GLM models honor only high and max.
-    assert reasoning_kwargs("openai", "none") == {"reasoning_effort": "none"}
-    assert reasoning_kwargs("openai", "high") == {"reasoning_effort": "high"}
-    assert reasoning_kwargs("openai", "max") == {"reasoning_effort": "xhigh"}
-    assert reasoning_kwargs("deepseek", "none") == {
+    # Legacy DeepSeek/GLM models honor only high and max; non-none never drops to none.
+    gpt5 = resolve_model_profile("gpt-5")
+    ds = resolve_model_profile("deepseek-chat")
+    glm = resolve_model_profile("glm-4.6")
+    assert reasoning_kwargs(gpt5.reasoning, "none", supported_efforts=gpt5.reasoning_efforts) == {"reasoning_effort": "none"}
+    assert reasoning_kwargs(gpt5.reasoning, "high", supported_efforts=gpt5.reasoning_efforts) == {"reasoning_effort": "high"}
+    assert reasoning_kwargs(gpt5.reasoning, "max", supported_efforts=gpt5.reasoning_efforts) == {"reasoning_effort": "xhigh"}
+    assert reasoning_kwargs(ds.reasoning, "none", supported_efforts=ds.reasoning_efforts) == {
         "extra_body": {"thinking": {"type": "disabled"}},
     }
-    assert reasoning_kwargs("deepseek", "low") == {
-        "reasoning_effort": "high",
-        "extra_body": {"thinking": {"type": "enabled"}},
-    }
-    assert reasoning_kwargs("deepseek", "max") == {
+    for effort in ("minimal", "low", "medium", "high"):
+        assert reasoning_kwargs(ds.reasoning, effort, supported_efforts=ds.reasoning_efforts) == {
+            "reasoning_effort": "high",
+            "extra_body": {"thinking": {"type": "enabled"}},
+        }
+    assert reasoning_kwargs(ds.reasoning, "max", supported_efforts=ds.reasoning_efforts) == {
         "reasoning_effort": "max",
         "extra_body": {"thinking": {"type": "enabled"}},
     }
-    assert reasoning_kwargs("glm", "low") == {
+    assert reasoning_kwargs(glm.reasoning, "low", supported_efforts=glm.reasoning_efforts) == {
         "reasoning_effort": "high",
         "extra_body": {"thinking": {"type": "enabled"}},
     }
 
 
-def test_reasoning_effort_three_tier_deepseek_v4():
-    # deepseek-v4-flash/pro support low/high/max; per the official mapping
-    # table low→low, medium→high, high→high, xhigh→high, max→max.
-    assert reasoning_kwargs("deepseek-v4", "none") == {
-        "extra_body": {"thinking": {"type": "disabled"}},
-    }
-    for effort, mapped in {
-        "minimal": "low",
-        "low": "low",
-        "medium": "high",
-        "high": "high",
-        "xhigh": "high",
-        "max": "max",
-    }.items():
-        assert reasoning_kwargs("deepseek-v4", effort) == {
-            "reasoning_effort": mapped,
-            "extra_body": {"thinking": {"type": "enabled"}},
+def test_reasoning_effort_three_tier_thinking_models():
+    # deepseek-v4 and glm-5.3 share the three-tier (none/low/high/max) profile.
+    for model in ("deepseek-v4-flash", "glm-5.3"):
+        profile = resolve_model_profile(model)
+        assert reasoning_kwargs(profile.reasoning, "none", supported_efforts=profile.reasoning_efforts) == {
+            "extra_body": {"thinking": {"type": "disabled"}},
         }
-
-
-def test_reasoning_effort_three_tier_glm5():
-    # GLM-5.3 accepts max/high/low; xhigh maps to its top tier.
-    assert reasoning_kwargs("glm-5", "none") == {
-        "extra_body": {"thinking": {"type": "disabled"}},
-    }
-    for effort, mapped in {
-        "minimal": "low",
-        "low": "low",
-        "medium": "high",
-        "high": "high",
-        "xhigh": "max",
-        "max": "max",
-    }.items():
-        assert reasoning_kwargs("glm-5", effort) == {
-            "reasoning_effort": mapped,
-            "extra_body": {"thinking": {"type": "enabled"}},
-        }
+        for effort, mapped in {
+            "minimal": "low",
+            "low": "low",
+            "medium": "high",
+            "high": "high",
+            "xhigh": "max",
+            "max": "max",
+        }.items():
+            assert reasoning_kwargs(profile.reasoning, effort, supported_efforts=profile.reasoning_efforts) == {
+                "reasoning_effort": mapped,
+                "extra_body": {"thinking": {"type": "enabled"}},
+            }
 
 
 def test_catalog_resolves_versioned_reasoning_styles():
-    assert resolve_model_profile("deepseek-v4-flash").reasoning == "deepseek-v4"
-    assert resolve_model_profile("deepseek-v4-pro").reasoning == "deepseek-v4"
-    assert resolve_model_profile("deepseek-v4-flash-vision-exp").reasoning == "deepseek-v4"
+    assert resolve_model_profile("deepseek-v4-flash").reasoning_efforts == ("none", "low", "high", "max")
+    assert resolve_model_profile("deepseek-v4-pro").reasoning_efforts == ("none", "low", "high", "max")
+    assert resolve_model_profile("deepseek-v4-flash-vision-exp").reasoning == "thinking"
     assert resolve_model_profile("deepseek-v4-flash-vision-exp").supports_image_input is True
-    assert resolve_model_profile("deepseek-chat").reasoning == "deepseek"
-    assert resolve_model_profile("glm-5.3").reasoning == "glm-5"
-    assert resolve_model_profile("glm-5.2").reasoning == "glm"
-    assert resolve_model_profile("glm-4.6").reasoning == "glm"
+    assert resolve_model_profile("deepseek-chat").reasoning_efforts == ("none", "high", "max")
+    assert resolve_model_profile("glm-5.3").reasoning_efforts == ("none", "low", "high", "max")
+    assert resolve_model_profile("glm-5.2").reasoning_efforts == ("none", "high", "max")
+    assert resolve_model_profile("glm-4.6").reasoning == "thinking"
 
 
 def test_reasoning_effort_qwen38_uses_chat_template_kwargs():
-    # Qwen3.8 gates thinking via chat_template_kwargs; adaptive depth uses
-    # reasoning_effort low | medium | xhigh (high/max collapse to xhigh).
-    assert reasoning_kwargs("qwen3.8", "none") == {
+    profile = resolve_model_profile("qwen3.8")
+    assert reasoning_kwargs(profile.reasoning, "none", supported_efforts=profile.reasoning_efforts) == {
         "extra_body": {"chat_template_kwargs": {"enable_thinking": False}},
     }
     for effort, mapped in {
@@ -156,17 +144,18 @@ def test_reasoning_effort_qwen38_uses_chat_template_kwargs():
         "xhigh": "xhigh",
         "max": "xhigh",
     }.items():
-        assert reasoning_kwargs("qwen3.8", effort) == {
+        assert reasoning_kwargs(profile.reasoning, effort, supported_efforts=profile.reasoning_efforts) == {
             "extra_body": {"chat_template_kwargs": {"reasoning_effort": mapped}},
         }
 
 
 def test_catalog_resolves_qwen38():
     profile = resolve_model_profile("Qwen/Qwen3.8-27B-FP8")
-    assert profile.reasoning == "qwen3.8"
+    assert profile.reasoning == "qwen"
+    assert profile.reasoning_efforts == ("none", "low", "medium", "xhigh")
     assert profile.context_length == 262_144
     assert profile.supports_image_input is True
-    assert resolve_model_profile("qwen3.8-2.4t-a95b").reasoning == "qwen3.8"
+    assert resolve_model_profile("qwen3.8-2.4t-a95b").reasoning == "qwen"
     assert resolve_model_profile("qwen3.8-2.4t-a95b").supports_image_input is False
 
 
@@ -338,23 +327,26 @@ def test_openai_provider_stream_is_closed_and_normalized(monkeypatch):
 
 
 @pytest.mark.parametrize("model", [
-    "gpt-6-astra", "openai/GPT-6-ASTRA", "gpt-6.1-sol", "azure/openai/GPT-6.1-SOL",
+    "gpt-6-astra", "openai/GPT-6-ASTRA", "gpt-6.1-astra", "gpt-6.2-astra",
+    "openai/GPT-6.2-ASTRA", "gpt-6.1-sol", "gpt-6.2-sol", "azure/openai/GPT-6.1-SOL",
 ])
 def test_always_reasoning_openai_model_profile(model):
     profile = resolve_model_profile(model)
     assert profile.context_length == 1_050_000
     assert profile.max_output_tokens == 128_000
     assert profile.supports_image_input is True
-    assert profile.reasoning == "openai-astra"
-    assert reasoning_kwargs(profile.reasoning, "max") == {"reasoning_effort": "max"}
+    assert profile.reasoning == "openai"
+    assert profile.reasoning_efforts == ("low", "medium", "high", "xhigh", "max")
+    assert reasoning_kwargs(profile.reasoning, "max", supported_efforts=profile.reasoning_efforts) == {"reasoning_effort": "max"}
     for effort in ("none", "minimal"):
-        assert reasoning_kwargs(profile.reasoning, effort) == {"reasoning_effort": "low"}
+        assert reasoning_kwargs(profile.reasoning, effort, supported_efforts=profile.reasoning_efforts) == {"reasoning_effort": "low"}
     for effort in ("low", "medium", "high", "xhigh", "max"):
-        assert reasoning_kwargs(profile.reasoning, effort) == {"reasoning_effort": effort}
+        assert reasoning_kwargs(profile.reasoning, effort, supported_efforts=profile.reasoning_efforts) == {"reasoning_effort": effort}
 
 
 @pytest.mark.parametrize("model", [
     "gpt-6-sol", "azure/openai/GPT-6-SOL", "gpt-6-luna", "openai/GPT-6-LUNA",
+    "gpt-6.2-luna", "gpt-6.2",
 ])
 def test_gpt6_sol_and_luna_model_profiles(model):
     from ene.context import compaction_trigger_tokens
@@ -363,10 +355,11 @@ def test_gpt6_sol_and_luna_model_profiles(model):
     assert profile.context_length == 1_050_000
     assert profile.max_output_tokens == 128_000
     assert profile.supports_image_input is True
-    assert profile.reasoning == "openai-6"
+    assert profile.reasoning == "openai"
+    assert profile.reasoning_efforts == ("none", "low", "medium", "high", "xhigh", "max")
     for effort in ("none", "low", "medium", "high", "xhigh", "max"):
-        assert reasoning_kwargs(profile.reasoning, effort) == {"reasoning_effort": effort}
-    assert reasoning_kwargs(profile.reasoning, "minimal") == {"reasoning_effort": "low"}
+        assert reasoning_kwargs(profile.reasoning, effort, supported_efforts=profile.reasoning_efforts) == {"reasoning_effort": effort}
+    assert reasoning_kwargs(profile.reasoning, "minimal", supported_efforts=profile.reasoning_efforts) == {"reasoning_effort": "low"}
     trigger = compaction_trigger_tokens(profile.context_length, profile.max_output_tokens)
     assert trigger == 630_000
     assert trigger < 922_000
@@ -380,12 +373,13 @@ def test_opus55_model_profile(model):
     assert profile.context_length == 1_000_000
     assert profile.max_output_tokens == 128_000
     assert profile.supports_image_input is True
-    assert profile.reasoning == "anthropic-always"
+    assert profile.reasoning == "anthropic"
+    assert profile.reasoning_efforts == ("low", "medium", "high", "max")
     for effort, expected in [
         ("none", "low"), ("minimal", "low"), ("low", "low"),
         ("medium", "medium"), ("high", "high"), ("xhigh", "max"), ("max", "max"),
     ]:
-        assert reasoning_kwargs(profile.reasoning, effort) == {
+        assert reasoning_kwargs(profile.reasoning, effort, supported_efforts=profile.reasoning_efforts) == {
             "extra_body": {"output_config": {"effort": expected}},
         }
 
@@ -427,3 +421,23 @@ def test_message_timestamp_round_trips_on_disk_but_never_reaches_the_api():
     provider = OpenAICompatibleProvider(ProviderSettings(api_key="key", base_url="url"))
     body = provider._kwargs(CompletionRequest(model="m", messages=[message], stream=False))
     assert body["messages"] == [{"role": "user", "content": "hi"}]
+
+
+def test_supported_efforts_pass_native_and_custom_levels_verbatim():
+    assert resolve_model_profile("gpt-6-astra").reasoning_efforts == ("low", "medium", "high", "xhigh", "max")
+    assert resolve_model_profile("claude").reasoning_efforts == ("none", "low", "medium", "high", "max")
+    assert resolve_model_profile("qwen3.8").reasoning_efforts == ("none", "low", "medium", "xhigh")
+    assert resolve_model_profile("kimi-k3").reasoning_efforts == ("max",)
+    assert resolve_model_profile("custom").reasoning_efforts == ()
+
+    # API-discovered or user-configured efforts bypass static remapping.
+    assert reasoning_kwargs(
+        "openai", "ultra", supported_efforts=("low", "medium", "high", "max", "ultra")
+    ) == {"reasoning_effort": "ultra"}
+    assert reasoning_kwargs(
+        None, "high", supported_efforts=("low", "high")
+    ) == {"reasoning_effort": "high"}
+    assert reasoning_kwargs(
+        "openai", "none", supported_efforts=("low", "medium", "high")
+    ) == {"reasoning_effort": "low"}
+    assert reasoning_kwargs("openai", "high", supported_efforts=()) == {}

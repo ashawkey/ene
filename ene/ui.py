@@ -221,6 +221,8 @@ class ContextStatus:
     model: str = ""
     # Empty when the model has no configurable reasoning effort.
     reasoning_effort: str = ""
+    # Native effort levels supported by the active model (empty when none).
+    reasoning_efforts: tuple[str, ...] = ()
 
     @property
     def fraction(self) -> float:
@@ -243,7 +245,7 @@ class ContextStatus:
             return f"~{_compact_tokens(self.tokens)} · {details}"
         return f"{self.fraction:.0%} · {details}"
 
-    def event_data(self) -> dict[str, int | str]:
+    def event_data(self) -> dict[str, int | str | list[str]]:
         return {
             **({"model": self.model, "model_icon": model_icon(self.model)} if self.model else {}),
             "context_tokens": self.tokens,
@@ -252,6 +254,7 @@ class ContextStatus:
             "output_tokens": self.output_tokens,
             "cached_tokens": self.cached_tokens,
             **({"reasoning_effort": self.reasoning_effort} if self.reasoning_effort else {}),
+            **({"reasoning_efforts": list(self.reasoning_efforts)} if self.reasoning_efforts else {}),
         }
 
     def prompt_fragments(

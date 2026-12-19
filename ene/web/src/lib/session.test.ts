@@ -384,3 +384,23 @@ describe('rounds version', () => {
     expect(versions.size).toBe(503)
   })
 })
+
+describe('context status', () => {
+  it('retains per-model reasoning_efforts from context_status frames', () => {
+    const { view } = run([
+      state(),
+      ev(1, 'context_status', {
+        context_tokens: 100,
+        context_limit: 1000,
+        input_tokens: 50,
+        output_tokens: 10,
+        cached_tokens: 0,
+        model: 'gpt-6.2-astra',
+        reasoning_effort: 'ultra',
+        reasoning_efforts: ['low', 'medium', 'high', 'ultra'],
+      }),
+    ])
+    expect(view.context?.reasoning_effort).toBe('ultra')
+    expect(view.context?.reasoning_efforts).toEqual(['low', 'medium', 'high', 'ultra'])
+  })
+})

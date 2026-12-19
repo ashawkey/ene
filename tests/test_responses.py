@@ -47,7 +47,7 @@ def _sse(events):
 def _provider(monkeypatch, handler):
     provider = create_provider('openai', ProviderSettings(
         api_key='test-key', base_url='https://gateway.test/prefix',
-        api='responses', reasoning_style='openai-astra',
+        api='responses', reasoning_style='openai',
     ))
     clients = []
 

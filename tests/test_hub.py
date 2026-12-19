@@ -498,8 +498,12 @@ def test_remote_session_preserves_model_marker_on_hydration_and_events():
     assert session.context_status["model"] == "deepseek-v4"
     assert session.context_status["model_icon"] == "🐋"
 
-    session.ingest({"type": "context_status", "data": {**context, "reasoning_effort": "low"}})
+    session.ingest({
+        "type": "context_status",
+        "data": {**context, "reasoning_effort": "low", "reasoning_efforts": ["low", "high", "max"]},
+    })
     assert session.context_status["reasoning_effort"] == "low"
+    assert session.context_status["reasoning_efforts"] == ["low", "high", "max"]
 
 
 def test_remote_session_tracks_latest_indicator_for_authoritative_state():
@@ -1139,6 +1143,45 @@ def test_options_endpoint_reports_models_and_personas(monkeypatch, tmp_path):
     assert options["default_persona"] == "coder"
     assert "high" in options["reasoning_efforts"]
     assert options["default_reasoning_efforts"] == {"gpt": "low", "fast": "high"}
+    assert options["model_reasoning_efforts"] == {"gpt": [], "fast": []}
+
+
+def test_options_endpoint_reports_per_model_and_discovered_reasoning_efforts(monkeypatch, tmp_path):
+    from ene.config import conf
+
+    monkeypatch.setitem(conf, "openai", {
+        "astra": {"model": "gpt-6.2-astra"},
+        "custom": {"model": "my-model", "reasoning_efforts": ["low", "max"], "reasoning_effort": "medium"},
+        "codex": {"model": "gpt-7-unknown", "provider": "openai-codex"},
+        "live": {"model": "live-discovered"},
+        "plain": {"model": "gpt-4o"},
+    })
+    hub = make_hub()
+    session = RemoteSession("s-live", {})
+    session.hydrate({
+        "context_status": {
+            "context_tokens": 0,
+            "model": "live-discovered",
+            "reasoning_effort": "ultra",
+            "reasoning_efforts": ["low", "medium", "ultra"],
+        },
+    })
+    hub._sessions["s-live"] = session
+
+    with TestClient(hub.app) as client:
+        login(client)
+        options = client.get("/api/options", params={"cwd": str(tmp_path)}).json()
+
+    assert options["model_reasoning_efforts"] == {
+        "astra": ["low", "medium", "high", "xhigh", "max"],
+        "custom": ["low", "max"],
+        "codex": ["none", "minimal", "low", "medium", "high", "xhigh"],
+        "live": ["low", "medium", "ultra"],
+        "plain": [],
+    }
+    assert options["default_reasoning_efforts"]["astra"] == "high"
+    assert options["default_reasoning_efforts"]["custom"] == "low"
+    assert options["default_reasoning_efforts"]["live"] == "medium"
 
 
 def test_workspaces_endpoint_lists_recent_directories():

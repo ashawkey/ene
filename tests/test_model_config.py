@@ -93,7 +93,7 @@ def test_configured_compaction_ratio_must_be_a_number_in_range(invalid):
 
 @pytest.mark.parametrize("budgets", [{}, {"context_length": 32768, "max_output_tokens": 4096}])
 @pytest.mark.parametrize("profile, reasoning, output_tokens, extra_body", [
-    ("qwen3.8-27b", "qwen3.8", 64000, {"chat_template_kwargs": {"enable_thinking": False}}),
+    ("qwen3.8-27b", "qwen", 64000, {"chat_template_kwargs": {"enable_thinking": False}}),
     ("qwen3-vl-30b-a3b", None, 32000, None),
 ])
 def test_agent_profile_override_preserves_wire_model_and_resets_on_switch(
@@ -125,3 +125,48 @@ def test_agent_profile_override_preserves_wire_model_and_resets_on_switch(
         assert agent.max_output_tokens == 32000
     finally:
         agent.close()
+
+
+def test_configured_model_profile_and_reasoning_efforts_override_catalog(monkeypatch, tmp_path):
+    configured = {"openai": {
+        "custom": {
+            "model": "my-deployment",
+            "model_profile": "gpt-6-astra",
+            "reasoning_efforts": ["low", "high", "ultra"],
+            "reasoning_effort": "ultra",
+        },
+        "disabled": {
+            "model": "gpt-6.2-astra",
+            "reasoning_efforts": [],
+        },
+    }}
+    resolved = resolve_session_model({"model": "custom"}, configured)
+    assert resolved["model_profile"] == "gpt-6-astra"
+    assert resolved["reasoning_efforts"] == ("low", "high", "ultra")
+    assert resolved["reasoning_effort"] == "ultra"
+
+    monkeypatch.setattr(config, "conf", configured)
+    agent = LLMAgent(**resolved, work_dir=str(tmp_path), terminal_prompts=False)
+    try:
+        assert agent.profile == resolve_model_profile("gpt-6-astra")
+        assert agent.supported_reasoning_efforts == ("low", "high", "ultra")
+        assert agent.reasoning_effort == "ultra"
+        assert agent._status_suffix().reasoning_efforts == ("low", "high", "ultra")
+        wire = agent.provider._kwargs(CompletionRequest(
+            model=agent.model, messages=[], reasoning_effort=agent.reasoning_effort,
+            supported_reasoning_efforts=agent.supported_reasoning_efforts,
+        ))
+        assert wire["reasoning_effort"] == "ultra"
+
+        agent._cmd_model("/model disabled")
+        assert agent.supported_reasoning_efforts == ()
+        assert agent._status_suffix().reasoning_effort == ""
+        assert agent._status_suffix().reasoning_efforts == ()
+    finally:
+        agent.close()
+
+
+@pytest.mark.parametrize("bad", ["high", [123], [""], ["   "]])
+def test_invalid_configured_reasoning_efforts_rejected(bad):
+    with pytest.raises(ValueError, match="reasoning_efforts must be a list"):
+        resolve_session_model({}, {"openai": {"m": {"reasoning_efforts": bad}}})

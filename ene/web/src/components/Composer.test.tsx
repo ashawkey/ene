@@ -187,6 +187,24 @@ describe('model picker', () => {
     expect(screen.queryByRole('combobox', { name: 'Reasoning effort' })).toBeNull()
   })
 
+  it('prefers the active model effort list over global defaults and locks fixed effort', async () => {
+    const onEffort = vi.fn()
+    const { rerender } = render(
+      <Input effort="high" efforts={['low', 'medium', 'high', 'ultra']} onEffort={onEffort} />,
+    )
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    const select = screen.getByRole('combobox', { name: 'Reasoning effort' }) as HTMLSelectElement
+    expect(Array.from(select.options).map((option) => option.value)).toEqual(['low', 'medium', 'high', 'ultra'])
+    expect(select.disabled).toBe(false)
+    fireEvent.change(select, { target: { value: 'ultra' } })
+    expect(onEffort).toHaveBeenCalledWith('ultra')
+
+    rerender(<Input effort="max" efforts={['max']} onEffort={onEffort} />)
+    const fixed = screen.getByRole('combobox', { name: 'Reasoning effort' }) as HTMLSelectElement
+    expect(Array.from(fixed.options).map((option) => option.value)).toEqual(['max'])
+    expect(fixed.disabled).toBe(true)
+  })
+
   it('switches models through the select', async () => {
     const onModel = vi.fn()
     render(<Input onModel={onModel} modelDetail="gpt-fast" />)
