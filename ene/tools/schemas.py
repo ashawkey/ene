@@ -464,15 +464,16 @@ _BUILTIN_TOOL_SCHEMAS_LIST = [
                     "prompt": {
                         "type": "string",
                         "description": (
-                            "Self-contained task for a new subagent, or follow-up message "
-                            "when continuing an existing agent_id"
+                            "For a new task, specify the goal, scope or revision, permitted "
+                            "actions, and evidence to return. For a follow-up, specify "
+                            "what remains to be done."
                         ),
                     },
                     "agent_id": {
                         "type": "string",
                         "description": (
                             "Existing subagent ID (for example 'a1') to continue with its "
-                            "prior conversation intact (optional)"
+                            "prior conversation intact; omit for a fresh independent review"
                         ),
                     },
                     "label": {

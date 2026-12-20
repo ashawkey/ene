@@ -61,6 +61,16 @@ def test_bundled_personas_are_declarative():
     assert "{{ene:autonomous-mode}}" not in personas["orchestrator"].template
 
 
+def test_orchestrator_distinguishes_review_only_from_review_and_fix(tmp_path):
+    prompt = discover_personas(tmp_path)["orchestrator"].template.lower()
+
+    exit_rule = next(line for line in prompt.splitlines() if "review-only" in line and "changes_requested" in line)
+    assert "report the review and stop" in exit_rule
+    assert "never launch an implementor" in exit_rule
+    assert "review-and-fix" in prompt
+    assert "independent review" in prompt
+
+
 def test_get_persona_accepts_unique_prefix_and_prefers_exact_name():
     personas = discover_personas()
 

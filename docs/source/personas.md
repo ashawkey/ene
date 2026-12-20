@@ -10,13 +10,19 @@ Discovery order (first match wins):
 
 | Persona | Tools | Purpose |
 |---------|-------|---------|
-| `coder` | all | The default coding agent (project-aware, full tool access) |
+| `coder` | all | Default coding agent; handles simple tasks directly and delegates independent work or requests a fresh review when useful |
 | `chat` | `web_search`, `web_fetch` | General chatbot without file/shell access |
 | `explorer` | read-only file/search and skill tools (no shell) | Read-only codebase research; cannot read git history or diffs or run tests |
 | `reviewer` | selected file, shell, web, and skill tools | Evidence-grounded academic paper reviewer |
-| `orchestrator` | `read_file`, `subagent`, `stop_subagent`, `load_skill`, `update_plan`, `ask_user` | Delegate one bounded implementation/review task to fresh background subagents until independent review passes |
+| `orchestrator` | `read_file`, `subagent`, `stop_subagent`, `load_skill`, `update_plan`, `ask_user` | Coordinate one bounded task using fresh background subagents for implementation and review |
 
-An orchestrator task may group related small issues.
+An orchestrator task may group related small issues. The requested outcome determines when it stops:
+
+- **Review only:** “Review this PR” returns the findings and stops, even when the reviewer requests changes. No files are edited.
+- **Review and fix:** “Review this PR and fix the findings” starts with review. Actionable findings go to an implementor, then a fresh reviewer checks the result. The loop continues until independent review passes or the task is blocked or cancelled.
+- **Implement:** A feature or fix starts with implementation, then follows the same independent review loop.
+
+A workspace review covers the in-scope staged, unstaged, and untracked changes. A commit or PR review compares the requested revisions (normally a commit against its parent, or a PR against its merge base), not unrelated changes in the current checkout.
 
 ## Create a persona
 
