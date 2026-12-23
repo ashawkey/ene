@@ -1683,6 +1683,10 @@ export const FileViewer = memo(function FileViewer({
       if (initial === undefined) findInput.current?.select()
     }, 0)
   }, [file, isHtml, isSvg])
+  // The shortcut listener below re-registers only after paint; reading the
+  // latest openFind keeps Ctrl/Cmd+F working right after the file loads.
+  const openFindRef = useRef(openFind)
+  openFindRef.current = openFind
 
   const zoomIn = useCallback(() => setZoom((value) => stepZoom(value, 1)), [])
   const zoomOut = useCallback(() => setZoom((value) => stepZoom(value, -1)), [])
@@ -1710,7 +1714,7 @@ export const FileViewer = memo(function FileViewer({
       const key = event.key.toLowerCase()
       if (mod && !event.shiftKey && !event.altKey && (key === 'f' || key === 'g')) {
         event.preventDefault()
-        openFind(key === 'g' ? ':' : undefined)
+        openFindRef.current(key === 'g' ? ':' : undefined)
       } else if (event.altKey && !mod && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
         event.preventDefault()
         jumpToChange(body.current, event.key === 'ArrowDown' ? 1 : -1)
@@ -1731,7 +1735,7 @@ export const FileViewer = memo(function FileViewer({
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [openFind, zoomable, zoomIn, zoomOut])
+  }, [zoomable, zoomIn, zoomOut])
 
   const step = (direction: 1 | -1) => {
     if (matchCount) setCurrent((value) => (value + direction + matchCount) % matchCount)
