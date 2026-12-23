@@ -1,10 +1,10 @@
 /* ene web — "flat" style: solid white panels that sit flush and are split by
-   hairline rules (like the terminal style's layout), no blur or shadows. The
+   hairline rules, no blur or shadows. The
    top bars of the sidebar, conversation, and inspector share one height so
    their rules line up. Color is kept for meaning: accent, status, notices,
    diffs, charts. Signature details: segmented plan meters and color-edged
-   notices. Applied by data-style="flat" on <html>; light only (lib/theme.ts
-   pins data-theme="light"). */
+   notices. Applied by data-style="flat" on <html>; follows the light/dark
+   choice: white paper, or neutral charcoal. */
 
 :root[data-style='flat'] {
   color-scheme: light;
@@ -31,11 +31,64 @@
   --popover: #ffffff;
   --user-bg: #e8f1ff;
   --user-line: transparent;
+  --line-strong: #c3c8d1;
+  --tip-bg: #1f2430;
+  --scrim: rgba(20, 24, 32, 0.32);
 
   --radius: 0px;
   --radius-md: 10px;
   --radius-sm: 7px;
   --gap: 0px;
+}
+
+/* Dark: neutral charcoal panels. Accent and status colors come from the base dark palette. */
+:root[data-style='flat'][data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #17191e;
+  --glass: #17191e;
+  --glass-strong: #17191e;
+  --glass-soft: #17191e;
+  --glass-border: #2b2f37;
+  --glass-edge: #2b2f37;
+  --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --text: #e7e9ee;
+  --text-2: #a7adb9;
+  --text-3: #6f7583;
+  --hover: #20232a;
+  --active: #282c34;
+  --line: #272a31;
+  --surface: #17191e;
+  --code-bg: #1d2026;
+  --popover: #1e2127;
+  --user-bg: #1c2b44;
+  --line-strong: #3d424d;
+  --tip-bg: #343944;
+  --scrim: rgba(0, 0, 0, 0.55);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-style='flat']:not([data-theme='light']) {
+    color-scheme: dark;
+    --bg: #17191e;
+    --glass: #17191e;
+    --glass-strong: #17191e;
+    --glass-soft: #17191e;
+    --glass-border: #2b2f37;
+    --glass-edge: #2b2f37;
+    --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.45);
+    --text: #e7e9ee;
+    --text-2: #a7adb9;
+    --text-3: #6f7583;
+    --hover: #20232a;
+    --active: #282c34;
+    --line: #272a31;
+    --surface: #17191e;
+    --code-bg: #1d2026;
+    --popover: #1e2127;
+    --user-bg: #1c2b44;
+    --line-strong: #3d424d;
+    --tip-bg: #343944;
+    --scrim: rgba(0, 0, 0, 0.55);
+  }
 }
 
 /* Canvas and panels: solid, outlined, flat. */
@@ -47,11 +100,11 @@
   border: 1px solid var(--glass-border);
   box-shadow: none;
 }
-:root[data-style='flat'] .glass-soft { background: #ffffff; }
+:root[data-style='flat'] .glass-soft { background: var(--bg); }
 :root[data-style='flat'] :is(.queue-chip, [data-tip]:hover::after) { -webkit-backdrop-filter: none; backdrop-filter: none; }
-:root[data-style='flat'] .modal-backdrop { background: rgba(20, 24, 32, 0.32); -webkit-backdrop-filter: none; backdrop-filter: none; }
+:root[data-style='flat'] .modal-backdrop { background: var(--scrim); -webkit-backdrop-filter: none; backdrop-filter: none; }
 :root[data-style='flat'] .inspector-scrim,
-:root[data-style='flat'] .sidebar-scrim { background: rgba(20, 24, 32, 0.25); }
+:root[data-style='flat'] .sidebar-scrim { background: var(--scrim); }
 
 /* Layout panels: flush, divided by 1px rules instead of floating. */
 :root[data-style='flat'] :is(.sidebar, .pane-header, .inspector) { border: 0; }
@@ -66,12 +119,12 @@
   padding-block: 0;
   border-bottom: 1px solid var(--line);
 }
-:root[data-style='flat'] .pane-header { background: #ffffff; }
+:root[data-style='flat'] .pane-header { background: var(--bg); }
 :root[data-style='flat'] .sidebar-head + .filter { margin-top: 8px; }
 :root[data-style='flat'] .inspector-tabs { padding-inline: 8px; }
 /* Floating layers keep one soft shadow so they separate from the page. */
 :root[data-style='flat'] :is(.modal, .suggestions, .context-menu, .select-menu, .toast, .chart-tip) { box-shadow: var(--shadow-lg); }
-:root[data-style='flat'] [data-tip]:hover::after { background: #1f2430; border-color: #1f2430; color: #ffffff; border-radius: 6px; box-shadow: none; }
+:root[data-style='flat'] [data-tip]:hover::after { background: var(--tip-bg); border-color: var(--tip-bg); color: #ffffff; border-radius: 6px; box-shadow: none; }
 
 /* Controls: solid fills, no glow. */
 :root[data-style='flat'] .btn.primary,
@@ -79,28 +132,28 @@
 :root[data-style='flat'] .btn.primary:hover:not(:disabled),
 :root[data-style='flat'] .icon-btn.accent:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, black); }
 /* Focus only darkens the hairline; the caret already shows where typing goes. */
-:root[data-style='flat'] .composer:focus-within { border-color: #c3c8d1; box-shadow: none; }
+:root[data-style='flat'] .composer:focus-within { border-color: var(--line-strong); box-shadow: none; }
 :root[data-style='flat'] .composer.offline { border-color: var(--orange); box-shadow: none; }
 :root[data-style='flat'] .composer-bar .send { border-radius: var(--radius-sm); }
 :root[data-style='flat'] .files-tabs button.on,
-:root[data-style='flat'] .view-tabs button.on { background: #ffffff; box-shadow: 0 0 0 1px var(--line); }
+:root[data-style='flat'] .view-tabs button.on { background: var(--bg); box-shadow: 0 0 0 1px var(--line); }
 
 /* Selects: square-ish triggers and a tinted, accent-edged current option. */
 :root[data-style='flat'] .model-picker { border-radius: var(--radius-sm); }
-:root[data-style='flat'] .field-select { border-color: var(--glass-border); border-radius: var(--radius-sm); background: #ffffff; }
+:root[data-style='flat'] .field-select { border-color: var(--glass-border); border-radius: var(--radius-sm); background: var(--bg); }
 :root[data-style='flat'] .select-menu { border-radius: var(--radius-sm); border-color: var(--glass-border); }
 :root[data-style='flat'] .select-menu [role='option'] { border-radius: 4px; }
 :root[data-style='flat'] .select-menu [role='option'][aria-selected='true'] { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
-:root[data-style='flat'] .select-menu [role='option'][aria-selected='true'].active { background: color-mix(in srgb, var(--accent) 16%, #ffffff); }
+:root[data-style='flat'] .select-menu [role='option'][aria-selected='true'].active { background: color-mix(in srgb, var(--accent) 16%, var(--bg)); }
 
-/* Selection: a tinted row with an accent edge, not a lifted card. */
-:root[data-style='flat'] .session-row.active { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+/* Selection: a faintly tinted row, not a lifted card or an accent edge. */
+:root[data-style='flat'] .session-row.active { background: color-mix(in srgb, var(--accent) 7%, var(--bg)); box-shadow: none; }
 :root[data-style='flat'] .rail-item.active { background: var(--accent-soft); box-shadow: none; }
 :root[data-style='flat'] .term-tab.active { background: var(--accent-soft); color: var(--accent); }
 
 /* Notices and prompts: tinted fill plus a colored edge, so they read at a glance. */
-:root[data-style='flat'] .notice.warning { background: color-mix(in srgb, var(--orange) 10%, #ffffff); box-shadow: inset 3px 0 0 var(--orange); border-radius: var(--radius-sm); }
-:root[data-style='flat'] .notice.error { background: color-mix(in srgb, var(--red) 9%, #ffffff); box-shadow: inset 3px 0 0 var(--red); border-radius: var(--radius-sm); }
+:root[data-style='flat'] .notice.warning { background: color-mix(in srgb, var(--orange) 10%, var(--bg)); box-shadow: inset 3px 0 0 var(--orange); border-radius: var(--radius-sm); }
+:root[data-style='flat'] .notice.error { background: color-mix(in srgb, var(--red) 9%, var(--bg)); box-shadow: inset 3px 0 0 var(--red); border-radius: var(--radius-sm); }
 :root[data-style='flat'] .panel-error { box-shadow: inset 3px 0 0 var(--red); border-radius: var(--radius-sm); }
 :root[data-style='flat'] .toast { border-left: 3px solid var(--accent); }
 :root[data-style='flat'] .toast.error { border-left-color: var(--red); }
@@ -124,7 +177,7 @@
 :root[data-style='flat'] .swatch { border-radius: 2px; }
 
 /* Terminal: edge to edge under a rule. */
-:root[data-style='flat'] .term-view { margin: 0; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: #ffffff; }
+:root[data-style='flat'] .term-view { margin: 0; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: var(--bg); }
 
 /* Drag handles straddle the 1px divider; the divider lights up while dragging. */
 :root[data-style='flat'] .resize-handle { width: 6px; }

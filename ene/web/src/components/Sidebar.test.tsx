@@ -168,7 +168,7 @@ describe('session order', () => {
 })
 
 describe('appearance buttons', () => {
-  it('switches style and hides the light/dark toggle for light-only styles', () => {
+  it('switches style and shows the light/dark toggle for every style', () => {
     const props = renderSidebar([])
     fireEvent.click(screen.getByRole('button', { name: 'Style: glass' }))
     expect(props.onStyle).toHaveBeenCalledTimes(1)
@@ -176,9 +176,6 @@ describe('appearance buttons', () => {
     cleanup()
     renderSidebar([], (p) => <Sidebar {...p} style="flat" />)
     expect(screen.getByRole('button', { name: 'Style: flat' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /^Theme:/ })).toBeNull()
-    cleanup()
-    renderSidebar([], (p) => <Sidebar {...p} style="terminal" />)
     expect(screen.getByRole('button', { name: 'Theme: system' })).toBeInTheDocument()
   })
 })

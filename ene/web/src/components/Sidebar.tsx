@@ -8,7 +8,6 @@ import type { SessionSummary, StarredSession } from '../lib/protocol'
 import { moveWithinGroup } from '../lib/sessionOrder'
 import type { LinkStatus } from '../lib/socket'
 import type { StyleChoice, ThemeChoice } from '../lib/theme'
-import { hasDarkMode } from '../lib/theme'
 import { IconButton, LinkDot, Spinner, STATE_LABEL, StateIcon } from './ui'
 import { NO_AUTOFILL } from '../lib/noAutofill'
 
@@ -423,7 +422,7 @@ export function Sidebar({
         <LinkDot status={status} />
         <IconButton icon={sound ? Bell : BellOff} size="sm" label={sound ? 'Sound: on' : 'Sound: off'} onClick={onSound} />
         <IconButton icon={Palette} size="sm" label={`Style: ${style}`} onClick={onStyle} />
-        {hasDarkMode(style) ? <IconButton icon={ThemeIcon} size="sm" label={`Theme: ${theme}`} onClick={onTheme} /> : null}
+        <IconButton icon={ThemeIcon} size="sm" label={`Theme: ${theme}`} onClick={onTheme} />
         <IconButton icon={LogOut} size="sm" label="Sign out" onClick={onLogout} />
       </nav>
     )
@@ -521,7 +520,7 @@ export function Sidebar({
           <span className="grow" />
           <IconButton icon={sound ? Bell : BellOff} size="sm" label={sound ? 'Sound: on' : 'Sound: off'} onClick={onSound} />
           <IconButton icon={Palette} size="sm" label={`Style: ${style}`} onClick={onStyle} />
-          {hasDarkMode(style) ? <IconButton icon={ThemeIcon} size="sm" label={`Theme: ${theme}`} onClick={onTheme} /> : null}
+          <IconButton icon={ThemeIcon} size="sm" label={`Theme: ${theme}`} onClick={onTheme} />
           <IconButton icon={LogOut} size="sm" label="Sign out" onClick={onLogout} />
         </div>
       </nav>

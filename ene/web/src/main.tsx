@@ -6,7 +6,6 @@ import { applyStoredWidths } from './lib/resize'
 import { applyAppearance, loadStyle, loadTheme } from './lib/theme'
 import './styles.css'
 import './themes/flat.css'
-import './themes/terminal.css'
 
 // A rebuild or upgrade replaces the hashed chunks under /assets, so a page loaded
 // before it fails to lazy-load them (404). Reload once to pick up the new build;

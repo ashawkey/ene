@@ -19,31 +19,23 @@ describe('appearance', () => {
     expect(root.hasAttribute('data-theme')).toBe(false)
   })
 
-  it('persists a style and pins light-only styles to light', () => {
+  it('persists a style and lets flat follow the light/dark choice', () => {
     applyAppearance('dark', 'flat')
     expect(root.dataset.style).toBe('flat')
-    expect(root.dataset.theme).toBe('light')
-    // The dark choice is kept for styles that support it.
+    expect(root.dataset.theme).toBe('dark')
     expect(loadTheme()).toBe('dark')
     expect(loadStyle()).toBe('flat')
-    applyAppearance(loadTheme(), 'glass')
+    applyAppearance('light', 'flat')
+    expect(root.dataset.theme).toBe('light')
+    applyAppearance('dark', 'glass')
     expect(root.hasAttribute('data-style')).toBe(false)
     expect(root.dataset.theme).toBe('dark')
   })
 
-  it('lets the terminal style follow the light/dark choice', () => {
-    applyAppearance('light', 'terminal')
-    expect(root.dataset.style).toBe('terminal')
-    expect(root.dataset.theme).toBe('light')
-    applyAppearance('dark', 'terminal')
-    expect(root.dataset.theme).toBe('dark')
-  })
-
   it('ignores unknown stored styles and cycles through all styles', () => {
-    window.localStorage.setItem('ene.style', 'neon')
+    window.localStorage.setItem('ene.style', 'terminal')
     expect(loadStyle()).toBe('glass')
     expect(nextStyle('glass')).toBe('flat')
-    expect(nextStyle('flat')).toBe('terminal')
-    expect(nextStyle('terminal')).toBe('glass')
+    expect(nextStyle('flat')).toBe('glass')
   })
 })
