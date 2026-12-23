@@ -2,7 +2,6 @@ import {
   ArrowUp,
   AtSign,
   Brain,
-  ChevronDown,
   CircleAlert,
   Clock,
   CornerDownLeft,
@@ -41,6 +40,7 @@ import {
   uploadAttachment,
   useTransfers,
 } from '../lib/transfers'
+import { Select } from './Select'
 import { ProgressBar, transferDetail } from './Transfers'
 
 type Suggestion = { value: string; label: string; detail: string; kind: 'command' | 'path' }
@@ -710,25 +710,20 @@ function ModelPicker({
   const choices = model && !models.includes(model) ? [model, ...models] : models
   if (!choices.length) return null
   const label = detail && model && detail !== model ? `${model} (${detail})` : model || detail || 'model'
-  const tip = disabled ? 'Switch models between rounds' : 'Switch model (/model)'
   return (
-    <label className={`model-picker ${disabled ? 'disabled' : ''}`} data-tip={tip}>
+    <Select
+      className="model-picker"
+      label="Model"
+      tip={disabled ? 'Switch models between rounds' : 'Switch model (/model)'}
+      value={model}
+      options={choices.map((item) => ({ value: item }))}
+      disabled={disabled}
+      onOpen={reload}
+      onChange={onModel}
+    >
       {icon ? <span className="model-icon">{icon}</span> : <Cpu size={13} />}
       <span className="clamp">{label}</span>
-      <ChevronDown size={12} className="model-caret" />
-      <select
-        value={model}
-        aria-label="Model"
-        disabled={disabled}
-        onFocus={reload}
-        onChange={(event) => {
-          const next = event.target.value
-          if (next && next !== model) onModel(next)
-        }}
-      >
-        {choices.map((item) => <option key={item} value={item}>{item}</option>)}
-      </select>
-    </label>
+    </Select>
   )
 }
 
@@ -750,24 +745,19 @@ function EffortPicker({
 }) {
   const choices = efforts.includes(effort) ? efforts : [effort, ...efforts]
   const fixed = choices.length <= 1
-  const locked = disabled || fixed
-  const tip = fixed ? 'Fixed reasoning effort' : 'Reasoning effort (/effort)'
   return (
-    <label className={`model-picker ${locked ? 'disabled' : ''}`} data-tip={tip}>
+    <Select
+      className="model-picker"
+      label="Reasoning effort"
+      tip={fixed ? 'Fixed reasoning effort' : 'Reasoning effort (/effort)'}
+      value={effort}
+      options={choices.map((item) => ({ value: item }))}
+      disabled={disabled || fixed}
+      caret={!fixed}
+      onChange={onEffort}
+    >
       <Brain size={13} />
       <span className="clamp">{effort}</span>
-      {fixed ? null : <ChevronDown size={12} className="model-caret" />}
-      <select
-        value={effort}
-        aria-label="Reasoning effort"
-        disabled={locked}
-        onChange={(event) => {
-          const next = event.target.value
-          if (next && next !== effort) onEffort(next)
-        }}
-      >
-        {choices.map((item) => <option key={item} value={item}>{item}</option>)}
-      </select>
-    </label>
+    </Select>
   )
 }

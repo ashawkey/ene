@@ -1,6 +1,6 @@
 /* ene web — "flat" style: solid panels on a quiet canvas, hairline borders,
    no blur or shadows. Color is kept for meaning: accent, status, notices,
-   diffs, charts. Signature details: hatched progress meters and color-edged
+   diffs, charts. Signature details: segmented plan meters and color-edged
    notices. Applied by data-style="flat" on <html>; light only (lib/theme.ts
    pins data-theme="light"). */
 
@@ -32,9 +32,6 @@
   --radius: 12px;
   --radius-md: 10px;
   --radius-sm: 7px;
-
-  --hatch-gap: rgba(255, 255, 255, 0.45);
-  --hatch: repeating-linear-gradient(-45deg, currentColor 0 4px, var(--hatch-gap) 4px 7px);
 }
 
 /* Canvas and panels: solid, outlined, flat. */
@@ -53,7 +50,7 @@
 :root[data-style='flat'] .sidebar-scrim { background: rgba(20, 24, 32, 0.25); }
 :root[data-style='flat'] .pane-header { background: #ffffff; }
 /* Floating layers keep one soft shadow so they separate from the page. */
-:root[data-style='flat'] :is(.modal, .suggestions, .context-menu, .toast, .chart-tip) { box-shadow: var(--shadow-lg); }
+:root[data-style='flat'] :is(.modal, .suggestions, .context-menu, .select-menu, .toast, .chart-tip) { box-shadow: var(--shadow-lg); }
 :root[data-style='flat'] [data-tip]:hover::after { background: #1f2430; border-color: #1f2430; color: #ffffff; border-radius: 6px; box-shadow: none; }
 
 /* Controls: solid fills, no glow. */
@@ -66,6 +63,14 @@
 :root[data-style='flat'] .composer-bar .send { border-radius: var(--radius-sm); }
 :root[data-style='flat'] .files-tabs button.on,
 :root[data-style='flat'] .view-tabs button.on { background: #ffffff; box-shadow: 0 0 0 1px var(--line); }
+
+/* Selects: square-ish triggers and a tinted, accent-edged current option. */
+:root[data-style='flat'] .model-picker { border-radius: var(--radius-sm); }
+:root[data-style='flat'] .field-select { border-color: var(--glass-border); border-radius: var(--radius-sm); background: #ffffff; }
+:root[data-style='flat'] .select-menu { border-radius: var(--radius-sm); border-color: var(--glass-border); }
+:root[data-style='flat'] .select-menu [role='option'] { border-radius: 4px; }
+:root[data-style='flat'] .select-menu [role='option'][aria-selected='true'] { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+:root[data-style='flat'] .select-menu [role='option'][aria-selected='true'].active { background: color-mix(in srgb, var(--accent) 16%, #ffffff); }
 
 /* Selection: a tinted row with an accent edge, not a lifted card. */
 :root[data-style='flat'] .session-row.active { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
@@ -83,17 +88,18 @@
 :root[data-style='flat'] .link-banner { box-shadow: none; }
 :root[data-style='flat'] .user-bubble { border-radius: 14px 14px 4px 14px; }
 
-/* Hatched meters: diagonal stripes in the meter's own color. */
+/* Meters: solid fills with square ends; the plan meter has one segment per step. */
 :root[data-style='flat'] .progress,
-:root[data-style='flat'] .plan-meter { height: 6px; border-radius: 2px; background: var(--active); }
-:root[data-style='flat'] .progress > span,
-:root[data-style='flat'] .plan-meter > span { color: var(--accent); background: var(--hatch); background-size: 9.9px 9.9px; }
-:root[data-style='flat'] .progress.queued > span { color: var(--text-3); }
-:root[data-style='flat'] .plan-meter { width: 56px; }
-@media (prefers-reduced-motion: no-preference) {
-  :root[data-style='flat'] .progress:not(.queued) > span { animation: flat-hatch 0.8s linear infinite; }
+:root[data-style='flat'] .plan-meter { border-radius: 1px; background: var(--active); }
+:root[data-style='flat'] .plan-meter {
+  width: 64px;
+  height: 5px;
+  -webkit-mask: repeating-linear-gradient(90deg, #000 0 calc(100% / var(--plan-steps, 1) - 2px), transparent 0 calc(100% / var(--plan-steps, 1)));
+  mask: repeating-linear-gradient(90deg, #000 0 calc(100% / var(--plan-steps, 1) - 2px), transparent 0 calc(100% / var(--plan-steps, 1)));
 }
-@keyframes flat-hatch { to { background-position: 9.9px 0; } }
+:root[data-style='flat'] .plan-meter > span { background: var(--green); }
+:root[data-style='flat'] .plan-card { border-radius: var(--radius-md); }
+:root[data-style='flat'] .plan-card .plan-icon { color: var(--text-2); }
 :root[data-style='flat'] .swatch { border-radius: 2px; }
 
 /* Terminal on white. */

@@ -49,6 +49,17 @@ async function openAt(cwd: string) {
   await act(async () => { await vi.advanceTimersByTimeAsync(250) })
 }
 
+/** Open *select* and list its option labels. */
+function choicesOf(select: HTMLElement) {
+  fireEvent.click(select)
+  return screen.getAllByRole('option').map((option) => option.textContent)
+}
+
+function pick(label: string, option: string) {
+  fireEvent.click(screen.getByRole('combobox', { name: label }))
+  fireEvent.click(screen.getByRole('option', { name: option }))
+}
+
 const start = async () => {
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^(Start|Resume)$/ })) })
 }
@@ -69,14 +80,15 @@ describe('new session dialog', () => {
 
   it('makes persona and reasoning explicit, following the model', async () => {
     await openAt('/b')
-    const persona = screen.getByRole('combobox', { name: /Persona/ }) as HTMLSelectElement
-    const effort = screen.getByRole('combobox', { name: /Reasoning/ }) as HTMLSelectElement
-    expect([...persona.options].map((option) => option.value)).toEqual(['chat', 'coder'])
-    expect(persona.value).toBe('coder')
-    expect(effort.value).toBe('high')
+    const persona = screen.getByRole('combobox', { name: 'Persona' })
+    const effort = screen.getByRole('combobox', { name: 'Reasoning' })
+    expect(choicesOf(persona)).toEqual(['chat', 'coder'])
+    fireEvent.keyDown(persona, { key: 'Escape' })
+    expect(persona).toHaveTextContent('coder')
+    expect(effort).toHaveTextContent('high')
 
-    fireEvent.change(screen.getByRole('combobox', { name: /Model/ }), { target: { value: 'deep' } })
-    expect(effort.value).toBe('medium')
+    pick('Model', 'deep')
+    expect(effort).toHaveTextContent('medium')
     await start()
     expect(createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ model: 'deep', persona: 'coder', reasoning_effort: 'medium' }))
   })
@@ -96,20 +108,19 @@ describe('new session dialog', () => {
       default_reasoning_efforts: { astra: 'high', plain: 'high', kimi: 'max' },
     })
     await openAt('/b')
-    const model = screen.getByRole('combobox', { name: /Model/ }) as HTMLSelectElement
-    const effort = screen.getByRole('combobox', { name: /Reasoning/ }) as HTMLSelectElement
-    expect([...effort.options].map((option) => option.value)).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
-    expect(effort.disabled).toBe(false)
-    expect(effort.value).toBe('high')
+    const effort = screen.getByRole('combobox', { name: 'Reasoning' })
+    expect(effort).toBeEnabled()
+    expect(effort).toHaveTextContent('high')
+    expect(choicesOf(effort)).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
+    fireEvent.keyDown(effort, { key: 'Escape' })
 
-    fireEvent.change(model, { target: { value: 'plain' } })
-    expect(effort.disabled).toBe(true)
-    expect(effort.value).toBe('')
-    expect([...effort.options].map((option) => option.textContent)).toEqual(['auto (server default)'])
+    pick('Model', 'plain')
+    expect(effort).toBeDisabled()
+    expect(effort).toHaveTextContent('auto (server default)')
 
-    fireEvent.change(model, { target: { value: 'kimi' } })
-    expect(effort.disabled).toBe(true)
-    expect(effort.value).toBe('max')
+    pick('Model', 'kimi')
+    expect(effort).toBeDisabled()
+    expect(effort).toHaveTextContent('max')
     await start()
     expect(createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ model: 'kimi', reasoning_effort: 'max' }))
   })

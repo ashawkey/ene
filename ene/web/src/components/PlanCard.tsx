@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronUp, Circle, CircleCheck, ListChecks, LoaderCircle } from 'lucide-react'
-import { useState } from 'react'
+import { type CSSProperties, useState } from 'react'
 
 import type { PlanStep } from '../lib/protocol'
 import { store } from '../lib/storage'
@@ -44,7 +44,7 @@ export function PlanCard({ plan, collapsed = false }: { plan: PlanStep[]; collap
       <button type="button" className="plan-head" aria-expanded={expanded} disabled={collapsed} onClick={toggle}>
         <ListChecks size={15} className="plan-icon" />
         <span className="plan-count">{completed}/{total}</span>
-        <span className="plan-meter" aria-hidden="true">
+        <span className="plan-meter" aria-hidden="true" style={{ '--plan-steps': total } as CSSProperties}>
           <span style={{ width: `${(completed / total) * 100}%` }} />
         </span>
         <span className="plan-current clamp">{current?.step}</span>

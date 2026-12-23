@@ -89,7 +89,8 @@ export function PromptSheet({
     if (!active) return
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null
-      if (inTerminal(target) || modalOpen()) return
+      // An open select (model, effort) keeps its own keys.
+      if (inTerminal(target) || modalOpen() || target?.getAttribute('aria-expanded') === 'true') return
       const field = isField(target)
       if (field && !target!.closest('.composer, .prompt-sheet')) return
       if (event.key === 'Escape') {

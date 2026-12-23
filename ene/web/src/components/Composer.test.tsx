@@ -164,6 +164,15 @@ describe('queued message chip', () => {
   })
 })
 
+/** Open *select* (the model picker reloads its choices) and list its option labels. */
+async function choicesOf(select: HTMLElement) {
+  await act(async () => {
+    fireEvent.click(select)
+    await vi.advanceTimersByTimeAsync(0)
+  })
+  return screen.getAllByRole('option').map((option) => option.textContent)
+}
+
 describe('model picker', () => {
   beforeEach(() => {
     vi.mocked(sessionOptions).mockResolvedValue({ models: ['fast', 'smart'], default_model: 'fast', personas: [], default_persona: 'coder', reasoning_efforts: ['low', 'high'], default_reasoning_efforts: {} })
@@ -173,12 +182,13 @@ describe('model picker', () => {
     const onEffort = vi.fn()
     render(<Input effort="high" onEffort={onEffort} busy />)
     await act(async () => { await vi.advanceTimersByTimeAsync(0) })
-    const select = screen.getByRole('combobox', { name: 'Reasoning effort' }) as HTMLSelectElement
-    expect(select.value).toBe('high')
-    expect(Array.from(select.options).map((option) => option.value)).toEqual(['low', 'high'])
-    expect(select.disabled).toBe(false)
-    fireEvent.change(select, { target: { value: 'low' } })
+    const select = screen.getByRole('combobox', { name: 'Reasoning effort' })
+    expect(select).toHaveTextContent('high')
+    expect(select).toBeEnabled()
+    expect(await choicesOf(select)).toEqual(['low', 'high'])
+    fireEvent.click(screen.getByRole('option', { name: 'low' }))
     expect(onEffort).toHaveBeenCalledWith('low')
+    expect(screen.queryByRole('listbox')).toBeNull()
   })
 
   it('hides the effort picker when the model has no effort control', async () => {
@@ -193,36 +203,37 @@ describe('model picker', () => {
       <Input effort="high" efforts={['low', 'medium', 'high', 'ultra']} onEffort={onEffort} />,
     )
     await act(async () => { await vi.advanceTimersByTimeAsync(0) })
-    const select = screen.getByRole('combobox', { name: 'Reasoning effort' }) as HTMLSelectElement
-    expect(Array.from(select.options).map((option) => option.value)).toEqual(['low', 'medium', 'high', 'ultra'])
-    expect(select.disabled).toBe(false)
-    fireEvent.change(select, { target: { value: 'ultra' } })
+    const select = screen.getByRole('combobox', { name: 'Reasoning effort' })
+    expect(select).toBeEnabled()
+    expect(await choicesOf(select)).toEqual(['low', 'medium', 'high', 'ultra'])
+    fireEvent.click(screen.getByRole('option', { name: 'ultra' }))
     expect(onEffort).toHaveBeenCalledWith('ultra')
 
     rerender(<Input effort="max" efforts={['max']} onEffort={onEffort} />)
-    const fixed = screen.getByRole('combobox', { name: 'Reasoning effort' }) as HTMLSelectElement
-    expect(Array.from(fixed.options).map((option) => option.value)).toEqual(['max'])
-    expect(fixed.disabled).toBe(true)
+    const fixed = screen.getByRole('combobox', { name: 'Reasoning effort' })
+    expect(fixed).toHaveTextContent('max')
+    expect(fixed).toBeDisabled()
   })
 
   it('switches models through the select', async () => {
     const onModel = vi.fn()
     render(<Input onModel={onModel} modelDetail="gpt-fast" />)
     await act(async () => { await vi.advanceTimersByTimeAsync(0) })
-    expect(screen.getByText('fast (gpt-fast)')).toBeTruthy()
-    const select = screen.getByRole('combobox', { name: 'Model' }) as HTMLSelectElement
-    expect(select.value).toBe('fast')
-    expect(Array.from(select.options).map((option) => option.value)).toEqual(['fast', 'smart'])
-    fireEvent.change(select, { target: { value: 'smart' } })
+    const select = screen.getByRole('combobox', { name: 'Model' })
+    expect(select).toHaveTextContent('fast (gpt-fast)')
+    expect(await choicesOf(select)).toEqual(['fast', 'smart'])
+    expect(screen.getByRole('option', { name: 'fast' })).toHaveAttribute('aria-selected', 'true')
+    fireEvent.click(screen.getByRole('option', { name: 'smart' }))
     expect(onModel).toHaveBeenCalledWith('smart')
   })
 
   it('keeps an unlisted current model and locks during a round', async () => {
-    render(<Input model="custom" busy />)
+    const { rerender } = render(<Input model="custom" />)
     await act(async () => { await vi.advanceTimersByTimeAsync(0) })
-    const select = screen.getByRole('combobox', { name: 'Model' }) as HTMLSelectElement
-    expect(Array.from(select.options).map((option) => option.value)).toEqual(['custom', 'fast', 'smart'])
-    expect(select.disabled).toBe(true)
+    expect(await choicesOf(screen.getByRole('combobox', { name: 'Model' }))).toEqual(['custom', 'fast', 'smart'])
+    rerender(<Input model="custom" busy />)
+    expect(screen.getByRole('combobox', { name: 'Model' })).toBeDisabled()
+    expect(screen.queryByRole('listbox')).toBeNull()
   })
 })
 

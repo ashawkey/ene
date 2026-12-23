@@ -6,6 +6,7 @@ import { browseDirectories, conversations, createSession, errorMessage, makeDire
 import { basename, dateGroup, messageClock } from '../lib/format'
 import type { ConversationSummary, FsListing, SessionOptions, SessionSummary } from '../lib/protocol'
 import { store } from '../lib/storage'
+import { Select } from './Select'
 import { IconButton, LoadingHint, Modal, Spinner } from './ui'
 import { NO_AUTOFILL } from '../lib/noAutofill'
 
@@ -378,7 +379,7 @@ export function NewSessionDialog({ onClose, onCreated }: { onClose: () => void; 
     }
   }
 
-  const choices = (list: string[] | undefined, current: string) => (list?.length ? list : current ? [current] : [])
+  const listed = (list: string[] | undefined, current: string) => (list?.length ? list : current ? [current] : []).map((value) => ({ value }))
   const activeEfforts = effortsFor(options, model)
   const effortSupported = activeEfforts === null || activeEfforts.length > 0
   const loadingNote = checking ? <span className="field-note"><Spinner size={11} />loading…</span> : null
@@ -432,31 +433,36 @@ export function NewSessionDialog({ onClose, onCreated }: { onClose: () => void; 
             </label>
             <label className="field">
               <span className="field-label"><Cpu size={14} />Model{loadingNote}</span>
-              <select value={model} onChange={(event) => changeModel(event.target.value)}>
-                {choices(options?.models, model).map((item) => <option key={item} value={item}>{item}</option>)}
-                {!options?.models.length && !model ? <option value="">default</option> : null}
-              </select>
+              <Select
+                className="field-select"
+                label="Model"
+                value={model}
+                options={!options?.models.length && !model ? [{ value: '', label: 'default' }] : listed(options?.models, model)}
+                onChange={changeModel}
+              />
             </label>
             <div className="field-grid">
               <label className="field">
                 <span className="field-label"><UserRound size={14} />Persona{resume ? <span className="field-note">resume keeps its own</span> : null}</span>
-                <select value={persona} onChange={(event) => setPersona(event.target.value)} disabled={!!resume}>
-                  {choices(options?.personas, persona).map((item) => <option key={item} value={item}>{item}</option>)}
-                </select>
+                <Select
+                  className="field-select"
+                  label="Persona"
+                  value={persona}
+                  options={listed(options?.personas, persona)}
+                  onChange={setPersona}
+                  disabled={!!resume}
+                />
               </label>
               <label className="field">
                 <span className="field-label"><Brain size={14} />Reasoning</span>
-                <select
+                <Select
+                  className="field-select"
+                  label="Reasoning"
                   value={effortSupported ? effort : ''}
-                  onChange={(event) => setEffort(event.target.value)}
+                  options={effortSupported ? listed(activeEfforts ?? undefined, effort) : [{ value: '', label: 'auto (server default)' }]}
+                  onChange={setEffort}
                   disabled={!effortSupported || (activeEfforts !== null && activeEfforts.length <= 1)}
-                >
-                  {effortSupported ? (
-                    choices(activeEfforts ?? undefined, effort).map((item) => <option key={item} value={item}>{item}</option>)
-                  ) : (
-                    <option value="">auto (server default)</option>
-                  )}
-                </select>
+                />
               </label>
             </div>
             <div className="field conv-field">
