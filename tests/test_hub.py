@@ -1428,6 +1428,7 @@ def test_workspace_browsing_endpoints(tmp_path):
     (tmp_path / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
     (tmp_path / "clip.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 100)
     (tmp_path / "tone.mp3").write_bytes(b"ID3" + b"\x00" * 32)
+    (tmp_path / "doc.pdf").write_bytes(b"%PDF-1.4\n%%EOF\n")
     outside = tmp_path.parent / f"{tmp_path.name}-outside.txt"
     outside.write_text("secret", encoding="utf-8")
     hub = make_hub()
@@ -1438,7 +1439,7 @@ def test_workspace_browsing_endpoints(tmp_path):
             login(client)
             root = client.get("/api/sessions/s1/files").json()
             assert [(e["name"], e["type"]) for e in root["entries"]] == [
-                ("src", "dir"), ("clip.mp4", "file"), ("logo.png", "file"), ("tone.mp3", "file"),
+                ("src", "dir"), ("clip.mp4", "file"), ("doc.pdf", "file"), ("logo.png", "file"), ("tone.mp3", "file"),
             ]
             assert client.get("/api/sessions/s1/files", params={"path": "src"}).json()["path"] == "src"
 
@@ -1482,6 +1483,18 @@ def test_workspace_browsing_endpoints(tmp_path):
             part = client.get("/api/sessions/s1/raw", params={"path": "clip.mp4"}, headers={"range": "bytes=4-11"})
             assert part.status_code == 206 and part.content == b"ftypmp42"
 
+            # PDFs are served for same-origin framing with strict CSP (no sandbox, no scripts).
+            pdf_preview = client.get("/api/sessions/s1/file", params={"path": "doc.pdf"}).json()
+            assert (pdf_preview["kind"], pdf_preview["mime"], pdf_preview["too_large"]) == ("pdf", "application/pdf", False)
+            pdf_raw = client.get("/api/sessions/s1/raw", params={"path": "doc.pdf"})
+            assert pdf_raw.status_code == 200
+            assert pdf_raw.headers["content-type"] == "application/pdf"
+            assert pdf_raw.headers["x-frame-options"] == "SAMEORIGIN"
+            assert pdf_raw.headers["content-security-policy"] == "default-src 'none'; frame-ancestors 'self'"
+            assert pdf_raw.headers["x-content-type-options"] == "nosniff"
+            # Non-PDF responses keep X-Frame-Options: DENY.
+            assert image.headers["x-frame-options"] == "DENY"
+
             assert client.get("/api/sessions/s1/changes").json()["git"] in {True, False}
             assert client.get("/api/sessions/s1/branch").json()["git"] in {True, False}
     finally:
@@ -1504,7 +1517,7 @@ def test_symlink_out_of_the_workspace_is_refused_for_listing(tmp_path):
     assert hubfiles.read_file(workspace, "link/key")["path"] == (secret / "key").as_posix()
 
 
-def test_preview_outside_the_workspace_stays_bounded(tmp_path):
+def test_preview_outside_the_workspace_stays_bounded(tmp_path, monkeypatch):
     from ene.hub import files as hubfiles
 
     workspace = tmp_path / "ws"
@@ -1513,6 +1526,13 @@ def test_preview_outside_the_workspace_stays_bounded(tmp_path):
     big.write_bytes(b"x" * (hubfiles.MAX_TEXT_BYTES + 10))
     preview = hubfiles.read_file(workspace, str(big))
     assert preview["truncated"] and len(preview["text"]) == hubfiles.MAX_TEXT_BYTES
+    monkeypatch.setattr(hubfiles, "MAX_PDF_BYTES", 16)
+    big_pdf = workspace / "huge.pdf"
+    big_pdf.write_bytes(b"%PDF-1.4\n" + b"0" * 32)
+    assert hubfiles.read_file(workspace, "huge.pdf")["too_large"] is True
+    with pytest.raises(hubfiles.WorkspaceError) as exc:
+        hubfiles.raw_media(workspace, "huge.pdf")
+    assert exc.value.status == 413
     with pytest.raises(hubfiles.WorkspaceError):
         hubfiles.read_file(workspace, str(tmp_path))  # a directory is not a file
     if os.path.exists("/dev/zero"):

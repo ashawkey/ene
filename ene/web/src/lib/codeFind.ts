@@ -72,7 +72,7 @@ export function patternMatches(text: string, pattern: RegExp, limit: number): Ar
 }
 
 // Labels around rendered content that are not part of it.
-const FIND_SKIP = '.code-head'
+const FIND_SKIP = '.code-head, .row-no'
 
 /**
  * Matches of *query* (smart-cased text, or a global pattern) in the rendered

@@ -196,14 +196,15 @@ Right-click a row, press the context-menu key, or click the `…` button that ap
 
 ![File viewer modal displaying a side-by-side Git diff against HEAD in dark mode](assets/webui-diff-dark.webp)
 
-- **Views:** tabs under the path switch between **Changes** (a side-by-side diff against `HEAD`, unified on narrow screens), **File** (syntax highlighting, raster images, video and audio players), **Preview** and **Source** for Markdown, and **History** in a Git repository. A changed file opens on **Changes**.
-- **Actions:** `@` mentions the file; `…` copies its path or contents, downloads it, or reloads it. Tools for the current view (find, wrap, change navigation) sit at the right of the tabs.
+- **Views:** tabs under the path switch between **Changes** (a side-by-side diff against `HEAD`, unified on narrow screens), **File** (syntax highlighting, raster images, video and audio players, PDF documents), **Preview** and **Source** for Markdown, static HTML (`.html`/`.htm`, rendered in a sandboxed iframe with scripts disabled), SVG (rendered as a static image with scripts disabled), and CSV/TSV tables, and **History** in a Git repository. A changed file opens on **Changes**.
+- **Actions:** `@` mentions the file; `…` copies its path or contents, downloads it, or reloads it. Tools for the current view (find, wrap, zoom, change navigation) sit at the right of the tabs.
+- **Zoom:** images (including SVG previews) and videos support zoom controls (25%–400%, Fit / 100%), `+` / `-` / `0`, Ctrl/Cmd+wheel, and double-clicking an image to toggle Fit and 100%.
 - **Diff navigation:** the arrow buttons or Alt+Up/Down jump between changed blocks.
 - **History:** the file's last 100 commits, following renames. Click one to see what it changed in the file.
 - **Line references:** click a line number (Shift+click extends), or select text, then **Mention** inserts `@path:12-20`. **Copy lines** copies them.
-- **Find:** Ctrl/Cmd+F finds text in the source or in rendered Markdown (case-insensitive unless the query has capitals); Enter and Shift+Enter step through matches. Type `:120`, or press Ctrl/Cmd+G, to go to a line of the source.
+- **Find:** Ctrl/Cmd+F finds text in the source, rendered Markdown, or CSV/TSV table previews (case-insensitive unless the query has capitals); Enter and Shift+Enter step through matches. Type `:120`, or press Ctrl/Cmd+G, to go to a line of the source.
 - **Wrap:** the wrap button toggles long-line wrapping; the choice is remembered.
-- Previews are capped: text shows the first 512 KB, highlighting stops above 200,000 characters, and images over 16 MB are not shown. Video and audio stream at any size; playback depends on the browser's codecs.
+- Previews are capped: text shows the first 512 KB, highlighting stops above 200,000 characters, CSV/TSV tables render up to 2,000 rows, images over 16 MB and PDFs over 64 MB are not shown. Video and audio stream at any size; playback depends on the browser's codecs.
 
 ### Finding files and text
 
@@ -258,6 +259,7 @@ Open a process or subagent from **Processes** or from the link under its `start_
 | Ctrl/Cmd+Shift+F | Search text in workspace files |
 | Ctrl/Cmd+F, Ctrl/Cmd+G | In the file viewer: find in the file, go to a line |
 | Alt+Up/Down | In the file viewer: previous or next change |
+| `+`, `-`, `0`, Ctrl/Cmd+wheel | In the file viewer: zoom image/SVG/video in, out, or fit |
 | Escape | Close dialogs and suggestions, dismiss a question, or stop the round |
 
 On macOS the shortcuts use Cmd; Ctrl+B, Ctrl+F, Ctrl+K, and Ctrl+P keep their text-editing meaning.

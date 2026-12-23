@@ -130,8 +130,11 @@ export const searchText = (id: string, query: string, options: SearchOptions) =>
     include: options.include,
     exclude: options.exclude,
   })
-export const rawFileUrl = (id: string, path: string) =>
-  `${sid(id)}/raw?${new URLSearchParams({ path }).toString()}`
+export const rawFileUrl = (id: string, path: string, rev?: number) => {
+  const params = new URLSearchParams({ path })
+  if (rev) params.set('v', String(rev))
+  return `${sid(id)}/raw?${params.toString()}`
+}
 export const downloadUrl = (id: string, path: string) =>
   `${sid(id)}/download?${new URLSearchParams({ path }).toString()}`
 /** A zip of *paths* (files or folders), streamed as it is built. */

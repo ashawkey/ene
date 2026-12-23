@@ -368,6 +368,131 @@ describe('file viewer', () => {
     expect(container.querySelector('.split-diff')).toBeNull()
     expect(screen.getByText(/2 lines/)).toBeInTheDocument()
   })
+
+  it('previews static HTML in a sandboxed iframe and switches to source for editing or find', async () => {
+    const html = '<!doctype html><html><body><h1>Hello</h1><script>alert(1)</script></body></html>'
+    serveText('demo.html', html)
+    const { container } = render(<FileViewer sessionId="s1" path="demo.html" onClose={() => {}} onMention={() => {}} />)
+    await waitFor(() => expect(container.querySelector('.viewer-html-frame')).not.toBeNull())
+    const frame = container.querySelector('.viewer-html-frame') as HTMLIFrameElement
+    expect(frame).toHaveAttribute('sandbox', '')
+    expect(frame).toHaveAttribute('referrerpolicy', 'no-referrer')
+    expect(frame.getAttribute('srcdoc')).toBe(html)
+    const tabs = within(screen.getByRole('tablist', { name: 'View' }))
+    expect(tabs.getByRole('tab', { name: 'Preview' })).toHaveAttribute('aria-selected', 'true')
+    expect(tabs.getByRole('tab', { name: 'Source' })).toHaveAttribute('aria-selected', 'false')
+
+    // Ctrl/Cmd+F switches to Source so text find works.
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true, metaKey: true })
+    expect(await screen.findByRole('textbox', { name: 'Find in file' })).toBeInTheDocument()
+    expect(container.querySelector('.code-view')).not.toBeNull()
+    expect(container.querySelector('.viewer-html-frame')).toBeNull()
+    expect(tabs.getByRole('tab', { name: 'Source' })).toHaveAttribute('aria-selected', 'true')
+
+    fireEvent.click(tabs.getByRole('tab', { name: 'Preview' }))
+    expect(container.querySelector('.viewer-html-frame')).not.toBeNull()
+  })
+
+  it('zooms images and videos with controls, double-click, wheel, and keyboard shortcuts', async () => {
+    vi.mocked(fileDiff).mockRejectedValue(new ApiError('Not a repo', 400))
+    vi.mocked(readFile).mockResolvedValue({ path: 'plot.png', name: 'plot.png', size: 10, mtime: 0, kind: 'image', mime: 'image/png' })
+    const { container, unmount } = render(<FileViewer sessionId="s1" path="plot.png" onClose={() => {}} onMention={() => {}} />)
+    await waitFor(() => expect(container.querySelector('.viewer-image img')).not.toBeNull())
+    const img = container.querySelector('.viewer-image img') as HTMLImageElement
+    Object.defineProperty(img, 'naturalWidth', { value: 800, configurable: true })
+    Object.defineProperty(img, 'naturalHeight', { value: 600, configurable: true })
+    fireEvent.load(img)
+
+    const zoomBar = within(screen.getByRole('group', { name: 'Zoom' }))
+    expect(zoomBar.getByRole('button', { name: 'Actual size (100%)' })).toHaveTextContent('Fit')
+    fireEvent.click(zoomBar.getByRole('button', { name: 'Zoom in (+)' }))
+    expect(zoomBar.getByRole('button', { name: 'Fit to view (0)' })).toHaveTextContent('125%')
+    expect(img.style.width).toBe('1000px')
+    expect(container.querySelector('.viewer-image')).toHaveClass('zoomed')
+
+    fireEvent.keyDown(window, { key: '0' })
+    expect(zoomBar.getByRole('button', { name: 'Actual size (100%)' })).toHaveTextContent('Fit')
+    expect(img.style.width).toBe('')
+
+    fireEvent.doubleClick(img)
+    expect(zoomBar.getByRole('button', { name: 'Fit to view (0)' })).toHaveTextContent('100%')
+    expect(img.style.width).toBe('800px')
+
+    fireEvent.wheel(container.querySelector('.viewer-body')!, { deltaY: -100, ctrlKey: true })
+    expect(zoomBar.getByRole('button', { name: 'Fit to view (0)' })).toHaveTextContent('125%')
+    unmount()
+
+    vi.mocked(readFile).mockResolvedValue({ path: 'clip.mp4', name: 'clip.mp4', size: 10, mtime: 0, kind: 'video', mime: 'video/mp4' })
+    const videoView = render(<FileViewer sessionId="s1" path="clip.mp4" onClose={() => {}} onMention={() => {}} />)
+    await waitFor(() => expect(videoView.container.querySelector('.viewer-media video')).not.toBeNull())
+    const video = videoView.container.querySelector('.viewer-media video') as HTMLVideoElement
+    Object.defineProperty(video, 'videoWidth', { value: 640, configurable: true })
+    Object.defineProperty(video, 'videoHeight', { value: 360, configurable: true })
+    fireEvent.loadedMetadata(video)
+
+    const videoZoom = within(screen.getByRole('group', { name: 'Zoom' }))
+    fireEvent.keyDown(window, { key: '+' })
+    expect(videoZoom.getByRole('button', { name: 'Fit to view (0)' })).toHaveTextContent('125%')
+    expect(video.style.width).toBe('800px')
+    expect(videoView.container.querySelector('.viewer-media')).toHaveClass('zoomed')
+    fireEvent.keyDown(window, { key: '-' })
+    expect(videoZoom.getByRole('button', { name: 'Fit to view (0)' })).toHaveTextContent('100%')
+    expect(video.style.width).toBe('640px')
+  })
+
+  it('previews PDFs in an iframe served from /raw and shows a message when oversized', async () => {
+    vi.mocked(fileDiff).mockRejectedValue(new ApiError('Not a repo', 400))
+    vi.mocked(readFile).mockResolvedValue({ path: 'paper.pdf', name: 'paper.pdf', size: 1024, mtime: 0, kind: 'pdf', mime: 'application/pdf', too_large: false })
+    const { container, unmount } = render(<FileViewer sessionId="s1" path="paper.pdf" onClose={() => {}} onMention={() => {}} />)
+    await waitFor(() => expect(container.querySelector('.viewer-frame')).not.toBeNull())
+    const frame = container.querySelector('.viewer-frame') as HTMLIFrameElement
+    expect(frame.getAttribute('src')).toContain('/raw?path=paper.pdf')
+    expect(frame).not.toHaveAttribute('sandbox')
+    unmount()
+
+    vi.mocked(readFile).mockResolvedValue({ path: 'big.pdf', name: 'big.pdf', size: 70_000_000, mtime: 0, kind: 'pdf', mime: 'application/pdf', too_large: true })
+    const oversized = render(<FileViewer sessionId="s1" path="big.pdf" onClose={() => {}} onMention={() => {}} />)
+    expect(await oversized.findByText(/PDF is too large to preview/)).toBeInTheDocument()
+    expect(oversized.container.querySelector('.viewer-frame')).toBeNull()
+  })
+
+  it('previews SVG safely as an image with zoom and switches to Source for find', async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><rect width="100" height="50"/></svg>'
+    serveText('icon.svg', svg)
+    const { container } = render(<FileViewer sessionId="s1" path="icon.svg" onClose={() => {}} onMention={() => {}} />)
+    await waitFor(() => expect(container.querySelector('.viewer-image img')).not.toBeNull())
+    const img = container.querySelector('.viewer-image img') as HTMLImageElement
+    expect(img.getAttribute('src')).toMatch(/^data:image\/svg\+xml;charset=utf-8,/)
+    const zoomBar = within(screen.getByRole('group', { name: 'Zoom' }))
+    fireEvent.click(zoomBar.getByRole('button', { name: 'Zoom in (+)' }))
+    expect(zoomBar.getByRole('button', { name: 'Fit to view (0)' })).toHaveTextContent('125%')
+
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true, metaKey: true })
+    expect(await screen.findByRole('textbox', { name: 'Find in file' })).toBeInTheDocument()
+    expect(container.querySelector('.code-view')).not.toBeNull()
+    expect(screen.queryByRole('group', { name: 'Zoom' })).toBeNull()
+  })
+
+  it('previews CSV and TSV files as tables, strips UTF-8 BOM, and skips row numbers in find', async () => {
+    serveText('metrics.csv', '\uFEFF"name",note\nalpha,"hello, ""world"""\nbeta,plain\n')
+    const { container } = render(<FileViewer sessionId="s1" path="metrics.csv" onClose={() => {}} onMention={() => {}} />)
+    await waitFor(() => expect(container.querySelector('.viewer-table')).not.toBeNull())
+    expect(screen.getByRole('columnheader', { name: 'name' })).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: 'note' })).toBeInTheDocument()
+    expect(screen.getByRole('cell', { name: 'hello, "world"' })).toBeInTheDocument()
+
+    // Searching "1" should not match the synthetic row number cell.
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true, metaKey: true })
+    const input = await screen.findByRole('textbox', { name: 'Find in file' })
+    fireEvent.change(input, { target: { value: '1' } })
+    expect(await screen.findByText('0/0')).toBeInTheDocument()
+    fireEvent.change(input, { target: { value: 'alpha' } })
+    expect(await screen.findByText('1/1')).toBeInTheDocument()
+
+    const tabs = within(screen.getByRole('tablist', { name: 'View' }))
+    fireEvent.click(tabs.getByRole('tab', { name: 'Source' }))
+    expect(container.querySelector('.code-view')).not.toBeNull()
+  })
 })
 
 /** A drop of plain files (no folder entries), as jsdom can build it. */

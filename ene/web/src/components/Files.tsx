@@ -27,6 +27,7 @@ import {
   FolderPlus,
   FolderTree,
   GitBranch,
+  Globe,
   History,
   House,
   Link,
@@ -35,10 +36,13 @@ import {
   RefreshCw,
   Search,
   SquareTerminal,
+  Table2,
   TextSearch as TextSearchIcon,
   Upload,
   WrapText,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react'
 import {
   type DragEvent as ReactDragEvent,
@@ -77,7 +81,72 @@ import { NO_AUTOFILL } from '../lib/noAutofill'
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|ico|avif|svg)$/i
 const VIDEO_EXT = /\.(mp4|m4v|webm|ogv|mov|mkv|avi)$/i
 const AUDIO_EXT = /\.(mp3|wav|ogg|oga|opus|flac|m4a|aac|weba)$/i
-const CODE_EXT = /\.(py|pyi|js|jsx|ts|tsx|mjs|cjs|json|ya?ml|toml|ini|cfg|sh|bash|zsh|rs|go|java|c|h|cc|cpp|hpp|cu|css|scss|html|xml|sql|lua|rb|php|swift|kt)$/i
+const CODE_EXT = /\.(py|pyi|js|jsx|ts|tsx|mjs|cjs|json|ya?ml|toml|ini|cfg|sh|bash|zsh|rs|go|java|c|h|cc|cpp|hpp|cu|css|scss|html?|xml|sql|lua|rb|php|swift|kt)$/i
+const MARKDOWN_EXT = /\.(md|markdown)$/i
+const HTML_EXT = /\.html?$/i
+const SVG_EXT = /\.svg$/i
+const TABLE_EXT = /\.(csv|tsv)$/i
+const MAX_TABLE_ROWS = 2000
+
+function parseDelimited(text: string, delimiter: ',' | '\t'): { rows: string[][]; truncated: boolean } {
+  const input = text.startsWith('\uFEFF') ? text.slice(1) : text
+  const rows: string[][] = []
+  let row: string[] = []
+  let cell = ''
+  let quoted = false
+  let truncated = false
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i]
+    if (quoted) {
+      if (ch === '"') {
+        if (input[i + 1] === '"') {
+          cell += '"'
+          i++
+        } else quoted = false
+      } else cell += ch
+      continue
+    }
+    if (ch === '"' && cell.length === 0) {
+      quoted = true
+    } else if (ch === delimiter) {
+      row.push(cell)
+      cell = ''
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && input[i + 1] === '\n') i++
+      row.push(cell)
+      cell = ''
+      if (rows.length >= MAX_TABLE_ROWS) {
+        truncated = true
+        row = []
+        break
+      }
+      rows.push(row)
+      row = []
+    } else {
+      cell += ch
+    }
+  }
+  if (!truncated && (cell.length > 0 || row.length > 0)) {
+    row.push(cell)
+    if (rows.length >= MAX_TABLE_ROWS) truncated = true
+    else rows.push(row)
+  }
+  return { rows, truncated }
+}
+
+const ZOOM_STEPS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4] as const
+const MIN_ZOOM = ZOOM_STEPS[0]
+const MAX_ZOOM = ZOOM_STEPS[ZOOM_STEPS.length - 1]
+type ZoomState = 'fit' | number
+
+function stepZoom(current: ZoomState, direction: 1 | -1): number {
+  const base = current === 'fit' ? 1 : current
+  if (direction > 0) return ZOOM_STEPS.find((step) => step > base + 0.001) ?? MAX_ZOOM
+  for (let i = ZOOM_STEPS.length - 1; i >= 0; i--) {
+    if (ZOOM_STEPS[i] < base - 0.001) return ZOOM_STEPS[i]
+  }
+  return MIN_ZOOM
+}
 
 export function fileIcon(name: string, type: 'dir' | 'file') {
   if (type === 'dir') return Folder
@@ -85,7 +154,7 @@ export function fileIcon(name: string, type: 'dir' | 'file') {
   if (VIDEO_EXT.test(name)) return FileVideo
   if (AUDIO_EXT.test(name)) return FileAudio
   if (CODE_EXT.test(name)) return FileCode
-  if (/\.(md|txt|rst|log|csv)$/i.test(name)) return FileText
+  if (/\.(md|txt|rst|log|csv|tsv|pdf)$/i.test(name)) return FileText
   return File
 }
 
@@ -1189,16 +1258,170 @@ function jumpToChange(body: HTMLElement | null, direction: 1 | -1) {
   body.scrollTop += offsets[index] - 32
 }
 
+/** Scaled box style when zoomed past fit, using intrinsic media dimensions when known. */
+function zoomedStyle(zoom: ZoomState, natural: { width: number; height: number } | null) {
+  if (zoom === 'fit') return undefined
+  if (natural && natural.width > 0) return { width: `${Math.round(natural.width * zoom)}px` }
+  return { width: `${Math.round(zoom * 100)}%` }
+}
+
+/** A raster image loaded from `/raw`, with zoom and graceful error/size fallback. */
+function ImagePreview({
+  src,
+  path,
+  tooLarge,
+  zoom,
+  natural,
+  onDimensions,
+  onToggleFit,
+}: {
+  src: string
+  path: string
+  tooLarge?: boolean
+  zoom: ZoomState
+  natural: { width: number; height: number } | null
+  onDimensions: (size: { width: number; height: number }) => void
+  onToggleFit: () => void
+}) {
+  const [failed, setFailed] = useState(false)
+  if (tooLarge) return <Empty icon={FileImage}>Image is too large to preview (16 MB limit). Use Download to view it.</Empty>
+  if (failed) return <Empty icon={FileImage}>Could not load this image.</Empty>
+  return (
+    <div className={`viewer-image${zoom !== 'fit' ? ' zoomed' : ''}`}>
+      <img
+        src={src}
+        alt={path}
+        style={zoomedStyle(zoom, natural)}
+        onDoubleClick={onToggleFit}
+        onLoad={(event) => {
+          const { naturalWidth, naturalHeight } = event.currentTarget
+          if (naturalWidth > 0 && naturalHeight > 0) onDimensions({ width: naturalWidth, height: naturalHeight })
+        }}
+        onError={() => setFailed(true)}
+      />
+    </div>
+  )
+}
+
 /** A video or audio player streaming the file from the hub; says so when the browser cannot play it. */
-function MediaPreview({ sessionId, path, kind, mime }: { sessionId: string; path: string; kind: 'video' | 'audio'; mime?: string }) {
+function MediaPreview({
+  sessionId,
+  path,
+  rev,
+  kind,
+  mime,
+  zoom = 'fit',
+  natural = null,
+  onDimensions,
+}: {
+  sessionId: string
+  path: string
+  rev?: number
+  kind: 'video' | 'audio'
+  mime?: string
+  zoom?: ZoomState
+  natural?: { width: number; height: number } | null
+  onDimensions?: (size: { width: number; height: number }) => void
+}) {
   const [failed, setFailed] = useState(false)
   if (failed) return <Empty icon={kind === 'video' ? FileVideo : FileAudio}>This browser cannot play this file{mime ? ` (${mime})` : ''}.</Empty>
-  const src = rawFileUrl(sessionId, path)
+  const src = rawFileUrl(sessionId, path, rev)
+  const zoomed = kind === 'video' && zoom !== 'fit'
   return (
-    <div className={`viewer-media ${kind}`}>
+    <div className={`viewer-media ${kind}${zoomed ? ' zoomed' : ''}`}>
       {kind === 'video'
-        ? <video src={src} controls preload="metadata" onError={() => setFailed(true)} />
+        ? (
+          <video
+            src={src}
+            controls
+            preload="metadata"
+            style={zoomedStyle(zoom, natural)}
+            onLoadedMetadata={(event) => {
+              const { videoWidth, videoHeight } = event.currentTarget
+              if (videoWidth > 0 && videoHeight > 0) onDimensions?.({ width: videoWidth, height: videoHeight })
+            }}
+            onError={() => setFailed(true)}
+          />
+        )
         : <audio src={src} controls preload="metadata" onError={() => setFailed(true)} />}
+    </div>
+  )
+}
+
+function SvgPreview({
+  path,
+  text,
+  truncated,
+  zoom,
+  natural,
+  onDimensions,
+  onToggleFit,
+}: {
+  path: string
+  text: string
+  truncated?: boolean
+  zoom: ZoomState
+  natural: { width: number; height: number } | null
+  onDimensions: (size: { width: number; height: number }) => void
+  onToggleFit: () => void
+}) {
+  const [failed, setFailed] = useState(false)
+  useEffect(() => setFailed(false), [text])
+  const src = useMemo(() => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(text)}`, [text])
+  if (failed) {
+    return (
+      <Empty icon={FileImage}>
+        {truncated
+          ? 'SVG exceeds the 512 KB text preview limit and was truncated. Download or switch to Source to inspect it.'
+          : 'Could not render this SVG. Switch to Source to inspect it.'}
+      </Empty>
+    )
+  }
+  return (
+    <div className={`viewer-image${zoom !== 'fit' ? ' zoomed' : ''}`}>
+      <img
+        src={src}
+        alt={path}
+        style={zoomedStyle(zoom, natural)}
+        onDoubleClick={onToggleFit}
+        onLoad={(event) => {
+          const { naturalWidth, naturalHeight } = event.currentTarget
+          if (naturalWidth > 0 && naturalHeight > 0) onDimensions({ width: naturalWidth, height: naturalHeight })
+        }}
+        onError={() => setFailed(true)}
+      />
+    </div>
+  )
+}
+
+function TablePreview({ text, delimiter }: { text: string; delimiter: ',' | '\t' }) {
+  const { rows, truncated } = useMemo(() => parseDelimited(text, delimiter), [text, delimiter])
+  if (rows.length === 0) return <Empty icon={Table2}>Empty table.</Empty>
+  const [header, ...bodyRows] = rows
+  const columns = rows.reduce((max, row) => Math.max(max, row.length), 0)
+  return (
+    <div className="viewer-table-wrap">
+      <table className="viewer-table">
+        <thead>
+          <tr>
+            <th className="row-no" aria-label="Row" />
+            {Array.from({ length: columns }, (_, index) => (
+              <th key={index}>{header[index] ?? ''}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {bodyRows.map((row, rowIndex) => (
+            <tr key={rowIndex}>
+              <td className="row-no">{rowIndex + 1}</td>
+              {Array.from({ length: columns }, (_, colIndex) => (
+                <td key={colIndex}>{row[colIndex] ?? ''}</td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {truncated ? <div className="list-caption">Showing the first {MAX_TABLE_ROWS} rows. Switch to Source for the rest.</div> : null}
     </div>
   )
 }
@@ -1228,8 +1451,12 @@ export const FileViewer = memo(function FileViewer({
   const [diff, setDiff] = useState<GitDiff | null>(null)
   const [diffError, setDiffError] = useState('')
   const [mode, setMode] = useState<'diff' | 'file' | 'history'>(view ?? (changed ? 'diff' : 'file'))
-  // A line target needs the source view, so Markdown is not rendered then.
-  const [rendered, setRendered] = useState(/\.md$/i.test(path) && !line)
+  // A line target needs the source view, so rich previews stay off then.
+  const [rendered, setRendered] = useState(
+    (MARKDOWN_EXT.test(path) || HTML_EXT.test(path) || SVG_EXT.test(path) || TABLE_EXT.test(path)) && !line,
+  )
+  const [zoom, setZoom] = useState<ZoomState>('fit')
+  const [mediaSize, setMediaSize] = useState<{ width: number; height: number } | null>(null)
   const [tick, setTick] = useState(0)
   const [target, setTarget] = useState<number | null>(line ?? null)
   const [wrap, setWrap] = useState(() => store.get('ene.viewer.nowrap') !== '1')
@@ -1248,6 +1475,11 @@ export const FileViewer = memo(function FileViewer({
   const body = useRef<HTMLDivElement>(null)
   const findInput = useRef<HTMLInputElement>(null)
   const { menu, open: openMenu, close: closeMenu } = useContextMenu()
+
+  useEffect(() => {
+    setZoom('fit')
+    setMediaSize(null)
+  }, [sessionId, path, tick])
 
   useEffect(() => {
     let cancelled = false
@@ -1316,7 +1548,11 @@ export const FileViewer = memo(function FileViewer({
     return plain.map((value, index) => ({ html: marked?.[index] ?? null, text: value }))
   }, [text, language])
   const lineCount = lines.length
-  const isMarkdown = /\.(md|markdown)$/i.test(path)
+  const isMarkdown = MARKDOWN_EXT.test(path)
+  const isHtml = HTML_EXT.test(path)
+  const isSvg = SVG_EXT.test(path)
+  const isTable = TABLE_EXT.test(path)
+  const hasRichPreview = isMarkdown || isHtml || isSvg || isTable
   const Icon = fileIcon(path, 'file')
   const hasDiff = diff !== null && diff.status !== 'unchanged'
   // The file is in a repo exactly when its diff against HEAD loads.
@@ -1338,10 +1574,17 @@ export const FileViewer = memo(function FileViewer({
     return result
   }, [lines])
 
-  // Find works on the source and on rendered Markdown alike.
-  const findable = !showDiff && !showHistory && file?.kind === 'text'
-  const markdownShown = findable && rendered && isMarkdown
-  const codeShown = findable && !markdownShown
+  // Find works on the source, rendered Markdown, and table previews (not inside sandboxed frames or SVG images).
+  const textOnFile = !showDiff && !showHistory && file?.kind === 'text'
+  const markdownShown = textOnFile && rendered && isMarkdown
+  const htmlShown = textOnFile && rendered && isHtml
+  const svgShown = textOnFile && rendered && isSvg
+  const tableShown = textOnFile && rendered && isTable
+  const pdfShown = !showDiff && !showHistory && file?.kind === 'pdf' && !file.too_large
+  const domFindShown = markdownShown || tableShown
+  const findable = textOnFile && !htmlShown && !svgShown
+  const codeShown = findable && !domFindShown
+  const zoomable = !showDiff && !showHistory && ((file?.kind === 'image' && !file.too_large) || file?.kind === 'video' || svgShown)
   const diffShown = showDiff || (showHistory && commit !== null)
   const relative = !/^[/~]/.test(path)
 
@@ -1352,18 +1595,18 @@ export const FileViewer = memo(function FileViewer({
     () => (finding && goto === null ? findInLines(lines.map((row) => row.text), deferredQuery) : { matches: [] as LineMatch[], truncated: false }),
     [finding, goto, lines, deferredQuery],
   )
-  // Rendered Markdown is searched in the page itself, after it renders.
+  // Rendered Markdown and tables are searched in the page itself, after they render.
   const [domFound, setDomFound] = useState<ReturnType<typeof findInElement>>({ ranges: [], truncated: false })
   useEffect(() => {
     const view = markdownView.current
-    setDomFound(finding && markdownShown && goto === null && view ? findInElement(view, deferredQuery) : { ranges: [], truncated: false })
-  }, [finding, markdownShown, goto, deferredQuery, text])
+    setDomFound(finding && domFindShown && goto === null && view ? findInElement(view, deferredQuery) : { ranges: [], truncated: false })
+  }, [finding, domFindShown, goto, deferredQuery, text])
   const matchCount = codeShown ? found.matches.length : domFound.ranges.length
   const truncated = codeShown ? found.truncated : domFound.truncated
   const index = matchCount ? Math.min(current, matchCount - 1) : 0
   const currentMatch = codeShown && matchCount ? found.matches[index] : null
-  const currentRange = markdownShown && matchCount ? domFound.ranges[index] : null
-  useEffect(() => setCurrent(0), [deferredQuery, markdownShown])
+  const currentRange = domFindShown && matchCount ? domFound.ranges[index] : null
+  useEffect(() => setCurrent(0), [deferredQuery, domFindShown])
   const matchedByChunk = useMemo(() => {
     const byChunk = new Map<number, number[]>()
     for (const match of found.matches) {
@@ -1394,7 +1637,7 @@ export const FileViewer = memo(function FileViewer({
     if (!canHighlight()) return
     CSS.highlights.delete('ene-find')
     CSS.highlights.delete('ene-find-current')
-    if (markdownShown && matchCount) {
+    if (domFindShown && matchCount) {
       CSS.highlights.set('ene-find', new Highlight(...domFound.ranges.slice(0, 2000)))
       if (currentRange) CSS.highlights.set('ene-find-current', new Highlight(currentRange))
       return
@@ -1413,7 +1656,7 @@ export const FileViewer = memo(function FileViewer({
       const range = element && textRange(element, currentMatch.start, currentMatch.end)
       if (range) CSS.highlights.set('ene-find-current', new Highlight(range))
     }
-  }, [found, currentMatch, codeShown, matchCount, chunks, markdownShown, domFound, currentRange])
+  }, [found, currentMatch, codeShown, matchCount, chunks, domFindShown, domFound, currentRange])
   useEffect(() => () => {
     if (!canHighlight()) return
     CSS.highlights.delete('ene-find')
@@ -1432,13 +1675,32 @@ export const FileViewer = memo(function FileViewer({
   const openFind = useCallback((initial?: string) => {
     if (file?.kind !== 'text') return
     setMode('file')
+    if (isHtml || isSvg) setRendered(false)
     setFinding(true)
     if (initial !== undefined) setQuery(initial)
     window.setTimeout(() => {
       findInput.current?.focus()
       if (initial === undefined) findInput.current?.select()
     }, 0)
-  }, [file])
+  }, [file, isHtml, isSvg])
+
+  const zoomIn = useCallback(() => setZoom((value) => stepZoom(value, 1)), [])
+  const zoomOut = useCallback(() => setZoom((value) => stepZoom(value, -1)), [])
+  const toggleFit = useCallback(() => setZoom((value) => (value === 'fit' ? 1 : 'fit')), [])
+
+  // Ctrl/Cmd + wheel zooms image and video previews instead of the whole page.
+  useEffect(() => {
+    const element = body.current
+    if (!element || !zoomable) return
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return
+      event.preventDefault()
+      if (event.deltaY < 0) zoomIn()
+      else if (event.deltaY > 0) zoomOut()
+    }
+    element.addEventListener('wheel', onWheel, { passive: false })
+    return () => element.removeEventListener('wheel', onWheel)
+  }, [zoomable, zoomIn, zoomOut])
 
   // Captured before the app's own shortcuts, which would open the
   // conversation search behind this dialog.
@@ -1452,11 +1714,24 @@ export const FileViewer = memo(function FileViewer({
       } else if (event.altKey && !mod && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
         event.preventDefault()
         jumpToChange(body.current, event.key === 'ArrowDown' ? 1 : -1)
+      } else if (zoomable && !mod && !event.altKey) {
+        const active = document.activeElement as HTMLElement | null
+        if (active && (/^(INPUT|TEXTAREA|SELECT|VIDEO)$/.test(active.tagName) || active.isContentEditable)) return
+        if (event.key === '+' || event.key === '=') {
+          event.preventDefault()
+          zoomIn()
+        } else if (event.key === '-' || event.key === '_') {
+          event.preventDefault()
+          zoomOut()
+        } else if (event.key === '0') {
+          event.preventDefault()
+          setZoom('fit')
+        }
       }
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [openFind])
+  }, [openFind, zoomable, zoomIn, zoomOut])
 
   const step = (direction: 1 | -1) => {
     if (matchCount) setCurrent((value) => (value + direction + matchCount) % matchCount)
@@ -1492,14 +1767,15 @@ export const FileViewer = memo(function FileViewer({
       ? <>{diff.status} vs HEAD{stat ? <> · <b className="ok">+{stat.added}</b> <b className="fail">−{stat.removed}</b></> : null}</>
       : file ? `${bytes(file.size)} · ${relativeTime(file.mtime)}${file.kind === 'text' ? ` · ${lineCount} lines` : ''}` : ''
 
-  // One tab per way to look at the file; Markdown has both a preview and its source.
+  // One tab per way to look at the file; rich text formats have both a preview and their source.
   const onFile = !showDiff && !showHistory
   const tabs: Array<{ label: string; icon: typeof File; selected: boolean; disabled?: boolean; onSelect: () => void }> = []
   if (hasDiff) tabs.push({ label: 'Changes', icon: FileDiff, selected: Boolean(showDiff), onSelect: () => setMode('diff') })
   const deleted = diff?.status === 'deleted'
-  if (isMarkdown && file?.kind !== 'image' && file?.kind !== 'binary') {
+  const previewIcon = isHtml ? Globe : isSvg ? FileImage : isTable ? Table2 : FileText
+  if (hasRichPreview && file?.kind !== 'image' && file?.kind !== 'binary' && file?.kind !== 'pdf') {
     tabs.push(
-      { label: 'Preview', icon: FileText, selected: onFile && rendered, disabled: deleted, onSelect: () => { setMode('file'); setRendered(true) } },
+      { label: 'Preview', icon: previewIcon, selected: onFile && rendered, disabled: deleted, onSelect: () => { setMode('file'); setRendered(true) } },
       { label: 'Source', icon: FileCode, selected: onFile && !rendered, disabled: deleted, onSelect: () => { setMode('file'); setRendered(false) } },
     )
   } else tabs.push({ label: 'File', icon: Icon, selected: onFile, disabled: deleted, onSelect: () => setMode('file') })
@@ -1542,6 +1818,21 @@ export const FileViewer = memo(function FileViewer({
           ))}
         </div>
         <span className="grow" />
+        {zoomable ? (
+          <div className="viewer-zoom" role="group" aria-label="Zoom">
+            <IconButton icon={ZoomOut} size="sm" label="Zoom out (-)" disabled={zoom !== 'fit' && zoom <= MIN_ZOOM} onClick={zoomOut} />
+            <button
+              type="button"
+              className="zoom-reset"
+              aria-label={zoom === 'fit' ? 'Actual size (100%)' : 'Fit to view (0)'}
+              data-tip={zoom === 'fit' ? 'Actual size (100%)' : 'Fit to view (0)'}
+              onClick={toggleFit}
+            >
+              {zoom === 'fit' ? 'Fit' : `${Math.round(zoom * 100)}%`}
+            </button>
+            <IconButton icon={ZoomIn} size="sm" label="Zoom in (+)" disabled={zoom !== 'fit' && zoom >= MAX_ZOOM} onClick={zoomIn} />
+          </div>
+        ) : null}
         {diffShown ? (
           <>
             <IconButton icon={ChevronUp} size="sm" label="Previous change (Alt+↑)" onClick={() => jumpToChange(body.current, -1)} />
@@ -1592,7 +1883,7 @@ export const FileViewer = memo(function FileViewer({
           <IconButton icon={X} size="sm" label="Close find (Esc)" onClick={() => setFinding(false)} />
         </div>
       ) : null}
-      <div className="viewer-body" ref={body}>
+      <div className={`viewer-body${htmlShown || pdfShown ? ' viewer-body-frame' : ''}`} ref={body}>
         {showHistory ? (
           commit ? (
             <>
@@ -1635,16 +1926,76 @@ export const FileViewer = memo(function FileViewer({
             {error ? <div className="panel-error">{error}</div> : null}
             {!file && !error ? <div className="center-pad"><Spinner /></div> : null}
             {file?.kind === 'image' ? (
-              <div className="viewer-image"><img src={rawFileUrl(sessionId, path)} alt={path} /></div>
+              <ImagePreview
+                key={`${path}:${tick}`}
+                src={rawFileUrl(sessionId, path, tick)}
+                path={path}
+                tooLarge={file.too_large}
+                zoom={zoom}
+                natural={mediaSize}
+                onDimensions={setMediaSize}
+                onToggleFit={toggleFit}
+              />
             ) : null}
             {file?.kind === 'video' || file?.kind === 'audio' ? (
-              <MediaPreview key={`${path}:${tick}`} sessionId={sessionId} path={path} kind={file.kind} mime={file.mime} />
+              <MediaPreview
+                key={`${path}:${tick}`}
+                sessionId={sessionId}
+                path={path}
+                rev={tick}
+                kind={file.kind}
+                mime={file.mime}
+                zoom={file.kind === 'video' ? zoom : 'fit'}
+                natural={file.kind === 'video' ? mediaSize : null}
+                onDimensions={file.kind === 'video' ? setMediaSize : undefined}
+              />
+            ) : null}
+            {file?.kind === 'pdf' ? (
+              file.too_large ? (
+                <Empty icon={FileText}>PDF is too large to preview (64 MB limit). Use Download to view it.</Empty>
+              ) : (
+                <div className="viewer-frame-wrap">
+                  <iframe
+                    key={`${path}:${tick}`}
+                    className="viewer-frame"
+                    title={`PDF preview of ${path}`}
+                    src={rawFileUrl(sessionId, path, tick)}
+                  />
+                </div>
+              )
             ) : null}
             {file?.kind === 'binary' ? <Empty icon={File}>Binary file ({file.mime}) — no preview.</Empty> : null}
-            {file?.kind === 'text' && rendered && isMarkdown ? (
+            {markdownShown ? (
               <div className="viewer-markdown" ref={markdownView}><Markdown text={text} /></div>
             ) : null}
-            {file?.kind === 'text' && !(rendered && isMarkdown) ? (
+            {htmlShown ? (
+              <div className="viewer-frame-wrap viewer-html">
+                <iframe
+                  className="viewer-frame viewer-html-frame"
+                  title={`Static HTML preview of ${path}`}
+                  sandbox=""
+                  referrerPolicy="no-referrer"
+                  srcDoc={text}
+                />
+              </div>
+            ) : null}
+            {svgShown ? (
+              <SvgPreview
+                path={path}
+                text={text}
+                truncated={file?.truncated}
+                zoom={zoom}
+                natural={mediaSize}
+                onDimensions={setMediaSize}
+                onToggleFit={toggleFit}
+              />
+            ) : null}
+            {tableShown ? (
+              <div ref={markdownView}>
+                <TablePreview text={text} delimiter={/\.tsv$/i.test(path) ? '\t' : ','} />
+              </div>
+            ) : null}
+            {file?.kind === 'text' && !(rendered && hasRichPreview) ? (
               <div className={`code-view ${wrap ? '' : 'nowrap'}`} ref={codeView} onMouseDown={onGutter} onMouseUp={onTextSelect}>
                 {/* Chunks off screen skip layout and paint (content-visibility). */}
                 {chunks.map((chunk, index) => {

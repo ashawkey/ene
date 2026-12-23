@@ -254,10 +254,11 @@ export type FilePreview = {
   name: string
   size: number
   mtime: number
-  kind: 'text' | 'image' | 'video' | 'audio' | 'binary'
+  kind: 'text' | 'image' | 'video' | 'audio' | 'pdf' | 'binary'
   mime?: string
   text?: string
   truncated?: boolean
+  too_large?: boolean
 }
 
 export type GitChange = {

@@ -33,7 +33,7 @@ hljs.registerAliases(['h', 'hpp', 'cc', 'cu', 'cuh'], { languageName: 'cpp' })
 const EXTENSIONS: Record<string, string> = {
   py: 'python', pyi: 'python', js: 'javascript', mjs: 'javascript', cjs: 'javascript', jsx: 'javascript',
   ts: 'typescript', tsx: 'typescript', json: 'json', jsonl: 'json', yaml: 'yaml', yml: 'yaml',
-  toml: 'ini', ini: 'ini', cfg: 'ini', html: 'xml', xml: 'xml', svg: 'xml', css: 'css', scss: 'css',
+  toml: 'ini', ini: 'ini', cfg: 'ini', html: 'xml', htm: 'xml', xml: 'xml', svg: 'xml', css: 'css', scss: 'css',
   md: 'markdown', sh: 'bash', bash: 'bash', zsh: 'bash', sql: 'sql', rs: 'rust', go: 'go',
   java: 'java', c: 'c', h: 'cpp', cpp: 'cpp', hpp: 'cpp', cc: 'cpp', cu: 'cpp', diff: 'diff', patch: 'diff',
 }

@@ -24,6 +24,7 @@ from pathlib import Path
 MAX_DIR_ENTRIES = 2000
 MAX_TEXT_BYTES = 512 * 1024
 MAX_RAW_BYTES = 16 * 1024 * 1024
+MAX_PDF_BYTES = 64 * 1024 * 1024
 BINARY_SNIFF_BYTES = 8192
 GIT_TIMEOUT = 3.0
 # `git status` walks the whole tree (untracked files included), which can take
@@ -78,6 +79,9 @@ AUDIO_TYPES = {
     ".m4a": "audio/mp4",
     ".aac": "audio/aac",
     ".weba": "audio/webm",
+}
+PDF_TYPES = {
+    ".pdf": "application/pdf",
 }
 
 
@@ -176,7 +180,7 @@ def _is_binary(sample: bytes) -> bool:
 
 
 def read_file(root: str | Path, relative: str) -> dict:
-    """Return a preview of one file: text (bounded), image, video, audio, or binary marker.
+    """Return a preview of one file: text (bounded), image, video, audio, pdf, or binary marker.
 
     The file may live outside the workspace; only regular files are read, and
     never more than ``MAX_TEXT_BYTES`` of them.
@@ -194,11 +198,13 @@ def read_file(root: str | Path, relative: str) -> dict:
         }
         suffix = target.suffix.lower()
         if suffix in IMAGE_TYPES:
-            return {**result, "kind": "image", "mime": IMAGE_TYPES[suffix]}
+            return {**result, "kind": "image", "mime": IMAGE_TYPES[suffix], "too_large": size > MAX_RAW_BYTES}
         if suffix in VIDEO_TYPES:
             return {**result, "kind": "video", "mime": VIDEO_TYPES[suffix]}
         if suffix in AUDIO_TYPES:
             return {**result, "kind": "audio", "mime": AUDIO_TYPES[suffix]}
+        if suffix in PDF_TYPES:
+            return {**result, "kind": "pdf", "mime": PDF_TYPES[suffix], "too_large": size > MAX_PDF_BYTES}
         with target.open("rb") as handle:
             data = handle.read(MAX_TEXT_BYTES + 1)
     except OSError as exc:
@@ -228,19 +234,27 @@ def existing_files(root: str | Path, paths: list[str]) -> list[str]:
 
 
 def raw_media(root: str | Path, relative: str) -> tuple[Path, str]:
-    """Return a raster image, video, or audio file's path and media type for direct serving.
+    """Return a raster image, video, audio, or PDF file's path and media type for direct serving.
 
-    Like :func:`read_file`, the file may live outside the workspace. Images are
-    size-capped; video and audio are not, since players fetch them in ranges.
+    Like :func:`read_file`, the file may live outside the workspace. Images and
+    PDFs are size-capped; video and audio are not, since players fetch them in ranges.
     """
     _, target = resolve_in_workspace(root, relative, confined=False)
     suffix = target.suffix.lower()
-    mime = IMAGE_TYPES.get(suffix) or VIDEO_TYPES.get(suffix) or AUDIO_TYPES.get(suffix)
+    mime = (
+        IMAGE_TYPES.get(suffix)
+        or VIDEO_TYPES.get(suffix)
+        or AUDIO_TYPES.get(suffix)
+        or PDF_TYPES.get(suffix)
+    )
     if mime is None or not target.is_file():
-        raise WorkspaceError("Only raster images, video, and audio can be served.", 415)
+        raise WorkspaceError("Only raster images, video, audio, and PDFs can be served.", 415)
     try:
-        if suffix in IMAGE_TYPES and target.stat().st_size > MAX_RAW_BYTES:
+        size = target.stat().st_size
+        if suffix in IMAGE_TYPES and size > MAX_RAW_BYTES:
             raise WorkspaceError("Image is too large to preview.", 413)
+        if suffix in PDF_TYPES and size > MAX_PDF_BYTES:
+            raise WorkspaceError("PDF is too large to preview.", 413)
     except OSError as exc:
         raise WorkspaceError("File is not readable.", 403) from exc
     return target, mime

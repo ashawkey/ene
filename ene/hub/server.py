@@ -1511,7 +1511,8 @@ class Hub:
             renew_login_cookie(request, response)
             response.headers["X-Content-Type-Options"] = "nosniff"
             response.headers["Referrer-Policy"] = "no-referrer"
-            response.headers["X-Frame-Options"] = "DENY"
+            if "x-frame-options" not in response.headers:
+                response.headers["X-Frame-Options"] = "DENY"
             # Endpoints may only tighten the policy (raw workspace files do).
             if "content-security-policy" not in response.headers:
                 response.headers["Content-Security-Policy"] = (
@@ -2332,8 +2333,18 @@ class Hub:
                 hubfiles.raw_media, session_workspace(session_id), path
             )
             response = FileResponse(target, media_type=mime)
-            # Defense in depth: even a mislabeled file must not run as a page.
-            response.headers["Content-Security-Policy"] = "sandbox; default-src 'none'"
+            if mime == "application/pdf":
+                # PDFs embed in the viewer's same-origin iframe using the browser's
+                # built-in PDF plugin; `sandbox` breaks built-in PDF viewers in
+                # Firefox/Safari, while `nosniff` + `default-src 'none'` prevents
+                # non-PDF content from executing.
+                response.headers["X-Frame-Options"] = "SAMEORIGIN"
+                response.headers["Content-Security-Policy"] = (
+                    "default-src 'none'; frame-ancestors 'self'"
+                )
+            else:
+                # Defense in depth: even a mislabeled file must not run as a page.
+                response.headers["Content-Security-Policy"] = "sandbox; default-src 'none'"
             return response
 
         @app.get("/api/sessions/{session_id}/download")
