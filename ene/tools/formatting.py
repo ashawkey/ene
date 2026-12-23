@@ -256,12 +256,16 @@ def log_tool_call(
     name: str,
     args: dict[str, Any],
     describer: Callable[[dict[str, Any]], ToolCallDescription] | None = None,
+    *,
+    call_id: str | None = None,
 ) -> None:
     """Render one call through the console's structured tool-call interface."""
     description = build_tool_call_description(name, args, describer)
-    console.tool(
-        description.text,
-        name=description.name,
-        primary=description.primary,
-        qualifiers=list(description.qualifiers),
-    )
+    kwargs: dict[str, Any] = {
+        "name": description.name,
+        "primary": description.primary,
+        "qualifiers": list(description.qualifiers),
+    }
+    if call_id:
+        kwargs["call_id"] = call_id
+    console.tool(description.text, **kwargs)

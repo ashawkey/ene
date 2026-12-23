@@ -1458,12 +1458,14 @@ class AgentConsole:
         name: str | None = None,
         primary: str = "",
         qualifiers: list[str] | None = None,
+        call_id: str | None = None,
     ):
         """Render a tool call, using semantic spans when structured data is available."""
         qualifiers = qualifiers or []
+        extra = {"call_id": call_id} if call_id else {}
         if name is None:
             self._block(msg, style="tool")
-            self._emit("tool_start", text=msg)
+            self._emit("tool_start", text=msg, **extra)
             return
 
         line = Text(name, style="tool_name")
@@ -1479,21 +1481,40 @@ class AgentConsole:
             name=name,
             primary=primary,
             qualifiers=qualifiers,
+            **extra,
         )
 
-    def tool_result(self, msg: str, success: bool = True, image: dict[str, str] | None = None):
+    def tool_result(
+        self,
+        msg: str,
+        success: bool = True,
+        image: dict[str, str] | None = None,
+        *,
+        call_id: str | None = None,
+        label: str | None = None,
+    ):
         style = "tool_ok" if success else "tool_fail"
         icon = _CHECK if success else _CROSS
         if self.render_terminal:
+            if label:
+                body = Text(label, style="tool_meta")
+                body.append(" · ", style="tool_meta")
+                body.append(msg, style=style)
+            else:
+                body = Text(msg, style=style)
             self._console.print(_Gutter(
-                Text(msg, style=style), f"{_BODY}  {_BRANCH} {icon} ", style=style
+                body, f"{_BODY}  {_BRANCH} {icon} ", style=style
             ))
         # Web clients render *image* (a local path and media type) as a
         # preview; the bytes themselves stay out of the event stream.
+        payload: dict[str, Any] = {"text": msg, "success": success}
         if image:
-            self._emit("tool_result", text=msg, success=success, image=image)
-        else:
-            self._emit("tool_result", text=msg, success=success)
+            payload["image"] = image
+        if call_id:
+            payload["call_id"] = call_id
+        if label:
+            payload["label"] = label
+        self._emit("tool_result", **payload)
 
     def plan_update(
         self,

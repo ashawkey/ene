@@ -1317,6 +1317,40 @@ def test_live_terminal_reconstructs_remote_status_bar():
     assert client.terminal.app.current_buffer.cursor_position == len("restored prompt")
 
 
+def test_live_terminal_forwards_parallel_tool_call_id_and_label():
+    seen = []
+    client = LiveTerminal({})
+    client.console = SimpleNamespace(
+        tool=lambda text, **kwargs: seen.append(("tool", text, kwargs)),
+        tool_result=lambda text, success, **kwargs: seen.append(("tool_result", text, success, kwargs)),
+    )
+
+    client._event({
+        "type": "tool_start",
+        "data": {
+            "text": 'subagent "A"',
+            "name": "subagent",
+            "primary": '"A"',
+            "qualifiers": ["explorer"],
+            "call_id": "c1",
+        },
+    })
+    client._event({
+        "type": "tool_result",
+        "data": {
+            "text": "a1 · completed",
+            "success": True,
+            "call_id": "c1",
+            "label": 'subagent "A"',
+        },
+    })
+
+    assert seen == [
+        ("tool", 'subagent "A"', {"name": "subagent", "primary": '"A"', "qualifiers": ["explorer"], "call_id": "c1"}),
+        ("tool_result", "a1 · completed", True, {"call_id": "c1", "label": 'subagent "A"'}),
+    ]
+
+
 def test_live_worker_accepts_input_while_replay_is_still_sending(monkeypatch):
     left, right = socket.socketpair()
     worker = Worker.__new__(Worker)

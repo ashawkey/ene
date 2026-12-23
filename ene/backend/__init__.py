@@ -5,7 +5,12 @@ import re
 import threading
 import time
 from contextlib import nullcontext
-from concurrent.futures import Future, ThreadPoolExecutor, wait as wait_futures
+from concurrent.futures import (
+    FIRST_COMPLETED,
+    Future,
+    ThreadPoolExecutor,
+    wait as wait_futures,
+)
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -31,11 +36,12 @@ from ene.ui import AgentConsole, ContextStatus
 from ene.utils import get_ene_dir
 from ene.skills import discover_skills
 from ene.tools import (
+    ToolCallDescription,
     ToolExecutor,
+    build_tool_call_description,
     describe_tool_output,
     format_tool_result,
     format_tool_summary,
-    log_tool_call,
 )
 from ene.tools.process_manager import format_process_status, process_status_snapshot
 from ene.tools.registry import GATE_INTERACTIVE
@@ -277,6 +283,75 @@ def sanitize_unparseable_tool_calls(context) -> None:
         replace_messages(repaired_messages)
     else:
         context.messages = repaired_messages
+
+
+def _clip_status_item(text: str, limit: int = 28) -> str:
+    compact = " ".join(text.split())
+    return compact if len(compact) <= limit else compact[: limit - 1] + "…"
+
+
+def _parallel_call_label(description: ToolCallDescription) -> str:
+    """Compact identifier printed beside a parallel tool result in terminals."""
+    raw = (
+        f"{description.name} {description.primary}"
+        if description.primary
+        else description.text
+    )
+    return _clip_status_item(raw, 48)
+
+
+def _format_parallel_batch_status(
+    descriptions: list[ToolCallDescription], done_indices: set[int]
+) -> str:
+    """Build a concise single-line status suffix for a parallel tool batch."""
+    total = len(descriptions)
+    pending = [
+        descriptions[idx]
+        for idx in range(total)
+        if idx not in done_indices
+    ]
+    completed = len(done_indices)
+    if not pending:
+        return f"{total}/{total} done"
+
+    if len(pending) == 1:
+        only = pending[0]
+        item = f"{only.name} {only.primary}" if only.primary else only.name
+        item = _clip_status_item(item, 44)
+        return f"{completed}/{total} done · {item}" if completed else item
+
+    names = {desc.name for desc in pending}
+    if len(names) == 1:
+        tool_name = next(iter(names))
+        head = f"{len(pending)}× {tool_name}"
+        if completed:
+            head = f"{completed}/{total} done · {head}"
+        previews = [
+            _clip_status_item(desc.primary, 24)
+            for desc in pending[:2]
+            if desc.primary
+        ]
+        if previews:
+            extra = len(pending) - 2
+            tail = ", ".join(previews) + (f", +{extra}" if extra > 0 else "")
+            return f"{head} · {tail}"
+        return head
+
+    head = (
+        f"{completed}/{total} done · {len(pending)} tools"
+        if completed
+        else f"{len(pending)} tools"
+    )
+    previews = [
+        _clip_status_item(
+            f"{desc.name} {desc.primary}" if desc.primary else desc.name,
+            24,
+        )
+        for desc in pending[:2]
+    ]
+    extra = len(pending) - 2
+    tail = ", ".join(previews) + (f", +{extra}" if extra > 0 else "")
+    return f"{head} · {tail}"
 
 
 class LLMAgent(
@@ -1318,8 +1393,9 @@ class LLMAgent(
         """Execute one assistant tool-call batch via the built-in ToolExecutor.
 
         Contiguous runs of concurrency-safe (read-only) calls run in parallel
-        in worker threads while logging, artifact persistence, and context
-        writes remain serialized on the main thread in the original call order.
+        in worker threads. Their calls are logged up front and each result is
+        shown as it finishes, tagged with its call id; artifact persistence and
+        context writes remain serialized on the main thread in call order.
 
         Returns ``USER_INTERRUPTED`` if the round was cancelled (ESC / Ctrl+C /
         web cancel) partway through, in which case any remaining tool calls are
@@ -1337,25 +1413,27 @@ class LLMAgent(
             and "execute" not in self.tool_executor.__dict__
         )
 
-        def record_result(
-            tool_call: Any,
+        def emit_result(
             function_name: str,
             function_args: dict[str, Any],
             result: dict[str, Any],
-        ) -> bool:
+            *,
+            call_id: str | None = None,
+            label: str | None = None,
+        ) -> tuple[str, list[TextPart | ImagePart]]:
             image_url = result.pop("image_url", None)
             image_preview = None
+            image_parts: list[TextPart | ImagePart] = []
             if image_url and result.get("success"):
                 if result.get("path"):
                     image_preview = {
                         "path": str(result["path"]),
                         "mime": str(result.get("mime_type") or ""),
                     }
-                image_content.extend((
+                image_parts.extend((
                     TextPart(f"Image returned by read_image: {function_args['file']}"),
                     ImagePart({"url": image_url}),
                 ))
-            result_text = format_tool_result(result)
 
             success = result.get("success", False)
             spec = registry.get(function_name) if registry is not None else None
@@ -1372,8 +1450,15 @@ class LLMAgent(
             note_tool_result = getattr(self, "_note_tool_result", None)
             if note_tool_result is not None:
                 note_tool_result(bool(success), edits if success else 0)
+
+            result_kwargs: dict[str, Any] = {"success": success}
+            if call_id:
+                result_kwargs["call_id"] = call_id
+            if label:
+                result_kwargs["label"] = label
+
             if result.get("streamed"):
-                self.console.tool_result(output_description, success=success)
+                self.console.tool_result(output_description, **result_kwargs)
             elif function_name in ("edit_file", "write_file") and "diff" in result:
                 self.console.diff_edit(**result["diff"], success=success)
             elif function_name == "multi_edit":
@@ -1381,11 +1466,26 @@ class LLMAgent(
                     for d in result["diffs"]:
                         self.console.diff_edit(**d, success=success)
                 else:
-                    self.console.tool_result(output_description, success=success)
+                    self.console.tool_result(output_description, **result_kwargs)
             elif image_preview is not None:
-                self.console.tool_result(output_description, success=success, image=image_preview)
+                self.console.tool_result(
+                    output_description, image=image_preview, **result_kwargs
+                )
             else:
-                self.console.tool_result(output_description, success=success)
+                self.console.tool_result(output_description, **result_kwargs)
+            return output_description, image_parts
+
+        def commit_result(
+            tool_call: Any,
+            function_name: str,
+            function_args: dict[str, Any],
+            result: dict[str, Any],
+            output_description: str,
+            image_parts: list[TextPart | ImagePart],
+        ) -> bool:
+            if image_parts:
+                image_content.extend(image_parts)
+            result_text = format_tool_result(result)
 
             envelope = ToolResultEnvelope(function_name, function_args, result, result_text)
             budget = tool_result_char_budget(
@@ -1461,6 +1561,24 @@ class LLMAgent(
                 or (self.cancellation is not None and self.cancellation.cancelled)
             )
 
+        def record_result(
+            tool_call: Any,
+            function_name: str,
+            function_args: dict[str, Any],
+            result: dict[str, Any],
+        ) -> bool:
+            output_description, image_parts = emit_result(
+                function_name, function_args, result
+            )
+            return commit_result(
+                tool_call,
+                function_name,
+                function_args,
+                result,
+                output_description,
+                image_parts,
+            )
+
         i = 0
         total_calls = len(tool_calls)
         while i < total_calls:
@@ -1502,17 +1620,90 @@ class LLMAgent(
                         self.console.debug(
                             f"Tool call {idx+1}/{total_calls}: {tc.name}({args})"
                         )
+                descriptions: list[ToolCallDescription] = []
+                for _, tc, args in batch:
+                    spec = registry.get(tc.name) if registry is not None else None
+                    desc = build_tool_call_description(
+                        tc.name, args, spec.describe if spec is not None else None
+                    )
+                    descriptions.append(desc)
+                    call_kwargs: dict[str, Any] = {
+                        "name": desc.name,
+                        "primary": desc.primary,
+                        "qualifiers": list(desc.qualifiers),
+                    }
+                    if tc.id:
+                        call_kwargs["call_id"] = tc.id
+                    self.console.tool(desc.text, **call_kwargs)
+                labels = [_parallel_call_label(desc) for desc in descriptions]
+
                 pool = ThreadPoolExecutor(max_workers=min(len(batch), 8))
                 futures: list[Future | None] = [None] * len(batch)
+                results: list[dict[str, Any] | None] = [None] * len(batch)
+                emitted_meta: list[tuple[str, list[TextPart | ImagePart]] | None] = [None] * len(batch)
+                emitted: set[int] = set()
+
+                def _future_result(future: Future | None) -> dict[str, Any]:
+                    if future is None or not future.done() or future.cancelled():
+                        return {
+                            "error": "Tool call interrupted by user.",
+                            "success": False,
+                            "interrupted": True,
+                        }
+                    if future.exception() is not None:
+                        return {
+                            "error": f"Tool execution failed: {future.exception()}",
+                            "success": False,
+                        }
+                    return future.result()
+
                 try:
                     with self.console.thinking(
-                        label="Executing", status_suffix=f"{len(batch)} tools"
-                    ):
+                        label="Executing",
+                        status_suffix=_format_parallel_batch_status(descriptions, emitted),
+                    ) as indicator:
+                        pending_map: dict[Future, int] = {}
                         for index, (_, tc, args) in enumerate(batch):
-                            futures[index] = pool.submit(
+                            future = pool.submit(
                                 self.tool_executor.execute, tc.name, args, log_call=False
                             )
-                        wait_futures(futures)
+                            futures[index] = future
+                            pending_map[future] = index
+
+                        while pending_map:
+                            done_futures, _ = wait_futures(
+                                pending_map.keys(),
+                                timeout=0.1,
+                                return_when=FIRST_COMPLETED,
+                            )
+                            if not done_futures:
+                                continue
+                            completed_items = sorted(
+                                (pending_map.pop(future), future)
+                                for future in done_futures
+                            )
+                            for index, future in completed_items:
+                                _, tc, args = batch[index]
+                                result = _future_result(future)
+                                results[index] = result
+                                emitted_meta[index] = emit_result(
+                                    tc.name,
+                                    args,
+                                    result,
+                                    call_id=tc.id or None,
+                                    label=labels[index],
+                                )
+                                emitted.add(index)
+                                if result.get("interrupted"):
+                                    interrupted = True
+                            if (
+                                pending_map
+                                and indicator is not None
+                                and hasattr(indicator, "set_status_suffix")
+                            ):
+                                indicator.set_status_suffix(
+                                    _format_parallel_batch_status(descriptions, emitted)
+                                )
                 except KeyboardInterrupt:
                     # SIGINT reaches only the main thread, so the workers'
                     # own Ctrl+C handling never runs. Cancel them through the
@@ -1523,30 +1714,29 @@ class LLMAgent(
                 finally:
                     pool.shutdown(wait=not interrupted, cancel_futures=interrupted)
 
-                # Emit logs, results, artifacts, and context messages on the
-                # main thread strictly in original call order.
-                for (_, tc, args), future in zip(batch, futures):
-                    if future is None or not future.done() or future.cancelled():
-                        result = {
-                            "error": "Tool call interrupted by user.",
-                            "success": False,
-                            "interrupted": True,
-                        }
-                    elif future.exception() is not None:
-                        result = {
-                            "error": f"Tool execution failed: {future.exception()}",
-                            "success": False,
-                        }
-                    else:
-                        result = future.result()
-                    spec = registry.get(tc.name) if registry is not None else None
-                    log_tool_call(
-                        self.console,
-                        tc.name,
-                        args,
-                        spec.describe if spec is not None else None,
-                    )
-                    if record_result(tc, tc.name, args, result):
+                # Emit any unfinished/interrupted calls so every tool_start gets
+                # a matching tool_result, then commit context messages strictly
+                # in original call order.
+                for index, (_, tc, args) in enumerate(batch):
+                    # A Ctrl+C can land between storing a result and emitting
+                    # it, so key the retry on the emission itself.
+                    if emitted_meta[index] is None:
+                        result = results[index] or _future_result(futures[index])
+                        results[index] = result
+                        emitted_meta[index] = emit_result(
+                            tc.name,
+                            args,
+                            result,
+                            call_id=tc.id or None,
+                            label=labels[index],
+                        )
+                    result = results[index]
+                    meta = emitted_meta[index]
+                    assert result is not None and meta is not None
+                    output_description, image_parts = meta
+                    if commit_result(
+                        tc, tc.name, args, result, output_description, image_parts
+                    ):
                         interrupted = True
                 i += len(batch)
                 continue

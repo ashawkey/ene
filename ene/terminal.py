@@ -19,6 +19,7 @@ from prompt_toolkit.application import run_in_terminal
 from prompt_toolkit.completion import Completer, Completion, merge_completers
 from prompt_toolkit.filters import is_searching
 from prompt_toolkit.formatted_text.utils import fragment_list_width
+from prompt_toolkit.utils import get_cwidth
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.key_binding.bindings.search import accept_search
 from prompt_toolkit.history import FileHistory
@@ -524,6 +525,41 @@ class SessionSwitch(EOFError):
     """The terminal requested a different persistent session."""
 
 
+def _clip_lines(
+    fragments: list[tuple[str, str]], width: int
+) -> list[tuple[str, str]]:
+    """Cut each line of *fragments* to *width* cells, ending a cut line with
+    "…", so a long status never wraps onto a second terminal row."""
+    lines = "".join(text for _, text in fragments).split("\n")
+    if all(get_cwidth(line) <= width for line in lines):
+        return fragments
+    chars: list[tuple[str, str]] = []
+    used = 0
+    cut = False
+    for style, text in fragments:
+        for char in text:
+            if char == "\n":
+                used, cut = 0, False
+            elif cut:
+                continue
+            elif used + get_cwidth(char) > width:
+                # Drop trailing characters until the ellipsis fits.
+                while chars and chars[-1][1] != "\n" and used + 1 > width:
+                    used -= get_cwidth(chars.pop()[1])
+                char, cut = "…", True
+                used += 1
+            else:
+                used += get_cwidth(char)
+            chars.append((style, char))
+    clipped: list[tuple[str, str]] = []
+    for style, char in chars:
+        if clipped and clipped[-1][0] == style:
+            clipped[-1] = (style, clipped[-1][1] + char)
+        else:
+            clipped.append((style, char))
+    return clipped
+
+
 def _justify(
     left: list[tuple[str, str]],
     candidates: list[list[tuple[str, str]]],
@@ -949,6 +985,7 @@ class TerminalInput:
                 status.append(("class:status.pending", f"\n{label}"))
             else:
                 status = [("class:status.pending", label)]
+        status = _clip_lines(status, width)
         separator = (
             "class:separator.busy" if self._busy else "class:separator",
             "─" * width,

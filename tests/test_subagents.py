@@ -312,6 +312,8 @@ def test_subagent_parallel_foreground_calls_run_concurrently(monkeypatch, tmp_pa
         return _FakeProvider(child_complete)
 
     parent = _make_agent(monkeypatch, tmp_path, make_provider)
+    seen_events: list = []
+    parent.events.add_listener(seen_events.append)
     try:
         reply = parent.execute("run both")
         assert reply == "combined A+B"
@@ -319,6 +321,22 @@ def test_subagent_parallel_foreground_calls_run_concurrently(monkeypatch, tmp_pa
         assert len(tool_msgs) == 2
         assert "done: task A" in tool_msgs[0]
         assert "done: task B" in tool_msgs[1]
+
+        tool_events = [e for e in seen_events if e.type in ("tool_start", "tool_result")]
+        assert [e.type for e in tool_events[:2]] == ["tool_start", "tool_start"]
+        assert [(e.data.get("call_id"), e.data.get("primary")) for e in tool_events[:2]] == [
+            ("c1", '"A"'),
+            ("c2", '"B"'),
+        ]
+        result_ids = {e.data.get("call_id"): e.data.get("label") for e in tool_events[2:]}
+        assert result_ids == {"c1": 'subagent "A"', "c2": 'subagent "B"'}
+
+        exec_indicators = [
+            e.data.get("suffix")
+            for e in seen_events
+            if e.type == "thinking_start" and e.data.get("label") == "Executing"
+        ]
+        assert exec_indicators == ['2× subagent · "A", "B"']
     finally:
         parent.close()
 

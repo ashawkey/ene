@@ -2688,21 +2688,61 @@ def test_execute_tool_calls_runs_concurrency_safe_tools_in_parallel_and_commits_
         ("c3", "wrote:third"),
     ]
 
-    # UI events are strictly paired (tool_start immediately followed by its tool_result)
-    # in original order so both terminal and Web UI attachResult stay synchronized.
+    # Parallel calls announce tool_start immediately with call_id, stream each
+    # tool_result as it finishes (labeled for terminals and keyed by call_id for
+    # Web UI), and sequential calls remain strictly paired without parallel labels.
     tool_events = [
-        (e.type, e.data.get("name") or e.data.get("text"))
+        (e.type, e.data.get("call_id"), e.data.get("name") or e.data.get("text"), e.data.get("label"))
         for e in events
         if e.type in ("tool_start", "tool_result")
     ]
     assert tool_events == [
-        ("tool_start", "ro_probe"),
-        ("tool_result", "done:first"),
-        ("tool_start", "ro_probe"),
-        ("tool_result", "done:second"),
-        ("tool_start", "rw_probe"),
-        ("tool_result", "wrote:third"),
+        ("tool_start", "c1", "ro_probe", None),
+        ("tool_start", "c2", "ro_probe", None),
+        ("tool_result", "c2", "done:second", "ro_probe · tag=second · delay=0.0"),
+        ("tool_result", "c1", "done:first", "ro_probe · tag=first · delay=0.08"),
+        ("tool_start", None, "rw_probe", None),
+        ("tool_result", None, "wrote:third", None),
     ]
+
+    thinking_suffixes = [
+        (e.type, e.data.get("suffix"))
+        for e in events
+        if e.type in ("thinking_start", "thinking_update")
+    ]
+    assert ("thinking_start", "2× ro_probe") in thinking_suffixes
+    assert ("thinking_update", "1/2 done · ro_probe") in thinking_suffixes
+
+
+def test_format_parallel_batch_status_summarizes_running_tools():
+    from ene.tools import ToolCallDescription
+
+    subagents = [
+        ToolCallDescription("subagent", '"review A"'),
+        ToolCallDescription("subagent", '"review B"'),
+        ToolCallDescription("subagent", '"review C"'),
+    ]
+    assert backend._format_parallel_batch_status(subagents, set()) == (
+        '3× subagent · "review A", "review B", +1'
+    )
+    assert backend._format_parallel_batch_status(subagents, {0}) == (
+        '1/3 done · 2× subagent · "review B", "review C"'
+    )
+    assert backend._format_parallel_batch_status(subagents, {0, 2}) == (
+        '2/3 done · subagent "review B"'
+    )
+    assert backend._format_parallel_batch_status(subagents, {0, 1, 2}) == "3/3 done"
+
+    mixed = [
+        ToolCallDescription("read_file", "ene/ui.py"),
+        ToolCallDescription("subagent", '"audit"'),
+    ]
+    assert backend._format_parallel_batch_status(mixed, set()) == (
+        '2 tools · read_file ene/ui.py, subagent "audit"'
+    )
+    assert backend._format_parallel_batch_status(mixed, {0}) == (
+        '1/2 done · subagent "audit"'
+    )
 
 
 def test_parallel_tool_batch_handles_sigint_on_main_thread(tmp_path):
@@ -2780,6 +2820,89 @@ def test_parallel_tool_batch_handles_sigint_on_main_thread(tmp_path):
     assert [m.tool_call_id for m in tool_msgs] == ["c1", "c2", "c3"]
     assert "skipped" in tool_msgs[2].text
     assert not (tmp_path / "x.txt").exists()
+
+
+def test_parallel_tool_batch_survives_sigint_while_emitting_a_result(tmp_path):
+    import json
+    from ene.context import TokenEstimator
+    from ene.tools import ToolExecutor
+    from ene.utils.interrupt import TurnOutcome
+    from ene.utils.io import CancellationToken
+
+    events: list = []
+    hub = EventHub()
+    hub.add_listener(events.append)
+    console = AgentConsole(hub, render_terminal=False)
+    cancellation = CancellationToken(hub)
+    cancellation.begin("agent response")
+    executor = ToolExecutor(
+        console=console, work_dir=str(tmp_path), cancellation=cancellation
+    )
+
+    def probe(_executor, tag: str):
+        if tag == "fast":
+            return {"message": "fast done", "success": True}
+        deadline = time.monotonic() + 5
+        while not cancellation.cancelled and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return {"error": "stopped", "success": False, "interrupted": True}
+
+    executor.register_skill_tools("sigint-emit-test", [{
+        "schema": {
+            "type": "function",
+            "function": {
+                "name": "probe",
+                "description": "Probe.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"tag": {"type": "string"}},
+                    "required": ["tag"],
+                },
+            },
+        },
+        "run": probe,
+        "concurrency_safe": True,
+    }])
+
+    # Ctrl+C arrives while the first finished result is being shown.
+    original_result = console.tool_result
+    raised = []
+
+    def interrupting_result(*args, **kwargs):
+        if not raised:
+            raised.append(True)
+            raise KeyboardInterrupt
+        return original_result(*args, **kwargs)
+
+    console.tool_result = interrupting_result
+    agent = NS(
+        context=ContextManager("system"),
+        console=console,
+        tool_executor=executor,
+        token_estimator=TokenEstimator(),
+        work_dir=str(tmp_path),
+        context_length=0,
+        cancellation=cancellation,
+        verbose=False,
+        round_id=1,
+        _session_id="s1",
+        tool_compaction_totals={"calls": 0, "original_chars": 0, "retained_chars": 0},
+    )
+    calls = [
+        ToolCall("c1", "probe", json.dumps({"tag": "slow"})),
+        ToolCall("c2", "probe", json.dumps({"tag": "fast"})),
+    ]
+    agent.context.add(Message.assistant(tool_calls=calls))
+
+    outcome = LLMAgent.execute_tool_calls(agent, calls)
+
+    assert outcome == TurnOutcome.USER_INTERRUPTED
+    tool_msgs = [m for m in agent.context.messages if m.role == "tool"]
+    assert [(m.tool_call_id, m.text) for m in tool_msgs][1] == ("c2", "fast done")
+    assert [m.tool_call_id for m in tool_msgs] == ["c1", "c2"]
+    # Every announced call still gets a result event.
+    result_ids = sorted(e.data.get("call_id") for e in events if e.type == "tool_result")
+    assert result_ids == ["c1", "c2"]
 
 
 def _interactive_agent(monkeypatch, tmp_path, **kwargs):

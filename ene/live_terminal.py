@@ -687,9 +687,15 @@ class LiveTerminal:
             self.console.tool(
                 text, name=data.get("name"), primary=str(data.get("primary", "")),
                 qualifiers=list(data.get("qualifiers", []) or []),
+                call_id=data.get("call_id") or None,
             )
         elif kind == "tool_result":
-            self.console.tool_result(text, bool(data.get("success", True)))
+            self.console.tool_result(
+                text,
+                bool(data.get("success", True)),
+                call_id=data.get("call_id") or None,
+                label=data.get("label") or None,
+            )
         elif kind == "plan_update":
             self.console.plan_update(
                 _valid_plan(data.get("plan")),

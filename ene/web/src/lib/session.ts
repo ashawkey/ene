@@ -47,6 +47,7 @@ export type TimelineItem =
   | (Base & { kind: 'thinking'; text: string; streaming: boolean })
   | (Base & {
       kind: 'tool'
+      callId?: string
       name: string
       primary: string
       qualifiers: string[]
@@ -293,15 +294,24 @@ function toolImage(value: unknown): ToolImage | null {
 
 type ToolItem = Extract<TimelineItem, { kind: 'tool' }>
 
-/** Index of the oldest unanswered call in the current run, or -1. */
-function openTool(items: TimelineItem[]) {
-  let target = -1
-  for (let i = items.length - 1; i >= 0 && i >= items.length - 40; i--) {
+/**
+ * Index of the unanswered call in the current run matching *callId* when
+ * given, else the oldest unanswered call, or -1.
+ */
+function openTool(items: TimelineItem[], callId?: string) {
+  let fallback = -1
+  for (let i = items.length - 1; i >= 0 && i >= items.length - 64; i--) {
     const item = items[i]
     if (item.kind === 'user' || item.kind === 'round') break
-    if (item.kind === 'tool' && item.result === null) target = i
+    if (item.kind !== 'tool' || item.result !== null) continue
+    if (callId) {
+      if (item.callId === callId) return i
+      if (!item.callId) fallback = i
+    } else {
+      fallback = i
+    }
   }
-  return target
+  return fallback
 }
 
 function updateTool(items: TimelineItem[], index: number, update: (tool: ToolItem) => Partial<ToolItem>) {
@@ -311,9 +321,9 @@ function updateTool(items: TimelineItem[], index: number, update: (tool: ToolIte
   return next
 }
 
-/** Pair a tool result with the oldest unanswered call in the current run. */
-function attachResult(items: TimelineItem[], result: ToolResult): TimelineItem[] | null {
-  const target = openTool(items)
+/** Pair a tool result with its matching (or oldest unanswered) call in the current run. */
+function attachResult(items: TimelineItem[], result: ToolResult, callId?: string): TimelineItem[] | null {
+  const target = openTool(items, callId)
   return target < 0 ? null : updateTool(items, target, () => ({ result }))
 }
 
@@ -565,8 +575,9 @@ export function reduce(view: SessionView, message: ServerEvent): [SessionView, S
       }
       break
     }
-    case 'tool_start':
-      next.items = [...items, {
+    case 'tool_start': {
+      const callId = str(data.call_id)
+      const tool: ToolItem = {
         kind: 'tool', key, seq, ts,
         name: str(data.name),
         primary: str(data.primary),
@@ -575,14 +586,18 @@ export function reduce(view: SessionView, message: ServerEvent): [SessionView, S
         result: null,
         output: null,
         diffs: [],
-      }]
+      }
+      if (callId) tool.callId = callId
+      next.items = [...items, tool]
       break
+    }
     case 'tool_result': {
       const result: ToolResult = { text: str(data.text), success: data.success !== false }
       const image = toolImage(data.image)
       if (image) result.image = image
-      next.items = attachResult(items, result) ?? [...items, {
-        kind: 'tool', key, seq, ts, name: '', primary: '', qualifiers: [], text: '', result, output: null, diffs: [],
+      const callId = str(data.call_id) || undefined
+      next.items = attachResult(items, result, callId) ?? [...items, {
+        kind: 'tool', key, seq, ts, ...(callId ? { callId } : {}), name: '', primary: '', qualifiers: [], text: '', result, output: null, diffs: [],
       }]
       break
     }

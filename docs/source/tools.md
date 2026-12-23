@@ -27,7 +27,11 @@ Built-in tools (availability depends on the model and persona):
 
 `web_fetch` honors `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `SOCKS_PROXY`, and `NO_PROXY`.
 
-Contiguous concurrency-safe tool calls in one assistant turn (`read_file`, `read_image`, `ls`, `glob_files`, `grep_files`, `web_search`, `web_fetch`, `inspect_processes`, `subagent`) run concurrently and commit their UI output and context results in original call order.
+Contiguous concurrency-safe tool calls in one assistant turn (`read_file`, `read_image`, `ls`, `glob_files`, `grep_files`, `web_search`, `web_fetch`, `inspect_processes`, `subagent`) run concurrently.
+
+- All calls in the batch are shown at once; the status line lists the calls still running.
+- Each result is shown as soon as its call finishes. In the terminal, results are prefixed with their call.
+- Context results are committed in original call order.
 
 Commands run by `exec_command` and `start_process` receive `ENE_PYTHON`, the interpreter running Ene. Bundled skill scripts run with it, so they work when `python` on `PATH` lacks Ene.
 

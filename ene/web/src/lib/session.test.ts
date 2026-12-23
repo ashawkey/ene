@@ -110,6 +110,32 @@ describe('session reducer', () => {
     ])
   })
 
+  it('pairs out-of-order parallel tool results by call_id', () => {
+    const { view } = run([
+      state(),
+      ev(1, 'tool_start', { call_id: 'c1', name: 'subagent', primary: '"A"' }),
+      ev(2, 'tool_start', { call_id: 'c2', name: 'subagent', primary: '"B"' }),
+      ev(3, 'tool_result', { call_id: 'c2', text: 'a2 · completed', success: true, label: 'subagent "B"' }),
+      ev(4, 'tool_result', { call_id: 'c1', text: 'a1 · failed', success: false, label: 'subagent "A"' }),
+    ])
+    const tools = view.items.filter((item) => item.kind === 'tool')
+    expect(tools.map((tool) => tool.kind === 'tool' && [tool.callId, tool.primary, tool.result?.text, tool.result?.success])).toEqual([
+      ['c1', '"A"', 'a1 · failed', false],
+      ['c2', '"B"', 'a2 · completed', true],
+    ])
+
+    // An unknown call_id must not hijack another unanswered call with a different call_id.
+    const isolated = run([
+      state(),
+      ev(1, 'tool_start', { call_id: 'c1', name: 'subagent', primary: '"A"' }),
+      ev(2, 'tool_result', { call_id: 'other', text: 'stray', success: true }),
+    ]).view
+    const isolatedTools = isolated.items.filter((item) => item.kind === 'tool')
+    expect(isolatedTools).toHaveLength(2)
+    expect(isolatedTools[0].kind === 'tool' && isolatedTools[0].result).toBeNull()
+    expect(isolatedTools[1].kind === 'tool' && isolatedTools[1].result?.text).toBe('stray')
+  })
+
   it('keeps an image a tool loaded on its result', () => {
     const { view } = run([
       state(),

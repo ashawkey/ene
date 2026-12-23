@@ -741,6 +741,34 @@ def test_tool_lines_nest_results_and_wrap_under_their_indent():
     assert all(line == line.rstrip() for line in lines)
 
 
+def test_parallel_tool_result_prints_label_and_emits_call_id():
+    from ene.utils.io import EventHub
+
+    output = io.StringIO()
+    hub = EventHub()
+    seen = []
+    hub.add_listener(seen.append)
+    console = AgentConsole(events=hub)
+    console._console = Console(file=output, width=100, no_color=True)
+
+    console.tool('subagent "A"', name="subagent", primary='"A"', call_id="c1")
+    console.tool_result(
+        "a1 · completed",
+        success=True,
+        call_id="c1",
+        label='subagent "A"',
+    )
+
+    lines = output.getvalue().splitlines()
+    assert lines[0] == '  • subagent "A"'
+    assert lines[1] == '    └ ✓ subagent "A" · a1 · completed'
+    assert seen[0].type == "tool_start"
+    assert seen[0].data["call_id"] == "c1"
+    assert seen[1].type == "tool_result"
+    assert seen[1].data["call_id"] == "c1"
+    assert seen[1].data["label"] == 'subagent "A"'
+
+
 def test_streamed_reply_is_stamped_when_its_first_text_arrives():
     from ene.utils.io import EventHub
 
@@ -847,6 +875,33 @@ def test_terminal_status_right_aligns_model_and_context():
     terminal.set_status(None)
     idle = "".join(text for _, text in terminal._message()).splitlines()[1]
     assert idle.startswith("🔷 gpt-5.5  ")
+    terminal.close_title()
+
+
+def test_terminal_status_clips_long_activity_to_one_row():
+    from prompt_toolkit.output import DummyOutput
+    from prompt_toolkit.application.current import create_app_session
+    from rich.cells import cell_len
+
+    with create_app_session(output=DummyOutput()):
+        terminal = TerminalInput()
+    terminal._session = SimpleNamespace(app=SimpleNamespace(
+        output=SimpleNamespace(get_size=lambda: SimpleNamespace(columns=41)),
+        is_running=False,
+    ))
+    terminal.set_status([
+        ("class:status.text", "Executing... (3s)"),
+        ("class:status.detail", ' · 2× subagent · "review A", "review B"'),
+    ])
+    terminal.set_plan([{"step": "short", "status": "in_progress"}])
+
+    message = terminal._message()
+    lines = "".join(text for _, text in message).splitlines()
+    assert lines[1] == 'Executing... (3s) · 2× subagent · "revi…'
+    assert cell_len(lines[1]) == 40
+    # Styles survive the cut, and later lines are kept independently.
+    assert ("class:status.text", "Executing... (3s)") in message
+    assert "short" in lines[2]
     terminal.close_title()
 
 
