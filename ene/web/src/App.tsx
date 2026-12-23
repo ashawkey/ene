@@ -18,8 +18,8 @@ import { requestFilesFocus } from './lib/search'
 import { sortByOrder } from './lib/sessionOrder'
 import { useSocket } from './lib/socket'
 import { store } from './lib/storage'
-import type { ThemeChoice } from './lib/theme'
-import { applyTheme, loadTheme, nextTheme } from './lib/theme'
+import type { StyleChoice, ThemeChoice } from './lib/theme'
+import { applyAppearance, loadStyle, loadTheme, nextStyle, nextTheme } from './lib/theme'
 import { inTerminal } from './lib/terminalSocket'
 import { toast } from './lib/toast'
 
@@ -61,6 +61,7 @@ export default function App() {
   const [creating, setCreating] = useState(false)
   const [originRefused, setOriginRefused] = useState(false)
   const [theme, setTheme] = useState<ThemeChoice>(loadTheme)
+  const [style, setStyle] = useState<StyleChoice>(loadStyle)
   const [sound, setSound] = useState(loadSound)
   const soundRef = useRef(sound)
   soundRef.current = sound
@@ -90,7 +91,7 @@ export default function App() {
   // replacement's focus frame arrives, remember it so focus still switches.
   const fallbackFrom = useRef<string | null>(null)
 
-  useEffect(() => applyTheme(theme), [theme])
+  useEffect(() => applyAppearance(theme, style), [theme, style])
   useEffect(() => armChime(), [])
 
   const setInspector = useCallback((tab: InspectorTab | null) => {
@@ -386,6 +387,7 @@ export default function App() {
         open={sidebarOpen}
         status={control.status}
         theme={theme}
+        style={style}
         searchRef={searchRef}
         rail={rail}
         onToggleRail={toggleRail}
@@ -403,6 +405,7 @@ export default function App() {
           setSidebarOpen(false)
         }}
         onTheme={() => setTheme(nextTheme(theme))}
+        onStyle={() => setStyle(nextStyle(style))}
         sound={sound}
         onSound={() => {
           saveSound(!sound)

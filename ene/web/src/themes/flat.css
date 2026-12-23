@@ -1,0 +1,100 @@
+/* ene web — "flat" style: solid panels on a quiet canvas, hairline borders,
+   no blur or shadows. Color is kept for meaning: accent, status, notices,
+   diffs, charts. Signature details: hatched progress meters and color-edged
+   notices. Applied by data-style="flat" on <html>; light only (lib/theme.ts
+   pins data-theme="light"). */
+
+:root[data-style='flat'] {
+  color-scheme: light;
+  --bg: #f4f5f7;
+  --glass: #ffffff;
+  --glass-strong: #ffffff;
+  --glass-soft: #ffffff;
+  --glass-border: #e3e6eb;
+  --glass-edge: #e3e6eb;
+  --glass-shine: 0 0 #0000;
+  --shadow: 0 0 #0000;
+  --shadow-lg: 0 8px 24px rgba(20, 28, 45, 0.08);
+  --blur: none;
+
+  --text: #14171c;
+  --text-2: #4f5663;
+  --text-3: #8b919c;
+  --hover: #f1f3f6;
+  --active: #e7eaef;
+  --line: #e6e8ec;
+  --surface: #ffffff;
+  --code-bg: #f7f8fa;
+  --popover: #ffffff;
+  --user-bg: #e8f1ff;
+  --user-line: transparent;
+
+  --radius: 12px;
+  --radius-md: 10px;
+  --radius-sm: 7px;
+
+  --hatch-gap: rgba(255, 255, 255, 0.45);
+  --hatch: repeating-linear-gradient(-45deg, currentColor 0 4px, var(--hatch-gap) 4px 7px);
+}
+
+/* Canvas and panels: solid, outlined, flat. */
+:root[data-style='flat'] body::before { display: none; }
+:root[data-style='flat'] .glass {
+  background: var(--glass);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border: 1px solid var(--glass-border);
+  box-shadow: none;
+}
+:root[data-style='flat'] .glass-soft { background: #ffffff; }
+:root[data-style='flat'] :is(.queue-chip, [data-tip]:hover::after) { -webkit-backdrop-filter: none; backdrop-filter: none; }
+:root[data-style='flat'] .modal-backdrop { background: rgba(20, 24, 32, 0.32); -webkit-backdrop-filter: none; backdrop-filter: none; }
+:root[data-style='flat'] .inspector-scrim,
+:root[data-style='flat'] .sidebar-scrim { background: rgba(20, 24, 32, 0.25); }
+:root[data-style='flat'] .pane-header { background: #ffffff; }
+/* Floating layers keep one soft shadow so they separate from the page. */
+:root[data-style='flat'] :is(.modal, .suggestions, .context-menu, .toast, .chart-tip) { box-shadow: var(--shadow-lg); }
+:root[data-style='flat'] [data-tip]:hover::after { background: #1f2430; border-color: #1f2430; color: #ffffff; border-radius: 6px; box-shadow: none; }
+
+/* Controls: solid fills, no glow. */
+:root[data-style='flat'] .btn.primary,
+:root[data-style='flat'] .icon-btn.accent { box-shadow: none; }
+:root[data-style='flat'] .btn.primary:hover:not(:disabled),
+:root[data-style='flat'] .icon-btn.accent:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, black); }
+:root[data-style='flat'] .composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+:root[data-style='flat'] .composer.offline { border-color: var(--orange); box-shadow: none; }
+:root[data-style='flat'] .composer-bar .send { border-radius: var(--radius-sm); }
+:root[data-style='flat'] .files-tabs button.on,
+:root[data-style='flat'] .view-tabs button.on { background: #ffffff; box-shadow: 0 0 0 1px var(--line); }
+
+/* Selection: a tinted row with an accent edge, not a lifted card. */
+:root[data-style='flat'] .session-row.active { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+:root[data-style='flat'] .rail-item.active { background: var(--accent-soft); box-shadow: none; }
+:root[data-style='flat'] .term-tab.active { background: var(--accent-soft); color: var(--accent); }
+
+/* Notices and prompts: tinted fill plus a colored edge, so they read at a glance. */
+:root[data-style='flat'] .notice.warning { background: color-mix(in srgb, var(--orange) 10%, #ffffff); box-shadow: inset 3px 0 0 var(--orange); border-radius: var(--radius-sm); }
+:root[data-style='flat'] .notice.error { background: color-mix(in srgb, var(--red) 9%, #ffffff); box-shadow: inset 3px 0 0 var(--red); border-radius: var(--radius-sm); }
+:root[data-style='flat'] .panel-error { box-shadow: inset 3px 0 0 var(--red); border-radius: var(--radius-sm); }
+:root[data-style='flat'] .toast { border-left: 3px solid var(--accent); }
+:root[data-style='flat'] .toast.error { border-left-color: var(--red); }
+:root[data-style='flat'] .toast.success { border-left-color: var(--green); }
+:root[data-style='flat'] .prompt-sheet { border-top: 3px solid var(--accent); }
+:root[data-style='flat'] .link-banner { box-shadow: none; }
+:root[data-style='flat'] .user-bubble { border-radius: 14px 14px 4px 14px; }
+
+/* Hatched meters: diagonal stripes in the meter's own color. */
+:root[data-style='flat'] .progress,
+:root[data-style='flat'] .plan-meter { height: 6px; border-radius: 2px; background: var(--active); }
+:root[data-style='flat'] .progress > span,
+:root[data-style='flat'] .plan-meter > span { color: var(--accent); background: var(--hatch); background-size: 9.9px 9.9px; }
+:root[data-style='flat'] .progress.queued > span { color: var(--text-3); }
+:root[data-style='flat'] .plan-meter { width: 56px; }
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-style='flat'] .progress:not(.queued) > span { animation: flat-hatch 0.8s linear infinite; }
+}
+@keyframes flat-hatch { to { background-position: 9.9px 0; } }
+:root[data-style='flat'] .swatch { border-radius: 2px; }
+
+/* Terminal on white. */
+:root[data-style='flat'] .term-view { background: #ffffff; }

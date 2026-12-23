@@ -7,7 +7,7 @@ Start `ene hub` to work with Ene from any browser—locally on your workstation 
 - **Multi-session sidebar:** create, search, drag-reorder, attach, detach, and monitor live sessions across workspaces—with live status icons, unread markers, and audio chimes.
 - **Rich conversation timeline:** collapsible reasoning and tool calls, inline diffs, clickable file links, inline local images, live task plans, interactive `ask_user` cards, conversation search (`Ctrl/Cmd+F`), and one-click **Retry**, **Rewind**, and **Fork**.
 - **Built-in workspace inspector:** Git-aware file tree, side-by-side diffs against `HEAD`, Git file history, drag-and-drop uploads and zip downloads, persistent multi-tab PTY terminals, live process and subagent viewers, and per-round token/speed charts.
-- **Light & dark themes, desktop & mobile:** resizable panels, collapsible icon rail, keyboard shortcuts, and automatic reconnection with draft preservation.
+- **Styles and themes, desktop & mobile:** liquid-glass (light/dark) and flat (light-only) styles, resizable panels, collapsible icon rail, keyboard shortcuts, and automatic reconnection with draft preservation.
 
 ## Architecture
 
@@ -76,6 +76,7 @@ The sidebar groups every live session on the machine:
 - **End:** the power icon on a sidebar row; click twice to confirm. Terminal-owned sessions cannot be ended from the browser.
 - **State icon:** question mark = a question waits for your answer; spinner = working (model call or command); hourglass = idle in the foreground while background processes run or queued input remains; check = waiting for your input. A blue dot marks sessions that finished while you were elsewhere.
 - **Sound:** a wind chime marks work finished out of view. A new question (such as `ask_user`) in an open session plays a lower, two-note chime, even in the session you’re viewing. The bell icon next to the theme button toggles both sounds and remembers your choice per browser. Browsers allow sound only after you click or type on the page once.
+- **Appearance:** the palette icon in the sidebar footer switches between **glass** (default; translucent panels) and **flat** (solid panels, hairline borders, color-edged notices, hatched progress bars). The sun/moon icon cycles system, light, and dark for glass; flat is light-only and hides it. Both choices are remembered per browser.
 - **Hub name:** the sidebar header and browser tab title show the hub machine's hostname, so tabs from different hubs stay distinguishable.
 - **Collapse:** the panel icon in the sidebar header (or Ctrl/Cmd+B) shrinks the sidebar to an icon rail; click a session there to switch or attach. The choice is remembered.
 - **Resize:** drag the edge between the sidebar and the conversation; double-click it to reset. Widths are remembered.

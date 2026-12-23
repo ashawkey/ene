@@ -3,10 +3,11 @@ import { createRoot } from 'react-dom/client'
 
 import App from './App'
 import { applyStoredWidths } from './lib/resize'
-import { applyTheme, loadTheme } from './lib/theme'
+import { applyAppearance, loadStyle, loadTheme } from './lib/theme'
 import './styles.css'
+import './themes/flat.css'
 
-applyTheme(loadTheme())
+applyAppearance(loadTheme(), loadStyle())
 applyStoredWidths()
 
 createRoot(document.getElementById('root')!).render(

@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
-import { AlertTriangle, Bell, BellOff, Link2, LogOut, Moon, Monitor, PanelLeftClose, PanelLeftOpen, Play, Plus, Power, Search, Star, StarOff, Sun, SunMoon, Terminal, Unlink, X } from 'lucide-react'
+import { AlertTriangle, Bell, BellOff, Link2, LogOut, Moon, Monitor, Palette, PanelLeftClose, PanelLeftOpen, Play, Plus, Power, Search, Star, StarOff, Sun, SunMoon, Terminal, Unlink, X } from 'lucide-react'
 import type { HTMLAttributes, PointerEvent, RefObject } from 'react'
 
 import { basename, sessionTitle } from '../lib/format'
@@ -7,7 +7,8 @@ import { MOD_KEY } from '../lib/platform'
 import type { SessionSummary, StarredSession } from '../lib/protocol'
 import { moveWithinGroup } from '../lib/sessionOrder'
 import type { LinkStatus } from '../lib/socket'
-import type { ThemeChoice } from '../lib/theme'
+import type { StyleChoice, ThemeChoice } from '../lib/theme'
+import { hasDarkMode } from '../lib/theme'
 import { IconButton, LinkDot, Spinner, STATE_LABEL, StateIcon } from './ui'
 import { NO_AUTOFILL } from '../lib/noAutofill'
 
@@ -207,6 +208,7 @@ export function Sidebar({
   open,
   status,
   theme,
+  style,
   searchRef,
   rail,
   onToggleRail,
@@ -221,6 +223,7 @@ export function Sidebar({
   onUnstar,
   onNew,
   onTheme,
+  onStyle,
   sound,
   onSound,
   onLogout,
@@ -235,6 +238,7 @@ export function Sidebar({
   open: boolean
   status: LinkStatus
   theme: ThemeChoice
+  style: StyleChoice
   searchRef: RefObject<HTMLInputElement | null>
   /** Collapsed to a narrow icon rail (wide screens only). */
   rail: boolean
@@ -251,6 +255,7 @@ export function Sidebar({
   onUnstar?: (item: StarredSession) => void
   onNew: () => void
   onTheme: () => void
+  onStyle: () => void
   /** Play notification sounds for completed work and new questions. */
   sound: boolean
   onSound: () => void
@@ -417,7 +422,8 @@ export function Sidebar({
         <span className="grow" />
         <LinkDot status={status} />
         <IconButton icon={sound ? Bell : BellOff} size="sm" label={sound ? 'Sound: on' : 'Sound: off'} onClick={onSound} />
-        <IconButton icon={ThemeIcon} size="sm" label={`Theme: ${theme}`} onClick={onTheme} />
+        <IconButton icon={Palette} size="sm" label={`Style: ${style}`} onClick={onStyle} />
+        {hasDarkMode(style) ? <IconButton icon={ThemeIcon} size="sm" label={`Theme: ${theme}`} onClick={onTheme} /> : null}
         <IconButton icon={LogOut} size="sm" label="Sign out" onClick={onLogout} />
       </nav>
     )
@@ -514,7 +520,8 @@ export function Sidebar({
           <span className="muted small">{status === 'open' ? 'Hub connected' : 'Hub link down'}</span>
           <span className="grow" />
           <IconButton icon={sound ? Bell : BellOff} size="sm" label={sound ? 'Sound: on' : 'Sound: off'} onClick={onSound} />
-          <IconButton icon={ThemeIcon} size="sm" label={`Theme: ${theme}`} onClick={onTheme} />
+          <IconButton icon={Palette} size="sm" label={`Style: ${style}`} onClick={onStyle} />
+          {hasDarkMode(style) ? <IconButton icon={ThemeIcon} size="sm" label={`Theme: ${theme}`} onClick={onTheme} /> : null}
           <IconButton icon={LogOut} size="sm" label="Sign out" onClick={onLogout} />
         </div>
       </nav>

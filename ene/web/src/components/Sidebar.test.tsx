@@ -38,6 +38,7 @@ function renderSidebar(
     open: true,
     status: 'open' as const,
     theme: 'system' as const,
+    style: 'glass' as const,
     searchRef: createRef<HTMLInputElement>(),
     rail: false,
     onToggleRail: vi.fn(),
@@ -52,6 +53,7 @@ function renderSidebar(
     onUnstar: vi.fn(),
     onNew: vi.fn(),
     onTheme: vi.fn(),
+    onStyle: vi.fn(),
     sound: false,
     onSound: vi.fn(),
     onLogout: vi.fn(),
@@ -162,6 +164,19 @@ describe('session order', () => {
     // Already at the top: nothing to move.
     fireEvent.keyDown(main('w'), { key: 'ArrowUp', altKey: true })
     expect(props.onReorder).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('appearance buttons', () => {
+  it('switches style and hides the light/dark toggle for light-only styles', () => {
+    const props = renderSidebar([])
+    fireEvent.click(screen.getByRole('button', { name: 'Style: glass' }))
+    expect(props.onStyle).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: 'Theme: system' })).toBeInTheDocument()
+    cleanup()
+    renderSidebar([], (p) => <Sidebar {...p} style="flat" />)
+    expect(screen.getByRole('button', { name: 'Style: flat' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Theme:/ })).toBeNull()
   })
 })
 

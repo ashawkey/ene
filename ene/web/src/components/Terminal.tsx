@@ -66,13 +66,18 @@ const DARK: ITheme = {
   brightBlue: '#7db6ff', brightMagenta: '#d2a8ff', brightCyan: '#72d8e0', brightWhite: '#ffffff',
 }
 
-const terminalTheme = () =>
-  getComputedStyle(document.documentElement).colorScheme.includes('dark') ? DARK : LIGHT
+const FLAT: ITheme = { ...LIGHT, background: '#ffffff', cursorAccent: '#ffffff' }
+
+const terminalTheme = () => {
+  const root = document.documentElement
+  if (root.dataset.style === 'flat') return FLAT
+  return getComputedStyle(root).colorScheme.includes('dark') ? DARK : LIGHT
+}
 
 /** Re-run *apply* when the page theme (explicit choice or system) changes. */
 function watchTheme(apply: () => void) {
   const observer = new MutationObserver(apply)
-  observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-style'] })
   const media = window.matchMedia?.('(prefers-color-scheme: dark)')
   media?.addEventListener?.('change', apply)
   return () => {
