@@ -103,6 +103,36 @@ describe('Timeline tail following', () => {
   })
 })
 
+describe('Timeline height floor', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('holds a live round at its tallest height, within limits, and releases it when the round ends', () => {
+    let natural = 1000
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const bottom = this.matches('.timeline > :last-child') ? natural : 0
+      return { top: 0, bottom, left: 0, right: 0, width: 0, height: bottom, x: 0, y: 0, toJSON: () => ({}) }
+    })
+    const props = { active: true, handle: createRef<TimelineHandle>(), onOpenFile: () => {} }
+    const live = (count: number, operationId: string | null = 'op') => ({ ...viewWith(count), operationId })
+    const { container, rerender } = render(<Timeline view={live(0)} {...props} />)
+    geometry(container.querySelector<HTMLElement>('.timeline-scroller')!)
+    const content = container.querySelector<HTMLElement>('.timeline')!
+
+    rerender(<Timeline view={live(1)} {...props} />)
+    expect(content.style.minHeight).toBe('')
+    // A step folds: the lost height stays as room below.
+    natural = 900
+    rerender(<Timeline view={live(2)} {...props} />)
+    expect(content.style.minHeight).toBe('1000px')
+    // A big fold holds at most half the view (CLIENT / 2) of room.
+    natural = 300
+    rerender(<Timeline view={live(3)} {...props} />)
+    expect(content.style.minHeight).toBe('500px')
+    rerender(<Timeline view={live(3, null)} {...props} />)
+    expect(content.style.minHeight).toBe('')
+  })
+})
+
 describe('Timeline history', () => {
   const props = {
     active: true,

@@ -72,6 +72,8 @@ function topItem(element: HTMLElement): { key: string | null; offset: number } {
 const EDGE_DISTANCE = 24
 // Older history is requested once the top is this close to the view.
 const PRELOAD_DISTANCE = 800
+// Most of the view a live round may hold as empty room after steps fold.
+const FLOOR_ROOM = 0.5
 
 /** The top item if it is a transcript item, else the first one below it. */
 function keyedTopItem(element: HTMLElement): { key: string; offset: number } | null {
@@ -258,8 +260,33 @@ export const Timeline = memo(function Timeline({
     return true
   }, [toBottom, align, stopSettling])
 
+  // While a round runs, the transcript only grows: steps fold as they finish
+  // (long output, live thoughts, tool runs collapsing into a group), and each
+  // shrink under a view following the tail would bounce everything above it.
+  // The tallest height so far is held as a floor, leaving room below that new
+  // activity fills. The room is capped so a big fold never blanks the view,
+  // and it is released once the round ends or the width reflows the text.
+  const floor = useRef(0)
+  const holdFloor = useCallback(() => {
+    const element = scroller.current
+    const content = element?.firstElementChild as HTMLElement | null | undefined
+    if (!element || !content) return
+    const last = content.lastElementChild
+    if (!live || !last || !element.clientHeight) {
+      floor.current = 0
+      content.style.minHeight = ''
+      return
+    }
+    const natural = last.getBoundingClientRect().bottom - content.getBoundingClientRect().top +
+      (parseFloat(getComputedStyle(content).paddingBottom) || 0)
+    floor.current = Math.max(floor.current, natural)
+    const held = Math.min(floor.current, natural + element.clientHeight * FLOOR_ROOM)
+    content.style.minHeight = held > natural + 1 ? `${Math.ceil(held)}px` : ''
+  }, [live])
+
   // Follow new output while pinned to the tail.
   useLayoutEffect(() => {
+    holdFloor()
     const first = view.items[0]?.key ?? null
     const previousFirst = firstKey.current
     firstKey.current = first
@@ -276,7 +303,7 @@ export const Timeline = memo(function Timeline({
       restorePending.current = false
     } else if (active && pinned.current) toBottom()
     measure()
-  }, [view.items, view.indicator, active, toBottom, measure, restore])
+  }, [view.items, view.indicator, active, toBottom, measure, restore, holdFloor])
 
   // Hidden panes keep their position; restore it when shown again.
   useLayoutEffect(() => {
@@ -320,7 +347,14 @@ export const Timeline = memo(function Timeline({
   useEffect(() => {
     const element = scroller.current
     if (!element || typeof ResizeObserver === 'undefined') return
+    let width = element.clientWidth
     const observer = new ResizeObserver(() => {
+      if (element.clientWidth !== width) {
+        // Reflowed text has a new natural height; measure it afresh.
+        width = element.clientWidth
+        floor.current = 0
+      }
+      holdFloor()
       if (pinned.current) {
         element.scrollTop = element.scrollHeight
         lastTop.current = element.scrollTop
@@ -330,7 +364,7 @@ export const Timeline = memo(function Timeline({
     observer.observe(element)
     if (element.firstElementChild) observer.observe(element.firstElementChild)
     return () => observer.disconnect()
-  }, [measure])
+  }, [measure, holdFloor])
 
   const onScroll = useCallback(() => {
     const element = scroller.current

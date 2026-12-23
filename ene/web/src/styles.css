@@ -278,7 +278,11 @@ em.fail { font-style: normal; }
     pointer-events: none;
     animation: tip-in 0.12s 0.35s both;
   }
-  .composer-bar [data-tip]:hover::after, .dock [data-tip]:hover::after, .sidebar-foot [data-tip]:hover::after {
+  /* Above, too, in the transcript: a tooltip below the last reply would grow
+     the scroll area, and following the tail would slide the control out from
+     under the pointer, hiding the tooltip again in a loop. */
+  .composer-bar [data-tip]:hover::after, .dock [data-tip]:hover::after, .sidebar-foot [data-tip]:hover::after,
+  .timeline [data-tip]:hover::after {
     top: auto;
     bottom: calc(100% + 6px);
   }
