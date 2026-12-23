@@ -1,12 +1,15 @@
-/* ene web — "flat" style: solid panels on a quiet canvas, hairline borders,
-   no blur or shadows. Color is kept for meaning: accent, status, notices,
+/* ene web — "flat" style: solid white panels that sit flush and are split by
+   hairline rules (like the terminal style's layout), no blur or shadows. The
+   top bars of the sidebar, conversation, and inspector share one height so
+   their rules line up. Color is kept for meaning: accent, status, notices,
    diffs, charts. Signature details: segmented plan meters and color-edged
    notices. Applied by data-style="flat" on <html>; light only (lib/theme.ts
    pins data-theme="light"). */
 
 :root[data-style='flat'] {
   color-scheme: light;
-  --bg: #f4f5f7;
+  --bar-h: 49px;
+  --bg: #ffffff;
   --glass: #ffffff;
   --glass-strong: #ffffff;
   --glass-soft: #ffffff;
@@ -29,9 +32,10 @@
   --user-bg: #e8f1ff;
   --user-line: transparent;
 
-  --radius: 12px;
+  --radius: 0px;
   --radius-md: 10px;
   --radius-sm: 7px;
+  --gap: 0px;
 }
 
 /* Canvas and panels: solid, outlined, flat. */
@@ -48,7 +52,23 @@
 :root[data-style='flat'] .modal-backdrop { background: rgba(20, 24, 32, 0.32); -webkit-backdrop-filter: none; backdrop-filter: none; }
 :root[data-style='flat'] .inspector-scrim,
 :root[data-style='flat'] .sidebar-scrim { background: rgba(20, 24, 32, 0.25); }
+
+/* Layout panels: flush, divided by 1px rules instead of floating. */
+:root[data-style='flat'] :is(.sidebar, .pane-header, .inspector) { border: 0; }
+:root[data-style='flat'] .app { padding: 0; }
+:root[data-style='flat'] .sidebar { border-right: 1px solid var(--line); }
+:root[data-style='flat'] .inspector { border-left: 1px solid var(--line); }
+/* One bar height across the three columns, so the rules under them meet. */
+:root[data-style='flat'] :is(.sidebar-head, .pane-header, .inspector-tabs) {
+  box-sizing: border-box;
+  height: var(--bar-h);
+  min-height: 0;
+  padding-block: 0;
+  border-bottom: 1px solid var(--line);
+}
 :root[data-style='flat'] .pane-header { background: #ffffff; }
+:root[data-style='flat'] .sidebar-head + .filter { margin-top: 8px; }
+:root[data-style='flat'] .inspector-tabs { padding-inline: 8px; }
 /* Floating layers keep one soft shadow so they separate from the page. */
 :root[data-style='flat'] :is(.modal, .suggestions, .context-menu, .select-menu, .toast, .chart-tip) { box-shadow: var(--shadow-lg); }
 :root[data-style='flat'] [data-tip]:hover::after { background: #1f2430; border-color: #1f2430; color: #ffffff; border-radius: 6px; box-shadow: none; }
@@ -58,7 +78,8 @@
 :root[data-style='flat'] .icon-btn.accent { box-shadow: none; }
 :root[data-style='flat'] .btn.primary:hover:not(:disabled),
 :root[data-style='flat'] .icon-btn.accent:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, black); }
-:root[data-style='flat'] .composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+/* Focus only darkens the hairline; the caret already shows where typing goes. */
+:root[data-style='flat'] .composer:focus-within { border-color: #c3c8d1; box-shadow: none; }
 :root[data-style='flat'] .composer.offline { border-color: var(--orange); box-shadow: none; }
 :root[data-style='flat'] .composer-bar .send { border-radius: var(--radius-sm); }
 :root[data-style='flat'] .files-tabs button.on,
@@ -102,5 +123,20 @@
 :root[data-style='flat'] .plan-card .plan-icon { color: var(--text-2); }
 :root[data-style='flat'] .swatch { border-radius: 2px; }
 
-/* Terminal on white. */
-:root[data-style='flat'] .term-view { background: #ffffff; }
+/* Terminal: edge to edge under a rule. */
+:root[data-style='flat'] .term-view { margin: 0; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: #ffffff; }
+
+/* Drag handles straddle the 1px divider; the divider lights up while dragging. */
+:root[data-style='flat'] .resize-handle { width: 6px; }
+:root[data-style='flat'] .resize-handle.resize-sidebar { left: -3px; }
+:root[data-style='flat'] .resize-handle.resize-inspector { right: 0; }
+:root[data-style='flat'] .resize-handle::after { top: 0; bottom: 0; width: 1px; margin-left: 0; opacity: 0; }
+:root[data-style='flat'] .resize-handle.resize-inspector::after { left: auto; right: 0; }
+:root[data-style='flat'] .resize-handle:is(:hover, :focus-visible, :active)::after { opacity: 1; }
+
+@media (max-width: 820px) {
+  :root[data-style='flat'] .sidebar { top: 0; bottom: 0; left: 0; transform: translateX(-100%); }
+  :root[data-style='flat'] .sidebar.open { transform: none; }
+  :root[data-style='flat'] .pane-header { top: 0; left: 0; right: 0; height: auto; min-height: var(--bar-h); padding-top: env(safe-area-inset-top); border-radius: 0; }
+  :root[data-style='flat'] .inspector { border-left: 0; border-top: 1px solid var(--line); }
+}

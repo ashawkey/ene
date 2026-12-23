@@ -380,7 +380,7 @@ export function Sidebar({
     return (
       <nav className="sidebar rail glass" aria-label="Sessions">
         <IconButton icon={PanelLeftOpen} label={`Expand sidebar (${MOD_KEY}B)`} onClick={onToggleRail} />
-        <IconButton icon={Plus} label="New session" tone="accent" onClick={onNew} />
+        <IconButton icon={Plus} label="New session" onClick={onNew} />
         <IconButton
           icon={Search}
           label={`Search sessions (${MOD_KEY}K)`}
@@ -436,7 +436,7 @@ export function Sidebar({
           <img src="/favicon.svg" alt="" className="logo" />
           <span className="brand" title={host}>{host}</span>
           <span className="grow" />
-          <IconButton icon={Plus} label="New session" tone="accent" onClick={onNew} />
+          <IconButton icon={Plus} label="New session" onClick={onNew} />
           <IconButton icon={PanelLeftClose} label={`Collapse sidebar (${MOD_KEY}B)`} className="hide-narrow" onClick={onToggleRail} />
           <IconButton icon={X} label="Close" className="show-narrow" onClick={onClose} />
         </div>

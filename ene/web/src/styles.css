@@ -1582,8 +1582,9 @@ button.step-head:hover { background: var(--hover); }
 
 .inspector-body:has(> .terminals) { overflow: hidden; display: flex; flex-direction: column; }
 .terminals { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.term-tabs { display: flex; align-items: center; gap: 4px; padding: 8px 8px 6px 10px; overflow-x: auto; scrollbar-width: none; }
-.term-tabs::-webkit-scrollbar { display: none; }
+/* Tabs wrap rather than scroll: a scrolling strip would clip their tooltips,
+   which open over the terminal below, so the strip also stacks above it. */
+.term-tabs { position: relative; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 8px 8px 6px 10px; }
 .term-tab { display: flex; align-items: center; flex: none; border-radius: 9px; padding-left: 2px; color: var(--text-2); }
 .term-tab > button:first-child { border: 0; background: transparent; padding: 4px 6px; font-size: 12.5px; color: inherit; white-space: nowrap; }
 .term-tab:hover { background: var(--hover); color: var(--text); }
@@ -1591,7 +1592,7 @@ button.step-head:hover { background: var(--hover); }
 .term-tab.exited > button:first-child { color: var(--text-3); text-decoration: line-through; }
 .term-tab .icon-btn { width: 22px; height: 22px; opacity: 0.6; }
 .term-tab .icon-btn:hover { opacity: 1; }
-.term-view { position: relative; flex: 1; min-height: 0; margin: 0 8px 8px; border-radius: var(--radius-sm); overflow: hidden; border: 1px solid var(--line); background: #fbfcfe; }
+.term-view { position: relative; isolation: isolate; flex: 1; min-height: 0; margin: 0 8px 8px; border-radius: var(--radius-sm); overflow: hidden; border: 1px solid var(--line); background: #fbfcfe; }
 .term-view[hidden] { display: none; }
 .term-host { position: absolute; inset: 6px 4px 4px 8px; }
 .term-host .xterm, .term-host .xterm-viewport { background: transparent !important; }
