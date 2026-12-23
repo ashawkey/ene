@@ -177,6 +177,9 @@ describe('appearance buttons', () => {
     renderSidebar([], (p) => <Sidebar {...p} style="flat" />)
     expect(screen.getByRole('button', { name: 'Style: flat' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Theme:/ })).toBeNull()
+    cleanup()
+    renderSidebar([], (p) => <Sidebar {...p} style="terminal" />)
+    expect(screen.getByRole('button', { name: 'Theme: system' })).toBeInTheDocument()
   })
 })
 

@@ -4,12 +4,14 @@ export type ThemeChoice = 'system' | 'light' | 'dark'
 const KEY = 'ene.theme'
 
 /** Visual styles, independent of light/dark; the first is the default. */
-export const STYLES = ['glass', 'flat'] as const
+export const STYLES = ['glass', 'flat', 'terminal'] as const
 export type StyleChoice = (typeof STYLES)[number]
 const STYLE_KEY = 'ene.style'
 
-/** Styles that follow the light/dark choice; the others are light only. */
-export const hasDarkMode = (style: StyleChoice) => style === 'glass'
+/** The scheme a style is pinned to; styles without one follow the light/dark choice. */
+const FIXED_SCHEME: Partial<Record<StyleChoice, 'light' | 'dark'>> = { flat: 'light' }
+
+export const hasDarkMode = (style: StyleChoice) => FIXED_SCHEME[style] === undefined
 
 export function loadTheme(): ThemeChoice {
   const value = store.get(KEY)
@@ -23,8 +25,8 @@ export function loadStyle(): StyleChoice {
 
 /**
  * Save both choices and reflect them on `<html>`: `data-style` names a
- * non-default style, `data-theme` an explicit light/dark choice. Light-only
- * styles pin `data-theme="light"` so dark rules never apply to them.
+ * non-default style, `data-theme` an explicit light/dark choice. Styles with a
+ * fixed scheme pin `data-theme` to it so the other scheme's rules never apply.
  */
 export function applyAppearance(theme: ThemeChoice, style: StyleChoice) {
   store.set(KEY, theme === 'system' ? null : theme)
@@ -32,7 +34,7 @@ export function applyAppearance(theme: ThemeChoice, style: StyleChoice) {
   const root = document.documentElement
   if (style === STYLES[0]) root.removeAttribute('data-style')
   else root.setAttribute('data-style', style)
-  const effective = hasDarkMode(style) ? theme : 'light'
+  const effective = FIXED_SCHEME[style] ?? theme
   if (effective === 'system') root.removeAttribute('data-theme')
   else root.setAttribute('data-theme', effective)
 }

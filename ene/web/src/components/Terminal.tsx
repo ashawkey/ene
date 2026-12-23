@@ -68,10 +68,36 @@ const DARK: ITheme = {
 
 const FLAT: ITheme = { ...LIGHT, background: '#ffffff', cursorAccent: '#ffffff' }
 
+const PHOSPHOR: ITheme = {
+  background: '#0a0c0a',
+  foreground: '#cfd8cc',
+  cursor: '#5af78e',
+  cursorAccent: '#0a0c0a',
+  selectionBackground: 'rgba(90, 247, 142, 0.25)',
+  black: '#1a1f1a', red: '#ff5f56', green: '#5af78e', yellow: '#f3f99d',
+  blue: '#57c7ff', magenta: '#ff6ac1', cyan: '#9aedfe', white: '#cfd8cc',
+  brightBlack: '#5d6a5a', brightRed: '#ff7b72', brightGreen: '#7dffa8', brightYellow: '#ffffa5',
+  brightBlue: '#80d6ff', brightMagenta: '#ff92d0', brightCyan: '#b8f4ff', brightWhite: '#f1f5ef',
+}
+
+const PAPER: ITheme = {
+  background: '#fafbf7',
+  foreground: '#18211a',
+  cursor: '#0c803e',
+  cursorAccent: '#fafbf7',
+  selectionBackground: 'rgba(12, 128, 62, 0.2)',
+  black: '#18211a', red: '#c4322b', green: '#0c803e', yellow: '#8f5a00',
+  blue: '#1f62b8', magenta: '#8545c2', cyan: '#0a7486', white: '#b9c2b6',
+  brightBlack: '#69766a', brightRed: '#de4a40', brightGreen: '#17994f', brightYellow: '#b07400',
+  brightBlue: '#2f7ad6', brightMagenta: '#9d5fd6', brightCyan: '#13909f', brightWhite: '#eef1e9',
+}
+
 const terminalTheme = () => {
   const root = document.documentElement
+  const dark = getComputedStyle(root).colorScheme.includes('dark')
   if (root.dataset.style === 'flat') return FLAT
-  return getComputedStyle(root).colorScheme.includes('dark') ? DARK : LIGHT
+  if (root.dataset.style === 'terminal') return dark ? PHOSPHOR : PAPER
+  return dark ? DARK : LIGHT
 }
 
 /** Re-run *apply* when the page theme (explicit choice or system) changes. */

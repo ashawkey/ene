@@ -31,10 +31,19 @@ describe('appearance', () => {
     expect(root.dataset.theme).toBe('dark')
   })
 
+  it('lets the terminal style follow the light/dark choice', () => {
+    applyAppearance('light', 'terminal')
+    expect(root.dataset.style).toBe('terminal')
+    expect(root.dataset.theme).toBe('light')
+    applyAppearance('dark', 'terminal')
+    expect(root.dataset.theme).toBe('dark')
+  })
+
   it('ignores unknown stored styles and cycles through all styles', () => {
     window.localStorage.setItem('ene.style', 'neon')
     expect(loadStyle()).toBe('glass')
     expect(nextStyle('glass')).toBe('flat')
-    expect(nextStyle('flat')).toBe('glass')
+    expect(nextStyle('flat')).toBe('terminal')
+    expect(nextStyle('terminal')).toBe('glass')
   })
 })

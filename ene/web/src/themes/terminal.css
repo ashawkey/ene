@@ -1,0 +1,317 @@
+/* ene web — "terminal" style: a full-bleed monospace console. Panels sit flush
+   and are split by 1px rules instead of floating; every corner is square;
+   selection is inverse video; the composer is a `❯` prompt line. The top bars
+   of the sidebar, conversation, and inspector share one height so their rules
+   line up. Applied by data-style="terminal" on <html>; follows the light/dark
+   choice: phosphor green on black, or dark green ink on paper. */
+
+:root[data-style='terminal'] {
+  color-scheme: dark;
+  --font: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'SF Mono', ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', 'PingFang SC', 'Microsoft YaHei', monospace;
+  --mono: var(--font);
+  --bar-h: 45px;
+
+  --bg: #0b0e0b;
+  --glass: #0b0e0b;
+  --glass-strong: #0b0e0b;
+  --glass-soft: transparent;
+  --glass-border: #2a362b;
+  --glass-edge: #2a362b;
+  --glass-shine: 0 0 #0000;
+  --shadow: 0 0 #0000;
+  --shadow-lg: 0 0 #0000;
+  --blur: none;
+
+  --text: #d3dccf;
+  --text-2: #98a596;
+  --text-3: #5f6d5e;
+  --hover: rgba(90, 247, 142, 0.06);
+  --active: rgba(90, 247, 142, 0.12);
+  --line: #1f291f;
+  --line-strong: #344435;
+  --surface: #0e130e;
+  --code-bg: #070a07;
+  --popover: #0e130e;
+
+  --accent: #5af78e;
+  --accent-soft: rgba(90, 247, 142, 0.13);
+  --accent-text: #04100a;
+  --user-bg: rgba(90, 247, 142, 0.045);
+  --user-line: transparent;
+  --green: #5af78e;
+  --orange: #f3c969;
+  --red: #ff6b61;
+  --purple: #c792ea;
+  --cyan: #8be9fd;
+  --add-bg: rgba(90, 247, 142, 0.1);
+  --del-bg: rgba(255, 107, 97, 0.13);
+  --series-fresh: #57c7ff;
+  --series-output: #f3c969;
+  --series-cached: #5af78e;
+  --term-bg: #0a0c0a;
+  --scrim: rgba(0, 0, 0, 0.6);
+
+  --radius: 0px;
+  --radius-md: 0px;
+  --radius-sm: 0px;
+  --gap: 0px;
+}
+
+/* Light: paper and dark green ink. Dark is the palette above. */
+:root[data-style='terminal'][data-theme='light'] {
+  color-scheme: light;
+  --bg: #f6f7f2;
+  --glass: #f6f7f2;
+  --glass-strong: #f6f7f2;
+  --glass-border: #c5cfc1;
+  --glass-edge: #c5cfc1;
+  --text: #18211a;
+  --text-2: #4b594c;
+  --text-3: #869384;
+  --hover: rgba(12, 128, 62, 0.06);
+  --active: rgba(12, 128, 62, 0.12);
+  --line: #dce2d7;
+  --line-strong: #bcc7b8;
+  --surface: #eef1e9;
+  --code-bg: #eef1e9;
+  --popover: #fbfcf8;
+  --accent: #0c803e;
+  --accent-soft: rgba(12, 128, 62, 0.11);
+  --accent-text: #ffffff;
+  --user-bg: rgba(12, 128, 62, 0.05);
+  --green: #0c803e;
+  --orange: #a35f00;
+  --red: #c4322b;
+  --purple: #8545c2;
+  --cyan: #0a7486;
+  --add-bg: rgba(12, 128, 62, 0.11);
+  --del-bg: rgba(196, 50, 43, 0.1);
+  --series-fresh: #1f72c4;
+  --series-output: #c27400;
+  --series-cached: #0c803e;
+  --term-bg: #fafbf7;
+  --scrim: rgba(24, 33, 26, 0.32);
+}
+@media (prefers-color-scheme: light) {
+  :root[data-style='terminal']:not([data-theme='dark']) {
+    color-scheme: light;
+    --bg: #f6f7f2;
+    --glass: #f6f7f2;
+    --glass-strong: #f6f7f2;
+    --glass-border: #c5cfc1;
+    --glass-edge: #c5cfc1;
+    --text: #18211a;
+    --text-2: #4b594c;
+    --text-3: #869384;
+    --hover: rgba(12, 128, 62, 0.06);
+    --active: rgba(12, 128, 62, 0.12);
+    --line: #dce2d7;
+    --line-strong: #bcc7b8;
+    --surface: #eef1e9;
+    --code-bg: #eef1e9;
+    --popover: #fbfcf8;
+    --accent: #0c803e;
+    --accent-soft: rgba(12, 128, 62, 0.11);
+    --accent-text: #ffffff;
+    --user-bg: rgba(12, 128, 62, 0.05);
+    --green: #0c803e;
+    --orange: #a35f00;
+    --red: #c4322b;
+    --purple: #8545c2;
+    --cyan: #0a7486;
+    --add-bg: rgba(12, 128, 62, 0.11);
+    --del-bg: rgba(196, 50, 43, 0.1);
+    --series-fresh: #1f72c4;
+    --series-output: #c27400;
+    --series-cached: #0c803e;
+    --term-bg: #fafbf7;
+    --scrim: rgba(24, 33, 26, 0.32);
+  }
+}
+
+/* Square everything: dots and status markers become blocks too. */
+:root[data-style='terminal'] *,
+:root[data-style='terminal'] ::before,
+:root[data-style='terminal'] ::after { border-radius: 0 !important; }
+:root[data-style='terminal'] body::before { display: none; }
+:root[data-style='terminal'] ::selection { background: var(--accent); color: var(--accent-text); }
+:root[data-style='terminal'] :focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+/* Text fields show focus by their caret and prompt, not a box. */
+:root[data-style='terminal'] :is(input, textarea):focus-visible { outline: 0; }
+:root[data-style='terminal'] ::-webkit-scrollbar-thumb { background: var(--line-strong); border-width: 4px; }
+:root[data-style='terminal'] textarea,
+:root[data-style='terminal'] input { caret-color: var(--accent); }
+
+/* Panels: flush, no fill or shadow; the layout draws the dividers. */
+:root[data-style='terminal'] .glass {
+  background: var(--bg);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border: 0;
+  box-shadow: none;
+}
+:root[data-style='terminal'] .glass-soft { background: transparent; border-color: var(--line); }
+:root[data-style='terminal'] .app { padding: 0; }
+:root[data-style='terminal'] .sidebar { border-right: 1px solid var(--line); }
+:root[data-style='terminal'] .inspector { border-left: 1px solid var(--line); }
+/* One bar height across the three columns, so the rules under them meet. */
+:root[data-style='terminal'] :is(.sidebar-head, .pane-header, .inspector-tabs) {
+  box-sizing: border-box;
+  height: var(--bar-h);
+  min-height: 0;
+  padding-block: 0;
+  border-bottom: 1px solid var(--line);
+}
+:root[data-style='terminal'] .pane-header { background: var(--bg); }
+:root[data-style='terminal'] .timeline { padding-top: 60px; }
+:root[data-style='terminal'] .timeline-scroller { scroll-padding-top: 56px; }
+:root[data-style='terminal'] .sidebar-head { padding-inline: 12px 8px; }
+:root[data-style='terminal'] .sidebar-head + .filter { margin-top: 8px; }
+:root[data-style='terminal'] .brand::after { content: ':~$'; color: var(--text-3); font-weight: 400; }
+:root[data-style='terminal'] .inspector-tabs { padding-inline: 6px; }
+/* Tabs fill the bar, so the active underline sits on its rule. */
+:root[data-style='terminal'] .inspector-tabs > [role='tab'] { height: 100%; }
+:root[data-style='terminal'] .inspector-tabs .icon-btn.active { background: transparent; box-shadow: inset 0 -2px 0 var(--accent); }
+
+/* Floating layers keep a hard outline instead of a shadow. */
+:root[data-style='terminal'] :is(.modal, .suggestions, .context-menu, .select-menu, .toast, .chart-tip, .find-bar, .jump-btn, .term-status, .selection-bar, .file-item > .row-actions) {
+  background: var(--popover);
+  border: 1px solid var(--line-strong);
+  box-shadow: none;
+}
+:root[data-style='terminal'] .modal-backdrop { background: var(--scrim); -webkit-backdrop-filter: none; backdrop-filter: none; }
+:root[data-style='terminal'] :is(.inspector-scrim, .sidebar-scrim) { background: var(--scrim); }
+:root[data-style='terminal'] .modal-head { padding-bottom: 10px; border-bottom: 1px solid var(--line); margin-bottom: 6px; }
+:root[data-style='terminal'] .modal-head h2 { font-size: 14px; font-weight: 600; }
+:root[data-style='terminal'] .modal-head h2::before { content: '# '; color: var(--accent); }
+:root[data-style='terminal'] [data-tip]:hover::after {
+  background: var(--popover);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border-color: var(--line-strong);
+  box-shadow: none;
+}
+:root[data-style='terminal'] .queue-chip { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--surface); border-color: var(--line); }
+
+/* Controls: outlined, no glow; filled accents use dark text. */
+:root[data-style='terminal'] .btn.primary,
+:root[data-style='terminal'] .icon-btn.accent { box-shadow: none; color: var(--accent-text); }
+:root[data-style='terminal'] .icon-btn .badge { color: var(--accent-text); }
+:root[data-style='terminal'] :is(.segmented button.on, .files-tabs button.on, .view-tabs button.on) { background: var(--active); box-shadow: none; }
+:root[data-style='terminal'] .field input:focus,
+:root[data-style='terminal'] .field-select:is(:focus-visible, [aria-expanded='true']),
+:root[data-style='terminal'] .dir-new { box-shadow: none; }
+
+/* Selection is inverse video. */
+:root[data-style='terminal'] :is(.select-menu [role='option'].active, .suggestions button.selected, .context-menu button:is(:hover, :focus-visible):not(:disabled)) { background: var(--accent); color: var(--accent-text); }
+:root[data-style='terminal'] :is(.suggestions button.selected, .context-menu button:hover:not(:disabled)) :is(.s-label, .s-detail, .s-enter, svg) { color: inherit; }
+:root[data-style='terminal'] .select-menu [role='option'][aria-selected='true'] { font-weight: 700; }
+:root[data-style='terminal'] .session-row.active { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
+:root[data-style='terminal'] .rail-item { background: transparent; }
+:root[data-style='terminal'] .rail-item.active { background: var(--accent-soft); border-color: var(--accent); box-shadow: none; }
+:root[data-style='terminal'] .term-tab.active { background: transparent; color: var(--accent); box-shadow: inset 0 -2px 0 var(--accent); }
+
+/* Bottom dock: one rule across the pane; the composer is a prompt line. */
+:root[data-style='terminal'] .dock { padding-top: 8px; border-top: 1px solid var(--line); }
+:root[data-style='terminal'] .composer { padding: 4px 4px 4px 28px; background: transparent; }
+:root[data-style='terminal'] .composer::before {
+  content: '❯';
+  position: absolute;
+  left: 8px;
+  top: 4px;
+  color: var(--text-3);
+  font-weight: 700;
+  line-height: 1.5;
+  font-size: 14px;
+  padding-top: 2px;
+}
+/* Focus: the prompt lights up and the line gets a faint fill; no frame. */
+:root[data-style='terminal'] .composer:focus-within { background: var(--hover); }
+:root[data-style='terminal'] .composer:focus-within::before { color: var(--accent); }
+:root[data-style='terminal'] .composer.offline { box-shadow: none; }
+:root[data-style='terminal'] .composer.offline::before { color: var(--orange); }
+:root[data-style='terminal'] .composer textarea { font-size: 14px; }
+:root[data-style='terminal'] .composer-bar { margin-left: -24px; }
+:root[data-style='terminal'] .plan-card { background: transparent; border: 0; border-bottom: 1px dashed var(--line-strong); }
+:root[data-style='terminal'] .prompt-sheet { padding-inline: 4px; border-bottom: 1px dashed var(--line-strong); animation: none; }
+:root[data-style='terminal'] .prompt-head::before { content: '?'; font-weight: 700; }
+:root[data-style='terminal'] .link-banner { box-shadow: none; }
+
+/* Conversation: prompt-style user lines, no bubbles. */
+:root[data-style='terminal'] .timeline { font-size: 14px; line-height: 1.6; }
+:root[data-style='terminal'] .timeline .step-head,
+:root[data-style='terminal'] .timeline .notice { font-size: 13px; }
+:root[data-style='terminal'] .timeline :is(.output, .diff-body, .code-block pre, .tool-primary) { font-size: 12.5px; }
+:root[data-style='terminal'] .timeline :is(.thinking-text, .markdown table) { font-size: 13.5px; }
+:root[data-style='terminal'] .user-row { align-items: stretch; }
+:root[data-style='terminal'] .user-bubble {
+  display: flex;
+  gap: 10px;
+  max-width: none;
+  padding: 6px 12px 6px 10px;
+  border: 0;
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+:root[data-style='terminal'] .user-bubble::before { content: '❯'; flex: none; color: var(--accent); font-weight: 700; }
+:root[data-style='terminal'] .user-text { min-width: 0; }
+:root[data-style='terminal'] .markdown :is(h1, h2, h3, h4) { letter-spacing: 0; }
+:root[data-style='terminal'] .markdown h1::before { content: '# '; color: var(--accent); }
+:root[data-style='terminal'] .markdown h2::before { content: '## '; color: var(--accent); }
+:root[data-style='terminal'] .markdown h3::before { content: '### '; color: var(--accent); }
+:root[data-style='terminal'] .markdown h4::before { content: '#### '; color: var(--accent); }
+:root[data-style='terminal'] .markdown blockquote { border-left-color: var(--line-strong); }
+:root[data-style='terminal'] .markdown ul:not(.contains-task-list) { list-style: none; padding-left: 1.4em; }
+:root[data-style='terminal'] .markdown ul:not(.contains-task-list) > li::before { content: '-'; display: inline-block; width: 1.4em; margin-left: -1.4em; color: var(--text-3); }
+:root[data-style='terminal'] .inline-code { background: transparent; color: var(--cyan); padding: 0; }
+:root[data-style='terminal'] .code-head { background: var(--surface); }
+:root[data-style='terminal'] .tool-name { color: var(--cyan); }
+:root[data-style='terminal'] .tool.failed .tool-name { color: var(--red); }
+/* A blinking block cursor while the reply streams. */
+:root[data-style='terminal'] .assistant.streaming .markdown > :last-child::after {
+  width: 0.6em;
+  vertical-align: -3px;
+  opacity: 1;
+  animation: terminal-blink 1s steps(1) infinite;
+}
+@keyframes terminal-blink { 50% { opacity: 0; } }
+
+/* Notices: a colored edge, no tinted box. */
+:root[data-style='terminal'] .notice.warning { background: transparent; box-shadow: inset 2px 0 0 var(--orange); color: var(--orange); }
+:root[data-style='terminal'] .notice.error { background: transparent; box-shadow: inset 2px 0 0 var(--red); color: var(--red); }
+:root[data-style='terminal'] .panel-error { box-shadow: inset 2px 0 0 var(--red); }
+:root[data-style='terminal'] .toast { border-left: 2px solid var(--accent); }
+:root[data-style='terminal'] .toast.error { border-left-color: var(--red); }
+:root[data-style='terminal'] .toast.success { border-left-color: var(--green); }
+
+/* Meters: block segments, like a text progress bar. */
+:root[data-style='terminal'] :is(.progress, .plan-meter) {
+  height: 8px;
+  background: var(--line);
+  -webkit-mask: repeating-linear-gradient(90deg, #000 0 5px, transparent 0 7px);
+  mask: repeating-linear-gradient(90deg, #000 0 5px, transparent 0 7px);
+}
+:root[data-style='terminal'] .plan-meter { width: 63px; }
+:root[data-style='terminal'] :is(.tile, .context-card, .chart-card, .round-table) { background: transparent; border-color: var(--line); }
+/* Stat tiles share one ruled grid instead of floating as cards. */
+:root[data-style='terminal'] .tiles { gap: 1px; background: var(--line); border: 1px solid var(--line); }
+:root[data-style='terminal'] .tile { border: 0; background: var(--bg); }
+
+/* Terminal tabs and view: edge to edge under a rule. */
+:root[data-style='terminal'] .term-view { margin: 0; border: 0; border-top: 1px solid var(--line); background: var(--term-bg); }
+
+/* Drag handles straddle the 1px divider; the divider lights up while dragging. */
+:root[data-style='terminal'] .resize-handle { width: 6px; }
+:root[data-style='terminal'] .resize-handle.resize-sidebar { left: -3px; }
+:root[data-style='terminal'] .resize-handle.resize-inspector { right: 0; }
+:root[data-style='terminal'] .resize-handle::after { top: 0; bottom: 0; width: 1px; margin-left: 0; opacity: 0; }
+:root[data-style='terminal'] .resize-handle.resize-inspector::after { left: auto; right: 0; }
+:root[data-style='terminal'] .resize-handle:is(:hover, :focus-visible, :active)::after { opacity: 1; }
+
+@media (max-width: 820px) {
+  :root[data-style='terminal'] .sidebar { top: 0; bottom: 0; left: 0; transform: translateX(-100%); }
+  :root[data-style='terminal'] .sidebar.open { transform: none; }
+  :root[data-style='terminal'] .pane-header { top: 0; left: 0; right: 0; height: auto; min-height: var(--bar-h); padding-top: env(safe-area-inset-top); }
+  :root[data-style='terminal'] .timeline { padding-top: 60px; }
+  :root[data-style='terminal'] .inspector { border-left: 0; border-top: 1px solid var(--line-strong); }
+  :root[data-style='terminal'] .composer textarea { font-size: 16px; }
+}
