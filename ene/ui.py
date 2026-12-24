@@ -90,6 +90,10 @@ _AGENT_LOGO = (
 WIDE_RENDER_WIDTH = 400
 DIFF_MAX_LINES = 200
 DIFF_PREVIEW_LINES = 10  # how many lines to show from each side in summary mode
+# Terminal preview budget per inbox notification event (full text stays in
+# `/context` and the expandable Web UI row).
+INBOX_TERMINAL_MAX_LINES = 10
+INBOX_TERMINAL_MAX_CHARS = 800
 
 AGENT_THEME = Theme({
     "debug": "dim cyan",
@@ -197,6 +201,87 @@ def _compact_tokens(value: int) -> str:
 
 def _response_header(created_at: float | None, model: str | None = None) -> Text:
     return _header(_BRAND, "", model or "Assistant", created_at)
+
+
+def _render_inbox_terminal(inbox: dict[str, Any]) -> Text | None:
+    """Render structured inbox events for the terminal with bounded multiline previews."""
+    events = inbox.get("events")
+    dropped = inbox.get("dropped")
+    event_list = events if isinstance(events, list) else []
+    dropped_list = dropped if isinstance(dropped, list) else []
+    if not event_list and not dropped_list:
+        return None
+
+    out = Text()
+    first_block = True
+    for event in event_list:
+        if not isinstance(event, dict):
+            continue
+        label = str(event.get("label") or event.get("source") or "").strip()
+        body = str(event.get("text") or "")
+        if not label and not body:
+            continue
+        if not first_block:
+            out.append("\n")
+        first_block = False
+        lines = body.splitlines()
+        if len(lines) <= 1 and len(body) <= INBOX_TERMINAL_MAX_CHARS:
+            if label:
+                out.append(label, style="header")
+                if body:
+                    out.append(" ")
+            if body:
+                out.append(body, style="input")
+            continue
+        if label:
+            out.append(label, style="header")
+            out.append("\n")
+        shown: list[str] = []
+        used = 0
+        clipped_chars = 0
+        clipped_lines = 0
+        for index, line in enumerate(lines):
+            if len(shown) >= INBOX_TERMINAL_MAX_LINES:
+                clipped_lines = len(lines) - index
+                break
+            remaining = INBOX_TERMINAL_MAX_CHARS - used
+            if remaining <= 0:
+                clipped_lines = len(lines) - index
+                break
+            if len(line) > remaining:
+                shown.append(line[: max(1, remaining - 1)] + "…")
+                clipped_chars = len(line) - max(1, remaining - 1)
+                clipped_lines = len(lines) - index - 1
+                break
+            shown.append(line)
+            used += len(line) + 1
+        out.append("\n".join(shown), style="input")
+        if clipped_lines or clipped_chars:
+            parts = []
+            if clipped_lines:
+                parts.append(f"+{clipped_lines} line{'s' if clipped_lines != 1 else ''}")
+            if clipped_chars and not clipped_lines:
+                parts.append(f"+{clipped_chars} chars")
+            out.append(
+                f"\n… ({', '.join(parts)}; run /context inbox for full)",
+                style="header",
+            )
+
+    for entry in dropped_list:
+        if not isinstance(entry, dict):
+            continue
+        label = str(entry.get("label") or entry.get("source") or "").strip()
+        count = entry.get("count")
+        if not isinstance(count, int):
+            continue
+        if not first_block:
+            out.append("\n")
+        first_block = False
+        if label:
+            out.append(f"{label} ", style="header")
+        out.append(f"{count} older event(s) dropped", style="warning")
+
+    return out if out.plain else None
 
 
 def _print_markdown_response(
@@ -1788,6 +1873,7 @@ class AgentConsole:
         steer: bool = False,
         with_rule: bool = True,
         created_at: float | None | object = _NOW,
+        inbox: dict[str, Any] | None = None,
     ):
         """Print user input under a header with its time (see :meth:`response`).
 
@@ -1802,15 +1888,19 @@ class AgentConsole:
         if self.render_terminal:
             if source == "inbox":
                 header = _header(_INBOX, "system", "Notifications", stamp)
+                body = _render_inbox_terminal(inbox) if isinstance(inbox, dict) else None
             else:
                 header = _header(_USER, "input", "You", stamp, *(("steer",) if steer else ()))
+                body = None
             self._console.print(header)
-            self._console.print(_Gutter(Text(msg, style="input"), _BODY))
-        data = {"text": msg, "source": source, "created_at": stamp}
+            self._console.print(_Gutter(body if body is not None else Text(msg, style="input"), _BODY))
+        data: dict[str, Any] = {"text": msg, "source": source, "created_at": stamp}
         if submission_id is not None:
             data["submission_id"] = submission_id
         if steer:
             data["steer"] = True
+        if isinstance(inbox, dict):
+            data["inbox"] = inbox
         self._emit("user_message", **data)
 
     # -- interactive prompts ------------------------------------------------

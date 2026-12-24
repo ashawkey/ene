@@ -659,7 +659,12 @@ button.chip:hover { color: var(--text); background: var(--hover); }
 }
 .user-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .bubble-meta { display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin-top: 2px; padding-right: 2px; font-size: 10.5px; color: var(--text-3); }
-.inbox-note { display: flex; align-items: center; gap: 8px; padding: 6px 12px; color: var(--text-3); font-size: 12.5px; }
+.inbox-note > .step-head { color: var(--text-3); font-size: 12.5px; }
+.inbox-events { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.inbox-event { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.inbox-event-head { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-3); }
+.inbox-source { font-family: var(--mono); color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.output.inbox-text { max-height: 420px; }
 
 .assistant { position: relative; padding: 2px 2px 0; }
 .assistant.streaming .markdown > :last-child::after {
@@ -1533,7 +1538,7 @@ button.step-head:hover { background: var(--hover); }
 .timeline .notice.debug { font-size: 13px; }
 .timeline .tool-primary { font-size: 13px; }
 .timeline .output, .timeline .diff-body, .timeline .code-block pre { font-size: 13px; }
-.timeline .diff-head, .timeline .link, .timeline .inbox-note, .timeline .thinking-live-text { font-size: 13.5px; }
+.timeline .diff-head, .timeline .link, .timeline .inbox-note > .step-head, .timeline .thinking-live-text { font-size: 13.5px; }
 .timeline .thinking-text, .timeline .markdown table { font-size: 14.5px; }
 
 /* file rows with a copy button, workspace finder, text search */

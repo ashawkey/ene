@@ -457,4 +457,26 @@ describe('context status', () => {
     expect(sum.reasoning).toBe(150)
     expect(sum.response).toBe(50)
   })
+
+  it('retains structured inbox payload on inbox user_message events', () => {
+    const inbox = {
+      events: [
+        { source: 'process:1 build', label: '↻ 1 [build]', text: 'line 1\nline 2', time: '2026-12-23T10:00:00' },
+      ],
+      dropped: [{ source: 'process:2', label: '↻ 2', count: 4 }],
+    }
+    const { view } = run([
+      state(),
+      ev(1, 'user_message', { text: '↻ 1 [build] line 1 line 2', source: 'inbox', inbox }),
+    ])
+    expect(view.items).toHaveLength(1)
+    expect(view.items[0]).toMatchObject({
+      kind: 'user',
+      source: 'inbox',
+      inbox: {
+        events: [{ source: 'process:1 build', label: '↻ 1 [build]', text: 'line 1\nline 2', time: '2026-12-23T10:00:00' }],
+        dropped: [{ source: 'process:2', label: '↻ 2', count: 4 }],
+      },
+    })
+  })
 })

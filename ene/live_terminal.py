@@ -638,13 +638,16 @@ class LiveTerminal:
         if kind == "rule":
             self.console.rule()
         elif kind == "user_message":
-            self.console.user_input(
-                text,
-                source=str(data.get("source", "replay")),
-                steer=bool(data.get("steer", False)),
-                with_rule=False,
-                created_at=self._created_at(data, at),
-            )
+            inbox = data.get("inbox")
+            kwargs: dict[str, Any] = {
+                "source": str(data.get("source", "replay")),
+                "steer": bool(data.get("steer", False)),
+                "with_rule": False,
+                "created_at": self._created_at(data, at),
+            }
+            if isinstance(inbox, dict):
+                kwargs["inbox"] = inbox
+            self.console.user_input(text, **kwargs)
         elif kind == "assistant_delta":
             if self.response_stream is None:
                 self.response_stream = self.console.stream_response(show_thinking=True)

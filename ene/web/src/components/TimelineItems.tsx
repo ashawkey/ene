@@ -123,15 +123,54 @@ function MessageTime({ item, className }: { item: { ts: number; at?: number | nu
   return <span className={className} data-tip={fullTime(at)}>{messageClock(at)}</span>
 }
 
+function InboxNotification({ item }: { item: ItemOf<'user'> }) {
+  const payload = item.inbox
+  const events = payload?.events ?? []
+  const dropped = payload?.dropped ?? []
+  const total = events.length + dropped.length
+  const firstLine = item.text.split('\n', 1)[0] ?? ''
+  const summary = total > 1
+    ? `${total} notifications · ${firstLine}`
+    : firstLine || 'Notification'
+  return (
+    <Step
+      className="inbox-note"
+      icon={<Bell size={14} />}
+      label={(
+        <>
+          <span className="clamp">{summary}</span>
+          <MessageTime item={item} className="reply-time inbox-time" />
+        </>
+      )}
+      autoOpen={false}
+    >
+      {payload ? (
+        <div className="inbox-events">
+          {events.map((event, index) => (
+            <div key={index} className="inbox-event">
+              <div className="inbox-event-head">
+                <span className="inbox-source">{event.label || event.source}</span>
+                {event.time ? <span className="reply-time inbox-time">{event.time}</span> : null}
+              </div>
+              <OutputBlock text={event.text} className="inbox-text" copyLabel="Copy notification" />
+            </div>
+          ))}
+          {dropped.map((entry, index) => (
+            <div key={`d-${index}`} className="step-note">
+              {entry.label || entry.source} {entry.count} older event(s) dropped
+            </div>
+          ))}
+        </div>
+      ) : (
+        <OutputBlock text={item.text} className="inbox-text" copyLabel="Copy notification" />
+      )}
+    </Step>
+  )
+}
+
 export const UserMessage = memo(function UserMessage({ item }: { item: ItemOf<'user'> }) {
   if (item.source === 'inbox') {
-    return (
-      <div className="inbox-note">
-        <Bell size={14} />
-        <span className="clamp">{item.text}</span>
-        <MessageTime item={item} className="reply-time inbox-time" />
-      </div>
-    )
+    return <InboxNotification item={item} />
   }
   return (
     <div className="user-row">

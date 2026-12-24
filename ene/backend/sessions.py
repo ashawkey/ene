@@ -942,8 +942,13 @@ class SessionMixin:
                     created_at=None,
                 )
             elif msg.is_inbox:
+                from ene.backend.inbox import parse_inbox_payload
+
                 self.console.user_input(
-                    msg.display, source="inbox", created_at=msg.created_at
+                    msg.display,
+                    source="inbox",
+                    created_at=msg.created_at,
+                    inbox=parse_inbox_payload(msg.text),
                 )
             elif msg.is_user:
                 self.console.user_input(msg.display, created_at=msg.created_at)

@@ -41,8 +41,27 @@ export type DiffData = {
   success: boolean
 }
 
+export type InboxEventItem = {
+  source: string
+  label: string
+  text: string
+  time?: string
+  createdAt?: number | null
+}
+
+export type InboxDroppedItem = {
+  source: string
+  label: string
+  count: number
+}
+
+export type InboxPayload = {
+  events: InboxEventItem[]
+  dropped: InboxDroppedItem[]
+}
+
 export type TimelineItem =
-  | (Base & Sent & { kind: 'user'; text: string; source: string; steer: boolean })
+  | (Base & Sent & { kind: 'user'; text: string; source: string; steer: boolean; inbox?: InboxPayload | null })
   | (Base & Sent & { kind: 'assistant'; text: string; streaming: boolean })
   | (Base & { kind: 'thinking'; text: string; streaming: boolean })
   | (Base & {
@@ -293,6 +312,36 @@ function toolImage(value: unknown): ToolImage | null {
   return typeof path === 'string' && path ? { path, mime: typeof mime === 'string' ? mime : '' } : null
 }
 
+function parseInbox(raw: unknown): InboxPayload | null {
+  if (!raw || typeof raw !== 'object') return null
+  const record = raw as Record<string, unknown>
+  const rawEvents = Array.isArray(record.events) ? record.events : []
+  const rawDropped = Array.isArray(record.dropped) ? record.dropped : []
+  const events: InboxEventItem[] = []
+  for (const item of rawEvents) {
+    if (!item || typeof item !== 'object') continue
+    const entry = item as Record<string, unknown>
+    const source = str(entry.source)
+    const label = str(entry.label) || source
+    const text = str(entry.text)
+    if (!source && !label && !text) continue
+    const time = typeof entry.time === 'string' && entry.time ? entry.time : undefined
+    const createdAt = typeof entry.created_at === 'number' ? entry.created_at : undefined
+    events.push({ source, label, text, time, createdAt })
+  }
+  const dropped: InboxDroppedItem[] = []
+  for (const item of rawDropped) {
+    if (!item || typeof item !== 'object') continue
+    const entry = item as Record<string, unknown>
+    const source = str(entry.source)
+    const label = str(entry.label) || source
+    const count = typeof entry.count === 'number' && Number.isFinite(entry.count) ? entry.count : 0
+    if (count > 0) dropped.push({ source, label, count })
+  }
+  if (!events.length && !dropped.length) return null
+  return { events, dropped }
+}
+
 type ToolItem = Extract<TimelineItem, { kind: 'tool' }>
 
 /**
@@ -529,8 +578,10 @@ export function reduce(view: SessionView, message: ServerEvent): [SessionView, S
     case 'user_message': {
       const text = str(data.text)
       const source = str(data.source)
+      const inbox = source === 'inbox' ? parseInbox(data.inbox) : null
       next.items = append(items, {
         kind: 'user', key, seq, ts, at: sentAt(data, ts), text, source, steer: data.steer === true,
+        ...(inbox ? { inbox } : {}),
       })
       if (text && source !== 'inbox' && source !== 'replay') {
         next.history = [...next.history.filter((entry) => entry !== text), text].slice(-200)

@@ -2418,6 +2418,12 @@ def test_live_terminal_stamps_relayed_messages_with_their_own_time():
     client._render_unlocked("user_message", {"text": "old", "created_at": None}, 99.0)
     # A worker that predates the field: fall back to the event time.
     client._render_unlocked("user_message", {"text": "legacy", "source": "inbox"}, 99.0)
+    inbox_payload = {"events": [{"source": "notify:ci", "label": "[notify:ci]", "text": "a\nb"}], "dropped": []}
+    client._render_unlocked(
+        "user_message",
+        {"text": "[notify:ci] a b", "source": "inbox", "inbox": inbox_payload, "created_at": 11.0},
+        99.0,
+    )
     client._render_unlocked("assistant_message", {"text": "reply", "created_at": 12.0}, 99.0)
     client._render_unlocked("round_stats", {"duration": 5.0}, 99.0)
 
@@ -2425,10 +2431,12 @@ def test_live_terminal_stamps_relayed_messages_with_their_own_time():
         ("user", "new", 10.0),
         ("user", "old", None),
         ("user", "legacy", 99.0),
+        ("user", "[notify:ci] a b", 11.0),
         ("response", "reply", 12.0),
         ("round", 5.0, None),
     ]
     assert calls[2][2]["source"] == "inbox"
+    assert calls[3][2]["inbox"] == inbox_payload
 
 
 def test_forked_worker_places_its_draft_in_the_first_attached_editor():

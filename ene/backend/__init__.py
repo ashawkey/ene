@@ -20,7 +20,11 @@ from prompt_toolkit.patch_stdout import patch_stdout
 from ene.backend.batch import BatchCompletionMixin
 from ene.backend.commands import AgentCommandsMixin
 from ene.backend.rounds import OutputRateMeter, RoundStatsMixin
-from ene.backend.inbox import format_inbox_message, idle_timeout_notice
+from ene.backend.inbox import (
+    format_inbox_message,
+    format_inbox_payload,
+    idle_timeout_notice,
+)
 from ene.backend.subagents import MAX_DELEGATION_DEPTH, SubagentManager
 from ene.personas import (
     DEFAULT_PERSONA,
@@ -1892,6 +1896,7 @@ class LLMAgent(
             and not self.tool_executor.has_pending_notifications()
         )
         text, display = format_inbox_message(events, dropped, final=final)
+        inbox_payload = format_inbox_payload(events, dropped)
         # Framed by rules like a user message, whether it starts a round or
         # arrives mid-round.
         self.console.rule()
@@ -1900,7 +1905,12 @@ class LLMAgent(
             self._maybe_announce_peers()
         created_at = time.time()
         self.console.user_input(
-            display, source="inbox", steer=steer, with_rule=False, created_at=created_at
+            display,
+            source="inbox",
+            steer=steer,
+            with_rule=False,
+            created_at=created_at,
+            inbox=inbox_payload,
         )
         self.console.rule()
         self.context.add(Message.inbox(text, display_content=display, created_at=created_at))

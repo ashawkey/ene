@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ProcessActivity } from '../lib/protocol'
 import type { TimelineItem } from '../lib/session'
-import { OpenProcessContext, ToolCall } from './TimelineItems'
+import { OpenProcessContext, ToolCall, UserMessage } from './TimelineItems'
 
 type ToolItem = Extract<TimelineItem, { kind: 'tool' }>
 
@@ -115,5 +115,59 @@ describe('tool call output', () => {
     )
     fireEvent.click(getByRole('button', { name: /Open subagent conversation/i }))
     expect(opened).toEqual(['a1'])
+  })
+})
+
+describe('inbox notification row', () => {
+  it('starts collapsed and expands to show full verbatim events and dropped counts', () => {
+    const item: Extract<TimelineItem, { kind: 'user' }> = {
+      kind: 'user',
+      key: 'e1',
+      seq: 1,
+      ts: 100,
+      text: '↻ 1 [build] Exited with code 1.\n↻ 2 3 older event(s) dropped',
+      source: 'inbox',
+      steer: false,
+      inbox: {
+        events: [
+          {
+            source: 'process:1 build',
+            label: '↻ 1 [build]',
+            text: 'Exited with code 1.\nLast 2 output lines:\nERR line 1\nERR line 2',
+            time: '2026-12-23T10:00:00',
+          },
+        ],
+        dropped: [{ source: 'process:2', label: '↻ 2', count: 3 }],
+      },
+    }
+    const { container, queryByText } = render(<UserMessage item={item} />)
+    const toggle = container.querySelector('button.step-head')!
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(toggle.textContent).toContain('2 notifications · ↻ 1 [build] Exited with code 1.')
+    expect(queryByText(/ERR line 2/)).toBeNull()
+
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(container.querySelector('.inbox-text')?.textContent).toBe(
+      'Exited with code 1.\nLast 2 output lines:\nERR line 1\nERR line 2',
+    )
+    expect(container.textContent).toContain('↻ 2 3 older event(s) dropped')
+  })
+
+  it('still allows expanding legacy inbox messages without structured payload', () => {
+    const item: Extract<TimelineItem, { kind: 'user' }> = {
+      kind: 'user',
+      key: 'e2',
+      seq: 2,
+      ts: 100,
+      text: '↻ 1 first\n↻ 2 second',
+      source: 'inbox',
+      steer: false,
+    }
+    const { container } = render(<UserMessage item={item} />)
+    const toggle = container.querySelector('button.step-head')!
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(toggle)
+    expect(container.querySelector('.inbox-text')?.textContent).toBe('↻ 1 first\n↻ 2 second')
   })
 })

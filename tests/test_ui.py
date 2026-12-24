@@ -1058,3 +1058,31 @@ def test_choice_picker_dismisses_on_escape_and_ignores_early_enter(monkeypatch):
     # Enter typed right as the question opens (meant for the editor) is ignored.
     answer = _run_choice(monkeypatch, _choice_prompt(), ["\r", DOWN, "", "\r"], grace=0.3)
     assert json.loads(answer) == {"selected": ["B"], "other": None}
+
+
+def test_inbox_terminal_preview_preserves_lines_and_bounds_long_events():
+    buf = io.StringIO()
+    ui_console = AgentConsole(render_terminal=True)
+    ui_console._console = Console(file=buf, force_terminal=False, width=100, no_color=True)
+
+    long_body = "\n".join(f"line-{i}" for i in range(1, 15))
+    ui_console.user_input(
+        "↻ 1 [build] line-1 line-2",
+        source="inbox",
+        with_rule=False,
+        created_at=None,
+        inbox={
+            "events": [
+                {"source": "process:1 build", "label": "↻ 1 [build]", "text": long_body},
+            ],
+            "dropped": [{"source": "process:2", "label": "↻ 2", "count": 2}],
+        },
+    )
+
+    rendered = buf.getvalue()
+    assert "↻ 1 [build]" in rendered
+    assert "line-1" in rendered
+    assert "line-10" in rendered
+    assert "line-11" not in rendered
+    assert "+4 lines; run /context inbox for full" in rendered
+    assert "↻ 2 2 older event(s) dropped" in rendered
