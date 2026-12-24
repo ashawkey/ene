@@ -85,6 +85,23 @@ def test_process_compaction_keeps_status_and_latest_log():
     assert '"status": "exited"' in result.text
     assert '"exit_code": 1' in result.text
     assert "LATEST LOG LINE" in result.text
+    assert "[... remainder omitted ...]" not in result.text
+
+
+def test_exec_compaction_does_not_duplicate_when_normalization_fits_budget():
+    """Cleaning ANSI/progress/duplicates that already fits should not re-slice or duplicate."""
+    unique_body = "UNIQUE_START\n" + "repeated warning line\n" * 400 + "UNIQUE_END\n"
+
+    result = compact_tool_result_envelope(
+        ToolResultEnvelope("exec_command", {"command": "build"}, {}, unique_body),
+        16_000,
+    )
+
+    assert result.retained_chars < result.original_chars
+    assert "[... middle omitted ...]" not in result.text
+    assert result.text.count("UNIQUE_START") == 1
+    assert result.text.count("UNIQUE_END") == 1
+    assert "[previous line repeated 399 more times]" in result.text
 
 
 # ---------------------------------------------------------------------------

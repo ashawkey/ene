@@ -453,6 +453,10 @@ def _collapse_repeated_lines(text: str) -> str:
 
 def _sample_edges(text: str, available: int) -> str:
     """Sample line-aligned head and tail excerpts within *available* chars."""
+    if available <= 0:
+        return ""
+    if len(text) <= available:
+        return text
     label = "\n[... middle omitted ...]\n"
     if available <= len(label):
         return label[:available]
@@ -475,6 +479,10 @@ def _sample_edges(text: str, available: int) -> str:
 
 def _sample_prefix(text: str, available: int) -> str:
     """Keep one contiguous prefix so a subsequent focused call is unambiguous."""
+    if available <= 0:
+        return ""
+    if len(text) <= available:
+        return text
     label = "\n[... remainder omitted ...]\n"
     if available <= len(label):
         return label[:available]
@@ -488,6 +496,10 @@ def _sample_prefix(text: str, available: int) -> str:
 
 def _sample_suffix(text: str, available: int) -> str:
     """Keep one contiguous suffix for logs and other latest-first output."""
+    if available <= 0:
+        return ""
+    if len(text) <= available:
+        return text
     label = "[... earlier output omitted ...]\n"
     if available <= len(label):
         return label[-available:]
