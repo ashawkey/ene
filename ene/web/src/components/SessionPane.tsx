@@ -325,6 +325,7 @@ export function SessionPane({
           active={active}
           handle={timeline}
           memoryKey={summary.id}
+          workspace={summary.cwd}
           find={findPattern}
           findScope={findScope}
           findStep={findStep}
@@ -406,6 +407,7 @@ export function SessionPane({
         <ProcessViewer
           key={viewedProcess.process_id}
           sessionId={summary.id}
+          workspace={summary.cwd}
           process={viewedProcess}
           receivedAt={view.processes.receivedAt}
           connected={connected}

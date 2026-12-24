@@ -43,6 +43,7 @@ const PIN_DISTANCE = 80
  */
 export const ProcessViewer = memo(function ProcessViewer({
   sessionId,
+  workspace,
   process,
   receivedAt,
   connected,
@@ -50,6 +51,7 @@ export const ProcessViewer = memo(function ProcessViewer({
   onOpenFile,
 }: {
   sessionId: string
+  workspace?: string
   process: ProcessActivity
   /** When *process* was last pushed, to keep a running timer ticking. */
   receivedAt: number
@@ -150,6 +152,7 @@ export const ProcessViewer = memo(function ProcessViewer({
         {showChat ? (
           <ChatView
             view={events.feed.view}
+            workspace={workspace}
             result={events.feed.result}
             loaded={events.loaded}
             running={running}
@@ -204,6 +207,7 @@ function ErrorBar({ error, onRetry }: { error: string; onRetry: () => void }) {
 
 function ChatView({
   view,
+  workspace,
   result,
   loaded,
   running,
@@ -212,6 +216,7 @@ function ChatView({
   onOpenFile,
 }: {
   view: ReturnType<typeof useProcessEvents>['feed']['view']
+  workspace?: string
   result: SubagentResult | null
   loaded: boolean
   running: boolean
@@ -234,6 +239,7 @@ function ChatView({
         <Timeline
           view={shown}
           active
+          workspace={workspace}
           handle={handle}
           onOpenFile={onOpenFile}
         />

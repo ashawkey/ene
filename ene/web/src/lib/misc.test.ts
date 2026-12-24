@@ -65,3 +65,31 @@ describe('highlighted line splitting', () => {
     ])
   })
 })
+
+describe('shell command highlighting helpers', () => {
+  it('highlights both bash and powershell commands', async () => {
+    const { highlight, languageForPath } = await import('./highlight')
+    expect(highlight('echo "hi" && ls -la', 'bash')).toContain('hljs-')
+    expect(highlight('Get-ChildItem | Select-Object -First 5', 'powershell')).toContain('hljs-')
+    expect(highlight('$x = 1', 'pwsh')).toContain('hljs-')
+    expect(languageForPath('scripts/deploy.ps1')).toBe('powershell')
+  })
+
+  it('infers powershell for Windows workspaces and bash otherwise', async () => {
+    const { shellLanguageForWorkspace } = await import('./highlight')
+    expect(shellLanguageForWorkspace('C:\\Users\\alice\\repo')).toBe('powershell')
+    expect(shellLanguageForWorkspace('D:/work/project')).toBe('powershell')
+    expect(shellLanguageForWorkspace('\\\\server\\share\\repo')).toBe('powershell')
+    expect(shellLanguageForWorkspace('/home/alice/repo')).toBe('bash')
+    expect(shellLanguageForWorkspace('')).toBe('bash')
+    expect(shellLanguageForWorkspace(undefined)).toBe('bash')
+  })
+
+  it('unwraps JSON-quoted commands and leaves plain strings intact', async () => {
+    const { unwrapQuotedCommand } = await import('./highlight')
+    expect(unwrapQuotedCommand(JSON.stringify('echo "hello world" && ls'))).toBe('echo "hello world" && ls')
+    expect(unwrapQuotedCommand(JSON.stringify('Get-Content C:\\foo\\bar.txt'))).toBe('Get-Content C:\\foo\\bar.txt')
+    expect(unwrapQuotedCommand('echo "hello"')).toBe('echo "hello"')
+    expect(unwrapQuotedCommand('"a" && "b"')).toBe('"a" && "b"')
+  })
+})

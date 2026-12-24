@@ -1,8 +1,12 @@
-import { fireEvent, render } from '@testing-library/react'
+import { fireEvent, render, waitFor } from '@testing-library/react'
+import { createRef } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ProcessActivity } from '../lib/protocol'
 import type { TimelineItem } from '../lib/session'
+import { initialView } from '../lib/session'
+import type { TimelineHandle } from './Timeline'
+import { Timeline } from './Timeline'
 import { OpenProcessContext, ToolCall, UserMessage } from './TimelineItems'
 
 type ToolItem = Extract<TimelineItem, { kind: 'tool' }>
@@ -43,13 +47,16 @@ describe('tool call arguments', () => {
 
 describe('exec command disclosure', () => {
   it('keeps the full command accessible before any output arrives and while output streams', () => {
-    const primary = `"cd ${'/long/path'.repeat(40)} && npm test 2>&1 | tail -15"`
+    const raw = `cd ${'/long/path'.repeat(40)} && npm test 2>&1 | tail -15`
+    const primary = JSON.stringify(raw)
     const item = tool({ primary, qualifiers: ['timeout 920s'], result: null })
     const { container, getByRole, getByText, queryByRole, queryByText, rerender } = render(<ToolCall item={item} live />)
     const toggle = () => container.querySelector('button.step-head')!
     expect(toggle()).toHaveAttribute('aria-expanded', 'true')
     expect(queryByText(/Show command|Hide command/i)).toBeNull()
-    expect(container.querySelector('.tool-command')?.textContent).toBe(primary)
+    expect(container.querySelector('.tool-primary')?.textContent).toBe(raw)
+    expect(container.querySelector('.tool-command')?.textContent).toBe(raw)
+    expect(container.querySelector('.tool-command code.hljs .hljs-built_in')).not.toBeNull()
     expect(getByText('timeout 920s')).toBeVisible()
     expect(getByRole('button', { name: 'Copy command' })).toBeVisible()
 
@@ -61,8 +68,48 @@ describe('exec command disclosure', () => {
     rerender(<ToolCall item={{ ...item, output: { text: 'first line', ansi: null } }} live />)
     fireEvent.click(toggle())
     expect(toggle()).toHaveAttribute('aria-expanded', 'true')
-    expect(container.querySelector('.tool-command')?.textContent).toBe(primary)
+    expect(container.querySelector('.tool-command')?.textContent).toBe(raw)
     expect(getByText('first line')).toBeVisible()
+  })
+
+  it('unwraps JSON quotes, highlights PowerShell commands, and copies the unquoted command', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    const raw = 'Get-ChildItem "C:\\work" | Select-Object -First 5'
+    const item = tool({ primary: JSON.stringify(raw), result: null })
+    const { container, getByRole } = render(<ToolCall item={item} live shell="powershell" />)
+    expect(container.querySelector('.tool-primary')?.textContent).toBe(raw)
+    expect(container.querySelector('.tool-primary .hljs-built_in')).not.toBeNull()
+    expect(container.querySelector('.tool-command')?.textContent).toBe(raw)
+    expect(container.querySelector('.tool-command code.hljs .hljs-built_in')).not.toBeNull()
+
+    const copyBtn = getByRole('button', { name: 'Copy command' })
+    fireEvent.click(copyBtn)
+    expect(writeText).toHaveBeenCalledWith(raw)
+    await waitFor(() => expect(copyBtn).toHaveAttribute('data-tip', 'Copied'))
+  })
+
+  it('picks PowerShell highlighting in Timeline when the session workspace is a Windows path', () => {
+    HTMLElement.prototype.scrollTo = () => {}
+    const raw = 'Get-ChildItem -Recurse | Select-String "needle"'
+    const view = {
+      ...initialView(),
+      items: [tool({ primary: JSON.stringify(raw), result: null })],
+    }
+    const { container } = render(
+      <Timeline
+        view={view}
+        active
+        workspace="C:\\Users\\alice\\repo"
+        handle={createRef<TimelineHandle>()}
+        onOpenFile={() => {}}
+      />,
+    )
+    expect(container.querySelector('.tool-primary')?.textContent).toBe(raw)
+    expect(container.querySelector('.tool-primary .hljs-built_in')?.textContent).toBe('Get-ChildItem')
+    fireEvent.click(container.querySelector('button.step-head')!)
+    expect(container.querySelector('.tool-command')?.textContent).toBe(raw)
+    expect(container.querySelector('.tool-command code.hljs .hljs-built_in')?.textContent).toBe('Get-ChildItem')
   })
 
   it('offers to show the command even when long output starts folded', () => {

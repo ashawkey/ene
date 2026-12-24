@@ -10,6 +10,7 @@ import java from 'highlight.js/lib/languages/java'
 import javascript from 'highlight.js/lib/languages/javascript'
 import json from 'highlight.js/lib/languages/json'
 import markdown from 'highlight.js/lib/languages/markdown'
+import powershell from 'highlight.js/lib/languages/powershell'
 import python from 'highlight.js/lib/languages/python'
 import rust from 'highlight.js/lib/languages/rust'
 import sql from 'highlight.js/lib/languages/sql'
@@ -17,9 +18,10 @@ import typescript from 'highlight.js/lib/languages/typescript'
 import xml from 'highlight.js/lib/languages/xml'
 import yaml from 'highlight.js/lib/languages/yaml'
 
-const languages = { bash, c, cpp, css, diff, go, ini, java, javascript, json, markdown, python, rust, sql, typescript, xml, yaml }
+const languages = { bash, c, cpp, css, diff, go, ini, java, javascript, json, markdown, powershell, python, rust, sql, typescript, xml, yaml }
 for (const [name, language] of Object.entries(languages)) hljs.registerLanguage(name, language)
 hljs.registerAliases(['sh', 'shell', 'zsh', 'console'], { languageName: 'bash' })
+hljs.registerAliases(['ps', 'ps1', 'pwsh'], { languageName: 'powershell' })
 hljs.registerAliases(['py'], { languageName: 'python' })
 hljs.registerAliases(['js', 'jsx', 'mjs', 'cjs'], { languageName: 'javascript' })
 hljs.registerAliases(['ts', 'tsx'], { languageName: 'typescript' })
@@ -34,8 +36,35 @@ const EXTENSIONS: Record<string, string> = {
   py: 'python', pyi: 'python', js: 'javascript', mjs: 'javascript', cjs: 'javascript', jsx: 'javascript',
   ts: 'typescript', tsx: 'typescript', json: 'json', jsonl: 'json', yaml: 'yaml', yml: 'yaml',
   toml: 'ini', ini: 'ini', cfg: 'ini', html: 'xml', htm: 'xml', xml: 'xml', svg: 'xml', css: 'css', scss: 'css',
-  md: 'markdown', sh: 'bash', bash: 'bash', zsh: 'bash', sql: 'sql', rs: 'rust', go: 'go',
+  md: 'markdown', sh: 'bash', bash: 'bash', zsh: 'bash', ps1: 'powershell', psm1: 'powershell', psd1: 'powershell',
+  sql: 'sql', rs: 'rust', go: 'go',
   java: 'java', c: 'c', h: 'cpp', cpp: 'cpp', hpp: 'cpp', cc: 'cpp', cu: 'cpp', diff: 'diff', patch: 'diff',
+}
+
+export type ShellLanguage = 'bash' | 'powershell'
+
+const WINDOWS_PATH = /^(?:[a-zA-Z]:[\\/]|\\\\)/
+
+/** Choose the shell grammar matching the session's workspace path (Windows runs PowerShell, POSIX runs bash). */
+export function shellLanguageForWorkspace(workspace: string | null | undefined): ShellLanguage {
+  return workspace && WINDOWS_PATH.test(workspace.trim()) ? 'powershell' : 'bash'
+}
+
+/**
+ * Unwrap a JSON-quoted tool argument string (such as `exec_command`'s `primary`
+ * produced by `quote_tool_call_value`) back to the raw command text. Plain
+ * unquoted strings are returned unchanged.
+ */
+export function unwrapQuotedCommand(value: string): string {
+  if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+    try {
+      const parsed: unknown = JSON.parse(value)
+      if (typeof parsed === 'string') return parsed
+    } catch {
+      // Fall through and keep the original text when it is not a JSON string literal.
+    }
+  }
+  return value
 }
 
 export function languageForPath(path: string): string | null {

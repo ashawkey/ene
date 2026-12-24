@@ -31,7 +31,8 @@ import { createContext, memo, useContext, useLayoutEffect, useMemo, useRef, useS
 import { parseAnsi } from '../lib/ansi'
 import { rawFileUrl } from '../lib/api'
 import { compactNumber, duration, fullTime, latency, messageClock, tokenRate } from '../lib/format'
-import { highlight, languageForPath } from '../lib/highlight'
+import { highlight, languageForPath, unwrapQuotedCommand } from '../lib/highlight'
+import type { ShellLanguage } from '../lib/highlight'
 import type { DiffData, TimelineItem, ToolImage } from '../lib/session'
 import { messageTime, outputSplit } from '../lib/session'
 import { summarize } from '../lib/timeline'
@@ -91,12 +92,15 @@ function Step({
 function OutputBlock({
   text,
   ansi,
+  html,
   follow = false,
   className = '',
   copyLabel = 'Copy output',
 }: {
   text: string
   ansi?: string | null
+  /** Pre-highlighted HTML from `highlight()`; ignored when *ansi* is set. */
+  html?: string | null
   follow?: boolean
   className?: string
   copyLabel?: string
@@ -107,7 +111,11 @@ function OutputBlock({
   }, [follow, text])
   return (
     <div className="output-wrap">
-      <pre className={`output ansi ${className}`} ref={ref}>{ansi ? <AnsiText text={ansi} /> : text}</pre>
+      <pre className={`output ansi ${className}`} ref={ref}>
+        {ansi ? <AnsiText text={ansi} />
+          : html !== null && html !== undefined ? <code className="hljs" dangerouslySetInnerHTML={{ __html: html }} />
+          : text}
+      </pre>
       <CopyButton text={text} label={copyLabel} />
     </div>
   )
@@ -318,10 +326,13 @@ function useLaunchedProcess(item: ItemOf<'tool'>): ProcessActivity | null {
 export const ToolCall = memo(function ToolCall({
   item,
   live,
+  shell = 'bash',
   onOpenFile,
 }: {
   item: ItemOf<'tool'>
   live: boolean
+  /** Shell grammar used to highlight `exec_command` calls. */
+  shell?: ShellLanguage
   onOpenFile?: (path: string) => void
 }) {
   const running = item.result === null && live
@@ -331,13 +342,25 @@ export const ToolCall = memo(function ToolCall({
     : failed
       ? <CircleX size={14} className="fail" />
       : <CircleCheck size={14} className="ok" />
-  const command = item.name === 'exec_command' ? item.primary : ''
+  const command = item.name === 'exec_command' ? unwrapQuotedCommand(item.primary) : ''
+  const commandPreview = command ? command.replace(/\s+/g, ' ') : ''
+  const commandHtml = useMemo(() => (command ? highlight(command, shell) : null), [command, shell])
+  const commandPreviewHtml = useMemo(
+    () => (commandPreview ? (commandPreview === command ? commandHtml : highlight(commandPreview, shell)) : null),
+    [command, commandPreview, commandHtml, shell],
+  )
   const primaryRef = useRef<HTMLSpanElement>(null)
   const clipped = useClipped(primaryRef, command ? '' : item.primary)
   const label = (
     <span className="tool-head">
       <span className="tool-name">{item.name || 'tool'}</span>
-      {item.primary ? <span className="tool-primary" ref={command ? undefined : primaryRef}>{item.primary}</span> : null}
+      {command ? (
+        commandPreviewHtml !== null
+          ? <span className="tool-primary hljs" dangerouslySetInnerHTML={{ __html: commandPreviewHtml }} />
+          : <span className="tool-primary">{commandPreview}</span>
+      ) : item.primary ? (
+        <span className="tool-primary" ref={primaryRef}>{item.primary}</span>
+      ) : null}
       {!item.name && item.text ? <span className="tool-primary">{item.text}</span> : null}
       {!command ? item.qualifiers.map((qualifier) => <span className="tool-qual" key={qualifier}>{qualifier}</span>) : null}
     </span>
@@ -362,7 +385,7 @@ export const ToolCall = memo(function ToolCall({
       {empty ? null : (
         <>
           {/* Commands stay expandable even before the tool has produced output. */}
-          {command ? <OutputBlock text={command} className="tool-command" copyLabel="Copy command" />
+          {command ? <OutputBlock text={command} html={commandHtml} className="tool-command" copyLabel="Copy command" />
             : clipped ? <OutputBlock text={item.primary} className="tool-full" copyLabel="Copy full text" /> : null}
           {command && item.qualifiers.length > 0 ? (
             <div className="tool-command-meta step-note">{item.qualifiers.join(' · ')}</div>

@@ -2,6 +2,7 @@ import { ArrowDown, ArrowUp, History, MessagesSquare } from 'lucide-react'
 import type { RefObject } from 'react'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
+import { shellLanguageForWorkspace } from '../lib/highlight'
 import type { RoundStats } from '../lib/protocol'
 import type { SessionView, TimelineItem } from '../lib/session'
 import { groupItems } from '../lib/timeline'
@@ -90,6 +91,7 @@ export const Timeline = memo(function Timeline({
   view,
   active,
   handle,
+  workspace,
   find = null,
   findScope,
   findStep = 0,
@@ -103,6 +105,8 @@ export const Timeline = memo(function Timeline({
   active: boolean
   /** Remember the scroll position under this key (the session ID). */
   memoryKey?: string
+  /** Session workspace path, used as a fallback to pick bash vs PowerShell highlighting. */
+  workspace?: string
   handle: RefObject<TimelineHandle | null>
   /** Find this in user messages and replies; null when find is closed. */
   find?: RegExp | null
@@ -405,19 +409,20 @@ export const Timeline = memo(function Timeline({
 
   // Turn commands act on settled conversation, not on a round in flight.
   const turn = live ? undefined : onTurn
+  const shell = shellLanguageForWorkspace(view.info.workspace || workspace)
   const renderItem = useCallback((item: TimelineItem, isLive: boolean, round?: RoundStats) => {
     switch (item.kind) {
       case 'user': return <UserMessage item={item} />
       case 'assistant': return <AssistantMessage item={item} round={round} onTurn={turn} />
       case 'thinking': return <Thinking item={item} />
-      case 'tool': return <ToolCall item={item} live={isLive} onOpenFile={onOpenFile} />
+      case 'tool': return <ToolCall item={item} live={isLive} shell={shell} onOpenFile={onOpenFile} />
       case 'diff': return <DiffCard diff={item} onOpenFile={onOpenFile} />
       case 'output': return <Output item={item} />
       case 'command': return <CommandOutput item={item} />
       case 'notice': return <Notice item={item} />
       case 'round': return <div className="reply-foot"><RoundChip round={item.round} /></div>
     }
-  }, [onOpenFile, turn])
+  }, [onOpenFile, shell, turn])
 
   const mark = (key: string) => (currentKey === key ? 'current' : '')
 
