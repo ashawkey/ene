@@ -263,3 +263,18 @@ def test_streaming_request_publishes_live_output_rate(monkeypatch, tmp_path):
         assert rates and all(rate > 0 for rate in rates)
     finally:
         agent.close()
+
+
+def test_estimate_usage_accounts_for_reasoning_content(monkeypatch, tmp_path):
+    agent = make_agent(monkeypatch, tmp_path, [
+        (Message.assistant("Final answer.", reasoning_content="Step 1. Step 2. Step 3."), None),
+    ])
+    try:
+        agent._initialize_chat_session()
+        run(agent, "solve")
+        record = agent.round_history[-1]
+        assert record["reasoning_tokens"] > 0
+        assert record["output_tokens"] > record["reasoning_tokens"]
+        assert any("thinking)" in line for line in agent._round_usage_lines())
+    finally:
+        agent.close()

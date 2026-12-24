@@ -11,6 +11,29 @@ from .responses import ResponsesCompletionStream, build_responses_body, response
 from .types import CompletionRequest, CompletionResult, CompletionStream
 
 
+def _rebuild_model(obj: Any) -> None:
+    """Force-rebuild lazy Pydantic v2 serializers on *obj* and nested models."""
+    rebuild = getattr(type(obj), "model_rebuild", None)
+    if callable(rebuild):
+        rebuild(force=True)
+    for value in getattr(obj, "__dict__", {}).values():
+        if callable(getattr(type(value), "model_rebuild", None)):
+            _rebuild_model(value)
+        elif isinstance(value, list):
+            for item in value:
+                if callable(getattr(type(item), "model_rebuild", None)):
+                    _rebuild_model(item)
+
+
+def _dump_sdk_model(model: Any) -> dict[str, Any]:
+    """Serialize an OpenAI SDK Pydantic model, rebuilding lazy schemas if needed."""
+    try:
+        return model.model_dump(by_alias=True, exclude_unset=True, warnings=False)
+    except TypeError:
+        _rebuild_model(model)
+        return model.model_dump(by_alias=True, exclude_unset=True, warnings=False)
+
+
 class OpenAIResponsesProvider(OpenAICompatibleProvider):
     """Reuse API-key client lifecycle while speaking the Responses protocol."""
 
@@ -40,7 +63,7 @@ class OpenAIResponsesProvider(OpenAICompatibleProvider):
             response = client.responses.create(**self._kwargs(request))
             # Replay API field names without introducing SDK-only defaults.
             return response_result(
-                response.model_dump(by_alias=True, exclude_unset=True),
+                _dump_sdk_model(response),
                 request.model, self._state_key,
             )
         finally:
@@ -56,7 +79,7 @@ class OpenAIResponsesProvider(OpenAICompatibleProvider):
             self._release(client)
             raise
         return ResponsesCompletionStream(
-            (event.model_dump(by_alias=True, exclude_unset=True) for event in raw_stream),
+            (_dump_sdk_model(event) for event in raw_stream),
             request.model, raw_stream.close, lambda: self._release(client),
             state_key=self._state_key,
         )

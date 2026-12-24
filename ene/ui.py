@@ -218,6 +218,7 @@ class ContextStatus:
     input_tokens: int
     output_tokens: int
     cached_tokens: int = 0
+    reasoning_tokens: int = 0
     model: str = ""
     # Empty when the model has no configurable reasoning effort.
     reasoning_effort: str = ""
@@ -253,6 +254,7 @@ class ContextStatus:
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
             "cached_tokens": self.cached_tokens,
+            "reasoning_tokens": self.reasoning_tokens,
             **({"reasoning_effort": self.reasoning_effort} if self.reasoning_effort else {}),
             **({"reasoning_efforts": list(self.reasoning_efforts)} if self.reasoning_efforts else {}),
         }
@@ -1054,7 +1056,16 @@ def format_round_summary(record: dict) -> str:
     if isinstance(record.get("tps"), (int, float)):
         parts.append(f"{float(record['tps']):.0f} tok/s")
     input_tokens = int(number("input_tokens"))
-    parts.append(f"↑{_compact_tokens(input_tokens)} ↓{_compact_tokens(int(number('output_tokens')))}")
+    output_tokens = int(number("output_tokens"))
+    reasoning_tokens = min(int(number("reasoning_tokens")), output_tokens)
+    output_part = f"↓{_compact_tokens(output_tokens)}"
+    if reasoning_tokens > 0:
+        response_tokens = max(0, output_tokens - reasoning_tokens)
+        output_part += (
+            f" ({_compact_tokens(reasoning_tokens)} thinking"
+            f", {_compact_tokens(response_tokens)} response)"
+        )
+    parts.append(f"↑{_compact_tokens(input_tokens)} {output_part}")
     if input_tokens > 0:
         parts.append(f"{number('cached_tokens') / input_tokens:.0%} cached")
     return " · ".join(parts)

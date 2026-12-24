@@ -33,7 +33,7 @@ import { rawFileUrl } from '../lib/api'
 import { compactNumber, duration, fullTime, latency, messageClock, tokenRate } from '../lib/format'
 import { highlight, languageForPath } from '../lib/highlight'
 import type { DiffData, TimelineItem, ToolImage } from '../lib/session'
-import { messageTime } from '../lib/session'
+import { messageTime, outputSplit } from '../lib/session'
 import { summarize } from '../lib/timeline'
 import type { ProcessActivity, RoundStats } from '../lib/protocol'
 import { CopyButton, Markdown, SessionIdContext } from './Markdown'
@@ -497,6 +497,7 @@ export function roundTokens(round: RoundStats) {
 /** A round's statistics, shown as plain text beside the reply time. */
 export const RoundChip = memo(function RoundChip({ round }: { round: RoundStats }) {
   const hit = round.input_tokens > 0 ? round.cached_tokens / round.input_tokens : 0
+  const split = outputSplit(round.output_tokens, round.reasoning_tokens)
   return (
     <span className="round-chip">
         <span><Timer size={12} />{duration(round.duration)}</span>
@@ -510,6 +511,9 @@ export const RoundChip = memo(function RoundChip({ round }: { round: RoundStats 
         {round.ttft !== null ? <span><Hourglass size={12} />TTFT {latency(round.ttft)}</span> : null}
         {round.tps !== null ? <span><Gauge size={12} />{tokenRate(round.tps)}</span> : null}
         <span><Coins size={12} />↑{compactNumber(round.input_tokens)} ↓{compactNumber(round.output_tokens)}</span>
+        {split.thinking > 0 ? (
+          <span><Brain size={12} />{compactNumber(split.thinking)} thinking · {compactNumber(split.response)} response</span>
+        ) : null}
         {round.input_tokens > 0 ? <span className="muted">{Math.round(hit * 100)}% cached</span> : null}
         {round.cancelled ? <span className="fail">stopped</span> : null}
     </span>

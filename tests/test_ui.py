@@ -806,8 +806,13 @@ def test_round_summary_reports_timing_and_tokens():
     assert format_round_summary(record) == (
         "✓ 1m 35s · 6 tools (1 failed) · TTFT 850ms · 52 tok/s · ↑120K ↓3K · 83% cached"
     )
+    assert format_round_summary({**record, "reasoning_tokens": 2_400}) == (
+        "✓ 1m 35s · 6 tools (1 failed) · TTFT 850ms · 52 tok/s · ↑120K ↓3K (2K thinking, 1K response) · 83% cached"
+    )
     assert format_round_summary({**record, "cancelled": True}).startswith("■ stopped 1m 35s")
     assert format_round_summary({**record, "model_calls": 0}) == ""
+
+    assert ContextStatus(10, 100, 50, 20, 10, reasoning_tokens=15).event_data()["reasoning_tokens"] == 15
 
     output, console = _plain_console()
     console.round_summary(record)

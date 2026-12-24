@@ -217,7 +217,7 @@ export function FileItem({
         type="button"
         className="file-row"
         onClick={onClick}
-        title={title}
+        data-tip={title}
         aria-expanded={expanded}
         {...attrs}
       >
@@ -1910,7 +1910,7 @@ export const FileViewer = memo(function FileViewer({
                   className="commit-row"
                   key={item.hash}
                   disabled={!item.path}
-                  title={item.path ? undefined : 'The file was outside the workspace then.'}
+                  data-tip={item.path ? undefined : 'The file was outside the workspace then.'}
                   onClick={() => setCommit(item)}
                 >
                   <span className="clamp">{item.subject}</span>

@@ -49,10 +49,10 @@ def test_reasoning_effort_maps_provider_specific_max_levels():
     claude = resolve_model_profile("claude")
     assert reasoning_kwargs(gpt5.reasoning, "max", supported_efforts=gpt5.reasoning_efforts) == {"reasoning_effort": "xhigh"}
     assert reasoning_kwargs(claude.reasoning, "max", supported_efforts=claude.reasoning_efforts) == {
-        "extra_body": {"output_config": {"effort": "max"}},
+        "extra_body": {"thinking": {"type": "adaptive"}, "output_config": {"effort": "max"}},
     }
     assert reasoning_kwargs(claude.reasoning, "xhigh", supported_efforts=claude.reasoning_efforts) == {
-        "extra_body": {"output_config": {"effort": "max"}},
+        "extra_body": {"thinking": {"type": "adaptive"}, "output_config": {"effort": "max"}},
     }
 
 
@@ -211,6 +211,7 @@ def test_openai_provider_uses_only_native_effort_for_anthropic(monkeypatch):
 
     assert "reasoning_effort" not in client.kwargs
     assert client.kwargs["extra_body"] == {
+        "thinking": {"type": "adaptive"},
         "output_config": {"effort": "high"},
     }
 
@@ -607,7 +608,7 @@ def test_opus55_model_profile(model):
         ("medium", "medium"), ("high", "high"), ("xhigh", "max"), ("max", "max"),
     ]:
         assert reasoning_kwargs(profile.reasoning, effort, supported_efforts=profile.reasoning_efforts) == {
-            "extra_body": {"output_config": {"effort": expected}},
+            "extra_body": {"thinking": {"type": "adaptive"}, "output_config": {"effort": expected}},
         }
 
 

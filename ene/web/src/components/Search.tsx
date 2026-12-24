@@ -195,7 +195,7 @@ export const TextSearch = memo(function TextSearch({
                   key={match.line}
                   className="search-line"
                   onClick={() => onOpen(file.path, match.line)}
-                  title={`${file.path}:${match.line}`}
+                  data-tip={`${file.path}:${match.line}`}
                 >
                   <span className="ln">{match.line}</span>
                   <code>

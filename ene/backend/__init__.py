@@ -788,6 +788,7 @@ class LLMAgent(
             input_tokens=self.token_totals["prompt"],
             output_tokens=self.token_totals["completion"],
             cached_tokens=self.token_totals["cached_prompt"],
+            reasoning_tokens=self.token_totals["reasoning"],
             model=self.model,
             reasoning_effort=effective_effort,
             reasoning_efforts=efforts,
@@ -1377,14 +1378,22 @@ class LLMAgent(
     def _estimate_usage(self, message) -> ProviderUsage:
         """Build rough provider-neutral usage when an API omits it."""
         prompt_tokens = self._context_tokens()
-        completion_chars = len(message.text)
+        response_chars = len(message.text)
         for tool_call in message.tool_calls or []:
-            completion_chars += len(tool_call.arguments)
-        completion_tokens = self.token_estimator.chars_to_tokens(completion_chars)
+            response_chars += len(tool_call.arguments)
+        reasoning_tokens = (
+            self.token_estimator.chars_to_tokens(len(message.reasoning_content))
+            if message.reasoning_content
+            else 0
+        )
+        completion_tokens = (
+            self.token_estimator.chars_to_tokens(response_chars) + reasoning_tokens
+        )
         return ProviderUsage(
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             total_tokens=prompt_tokens + completion_tokens,
+            reasoning_tokens=reasoning_tokens,
         )
 
 

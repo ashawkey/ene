@@ -8,6 +8,7 @@ import type { InspectorTab } from './components/Inspector'
 import { isInspectorTab, rememberInspectorTab } from './components/Inspector'
 import { SessionPane } from './components/SessionPane'
 import { Sidebar, starredId } from './components/Sidebar'
+import { TooltipLayer } from './components/Tooltip'
 import { IconButton, LinkBanner, Spinner, Toasts, useMedia } from './components/ui'
 import { armChime, loadSound, playChime, saveSound } from './lib/chime'
 import { attachSession, detachSession, endSession, errorMessage, listSessions, logout, reorderSessions, resumeStarred, setCsrf, starSession, unstarSession } from './lib/api'
@@ -365,7 +366,7 @@ export default function App() {
       </main>
     )
   }
-  if (auth === false) return <><Login onSuccess={() => setAuth(null)} /><Toasts /></>
+  if (auth === false) return <><Login onSuccess={() => setAuth(null)} /><Toasts /><TooltipLayer /></>
   if (auth === null) {
     return (
       <main className="boot">
@@ -458,6 +459,7 @@ export default function App() {
         />
       ) : null}
       <Toasts />
+      <TooltipLayer />
     </div>
   )
 }

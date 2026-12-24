@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { ServerEvent, StateFrame } from './protocol'
 import type { SessionView, TimelineItem } from './session'
-import { MAX_OUTPUT_CHARS, applyHistory, initialView, messageTime, reduce, roundsVersion, totals, withActiveRound } from './session'
+import { MAX_OUTPUT_CHARS, applyHistory, initialView, messageTime, outputSplit, reduce, roundsVersion, totals, withActiveRound } from './session'
 
 function state(overrides: Partial<StateFrame> = {}): ServerEvent {
   return {
@@ -428,5 +428,33 @@ describe('context status', () => {
     ])
     expect(view.context?.reasoning_effort).toBe('ultra')
     expect(view.context?.reasoning_efforts).toEqual(['low', 'medium', 'high', 'ultra'])
+  })
+
+  it('splits thinking and response tokens in totals and context snapshots', () => {
+    expect(outputSplit(200, 150)).toEqual({ thinking: 150, response: 50 })
+    expect(outputSplit(100, 140)).toEqual({ thinking: 100, response: 0 })
+    const { view } = run([
+      state(),
+      ev(1, 'context_status', {
+        context_tokens: 100,
+        context_limit: 1000,
+        input_tokens: 50,
+        output_tokens: 200,
+        cached_tokens: 10,
+        reasoning_tokens: 150,
+      }),
+      ev(2, 'round_stats', {
+        id: 'r1', index: 1, kind: 'user', model: 'm', prompt: 'hi',
+        started_at: 0, ended_at: 2, duration: 2, input_tokens: 50,
+        output_tokens: 200, cached_tokens: 10, reasoning_tokens: 150,
+        context_tokens: 100, context_limit: 1000, tool_calls: 0,
+        tool_failures: 0, edits: 0, cancelled: false, model_calls: 1,
+        model_time: 2, tool_time: 0, ttft: null, tps: null,
+      }),
+    ])
+    expect(view.context?.reasoning_tokens).toBe(150)
+    const sum = totals(view.rounds)
+    expect(sum.reasoning).toBe(150)
+    expect(sum.response).toBe(50)
   })
 })

@@ -210,6 +210,26 @@ describe('turn actions', () => {
     const stats = container.querySelector('.reply-foot .round-chip')!
     expect(stats.tagName).toBe('SPAN')
     expect(stats.textContent).toContain('50% cached')
+    expect(stats.textContent).not.toContain('thinking')
+  })
+
+  it('shows thinking and response token split in round statistics when present', () => {
+    const round = {
+      id: 'r2', index: 2, kind: 'user', model: 'm', prompt: 'solve', started_at: 10, ended_at: 15, duration: 5,
+      start_seq: 1, input_tokens: 100, output_tokens: 250, cached_tokens: 50, reasoning_tokens: 200,
+      context_tokens: 0, context_limit: 0, tool_calls: 0, tool_failures: 0, edits: 0, cancelled: false,
+      model_calls: 1, model_time: 5, tool_time: 0, ttft: null, tps: null,
+    }
+    const { container } = render(
+      <Timeline
+        view={{ ...initialView(), items: [...items.slice(0, 2), { kind: 'round', key: 'r', seq: 3, ts: 0, round }] }}
+        active
+        handle={createRef<TimelineHandle>()}
+        onOpenFile={() => {}}
+      />,
+    )
+    const stats = container.querySelector('.reply-foot .round-chip')!
+    expect(stats.textContent).toContain('200 thinking · 50 response')
   })
 })
 

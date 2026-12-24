@@ -433,7 +433,7 @@ export function Sidebar({
       <nav className={`sidebar glass ${open ? 'open' : ''}`} aria-label="Sessions">
         <div className="sidebar-head">
           <img src="/favicon.svg" alt="" className="logo" />
-          <span className="brand" title={host}>{host}</span>
+          <span className="brand" data-tip={host}>{host}</span>
           <span className="grow" />
           <IconButton icon={Plus} label="New session" onClick={onNew} />
           <IconButton icon={PanelLeftClose} label={`Collapse sidebar (${MOD_KEY}B)`} className="hide-narrow" onClick={onToggleRail} />

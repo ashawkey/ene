@@ -303,3 +303,34 @@ def test_responses_stream_failure_keeps_error_code():
     with pytest.raises(ProviderError) as info:
         stream.consume()
     assert info.value.code == 'context_length_exceeded'
+
+
+def test_dump_sdk_model_rebuilds_lazy_nested_serializers():
+    from ene.providers.openai_responses import _dump_sdk_model
+
+    rebuilt = []
+
+    class Nested:
+        ready = False
+
+        @classmethod
+        def model_rebuild(cls, *, force=False):
+            rebuilt.append(('nested', force))
+            cls.ready = True
+
+    class Event:
+        def __init__(self):
+            self.item = Nested()
+
+        @classmethod
+        def model_rebuild(cls, *, force=False):
+            rebuilt.append(('event', force))
+
+        def model_dump(self, *, by_alias=True, exclude_unset=True, warnings=True):
+            assert by_alias and exclude_unset and not warnings
+            if not self.item.ready:
+                raise TypeError("'MockValSer' object cannot be converted to 'SchemaSerializer'")
+            return {'type': 'response.output_item.added', 'item': {'type': 'reasoning'}}
+
+    assert _dump_sdk_model(Event()) == {'type': 'response.output_item.added', 'item': {'type': 'reasoning'}}
+    assert rebuilt == [('event', True), ('nested', True)]

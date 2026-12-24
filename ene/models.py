@@ -236,7 +236,12 @@ def reasoning_kwargs(
     if style == "anthropic":
         if effort == "none":
             return {"extra_body": {"thinking": {"type": "disabled"}}}
-        return {"extra_body": {"output_config": {"effort": effort}}}
+        return {
+            "extra_body": {
+                "thinking": {"type": "adaptive"},
+                "output_config": {"effort": effort},
+            }
+        }
     if style == "gemini":
         return {
             "reasoning_effort": effort,

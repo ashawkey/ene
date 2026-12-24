@@ -331,9 +331,15 @@ class RoundStatsMixin:
             prompt = item.get("prompt") or f"[{item.get('kind', 'round')}]"
             if len(prompt) > 28:
                 prompt = prompt[:27] + "…"
+            output_tokens = int(item.get("output_tokens", 0) or 0)
+            thinking_tokens = min(int(item.get("reasoning_tokens", 0) or 0), output_tokens)
+            thinking = (
+                f" ({compact_tokens(thinking_tokens)} thinking)"
+                if thinking_tokens > 0 else ""
+            )
             lines.append(
                 f"    #{item.get('index', 0):<4} {format_duration(item.get('duration', 0)):>7} "
-                f"↑{compact_tokens(item.get('input_tokens', 0)):>6} ↓{compact_tokens(item.get('output_tokens', 0)):>6} "
+                f"↑{compact_tokens(item.get('input_tokens', 0)):>6} ↓{compact_tokens(output_tokens):>6}{thinking} "
                 f"{hit:>4.0%} cached · {item.get('tool_calls', 0)} tools{speed}{flags}  {prompt}"
             )
         return lines

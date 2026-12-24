@@ -108,6 +108,7 @@ export type ContextSnapshot = {
   input_tokens: number
   output_tokens: number
   cached_tokens: number
+  reasoning_tokens?: number
   model?: string
   model_icon?: string
   /** Absent when the model has no configurable reasoning effort. */

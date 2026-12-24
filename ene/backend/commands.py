@@ -749,11 +749,14 @@ class AgentCommandsMixin:
         ctx_pct = ctx_tokens / self.context_length * 100 if self.context_length else 0
         basis = "measured" if self.token_estimator.anchored else "estimated"
 
+        output_tokens = self.token_totals["completion"]
+        thinking_tokens = min(self.token_totals["reasoning"], output_tokens)
+        response_tokens = max(0, output_tokens - thinking_tokens)
         self.console.print(
             f"[bold blue]Session usage (round {self.round_id}):[/bold blue]\n"
             f"  Total tokens   : {self.token_totals['total']}\n"
             f"  Prompt tokens  : {self.token_totals['prompt']}  (cached: {self.token_totals['cached_prompt']})\n"
-            f"  Output tokens  : {self.token_totals['completion']}  (reasoning: {self.token_totals['reasoning']})\n"
+            f"  Output tokens  : {output_tokens}  (thinking: {thinking_tokens}, response: {response_tokens})\n"
             f"  Context window : ~{ctx_tokens} / {self.context_length} tokens [{ctx_pct:.0f}%, {basis}]\n"
             f"  Messages       : {len(self.context.messages)}\n"
             f"  Tool compaction: {self._tool_compaction_summary()}\n"

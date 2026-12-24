@@ -93,7 +93,8 @@ export function ResizeHandle({ panel }: { panel: Panel }) {
       aria-valuemin={PANELS[panel].min}
       aria-valuenow={value ?? undefined}
       tabIndex={0}
-      title={`${label} (double-click to reset)`}
+      data-tip={`${label} (double-click to reset)`}
+      data-tip-side={panel === 'sidebar' ? 'right' : 'left'}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerEnd}

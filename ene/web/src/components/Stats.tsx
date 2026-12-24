@@ -1,20 +1,22 @@
 import { ChartColumn, CircleX, Coins, Cpu, Gauge, Timer, Wrench } from 'lucide-react'
-import { memo, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 
 import { compactNumber, duration, latency, percent, tokenRate } from '../lib/format'
 import type { ContextSnapshot, RoundStats } from '../lib/protocol'
-import { contextFraction, totals, withActiveRound } from '../lib/session'
+import { contextFraction, outputSplit, totals, withActiveRound } from '../lib/session'
+import { FloatingTip } from './Tooltip'
 import { ContextRing, Empty, useNow } from './ui'
 
 const CHART_ROUNDS = 40
 
 type Series = { key: string; label: string; value: (round: RoundStats) => number }
 
-// Stacked bottom-up in this order; colors are categorical slots 1-3.
+// Stacked bottom-up in this order; colors are categorical slots 1-4.
 const TOKEN_SERIES: Series[] = [
   { key: 'fresh', label: 'Input', value: (r) => Math.max(0, r.input_tokens - r.cached_tokens) },
-  { key: 'cached', label: 'Cached input', value: (r) => Math.min(r.cached_tokens, r.input_tokens) },
-  { key: 'output', label: 'Output', value: (r) => r.output_tokens },
+  { key: 'cached', label: 'Cached', value: (r) => Math.min(r.cached_tokens, r.input_tokens) },
+  { key: 'thinking', label: 'Thinking', value: (r) => outputSplit(r.output_tokens, r.reasoning_tokens).thinking },
+  { key: 'output', label: 'Response', value: (r) => outputSplit(r.output_tokens, r.reasoning_tokens).response },
 ]
 
 // Rounds recorded before the split was measured show only "Other".
@@ -31,7 +33,7 @@ function niceMax(value: number) {
   return step * power
 }
 
-type Hover = { round: RoundStats; x: number }
+type Hover = { roundId: string; anchor: Element }
 
 function BarChart({
   rounds,
@@ -49,6 +51,22 @@ function BarChart({
   label: string
 }) {
   const [hover, setHover] = useState<Hover | null>(null)
+  const hoveredRound = hover ? rounds.find((round) => round.id === hover.roundId) ?? null : null
+  useEffect(() => {
+    if (hover && (!hoveredRound || !hover.anchor.isConnected)) setHover(null)
+  }, [hover, hoveredRound])
+  useEffect(() => {
+    if (!hover) return
+    const dismiss = () => setHover(null)
+    document.addEventListener('scroll', dismiss, true)
+    window.addEventListener('resize', dismiss)
+    window.addEventListener('blur', dismiss)
+    return () => {
+      document.removeEventListener('scroll', dismiss, true)
+      window.removeEventListener('resize', dismiss)
+      window.removeEventListener('blur', dismiss)
+    }
+  }, [hover])
   const width = 320
   const height = 116
   const top = 8
@@ -75,7 +93,7 @@ function BarChart({
           const parts = series.map((item) => ({ key: item.key, value: item.value(round) }))
           const visible = parts.filter((part) => part.value > 0)
           return (
-            <g key={round.id} className={hover?.round.id === round.id ? 'hovered' : ''}>
+            <g key={round.id} className={hoveredRound?.id === round.id ? 'hovered' : ''}>
               {visible.map((part, partIndex) => {
                 const y0 = y(base)
                 base += part.value
@@ -100,7 +118,7 @@ function BarChart({
                 y={top}
                 width={slot}
                 height={plot}
-                onMouseEnter={() => setHover({ round, x: (left + index * slot + slot / 2) / width })}
+                onMouseEnter={(event) => setHover({ roundId: round.id, anchor: event.currentTarget })}
                 onClick={() => onSelect(round)}
               />
             </g>
@@ -114,20 +132,20 @@ function BarChart({
           </>
         ) : null}
       </svg>
-      {hover ? (
-        <div className="chart-tip glass" style={{ left: `${Math.min(78, Math.max(22, hover.x * 100))}%` }}>
-          <div className="tip-title">Round {hover.round.index} · {duration(hover.round.duration)}{hover.round.ended_at === null ? ' so far' : ''}</div>
+      {hover && hoveredRound && hover.anchor.isConnected ? (
+        <FloatingTip anchor={hover.anchor} preferred="top" className="chart-tip glass">
+          <div className="tip-title">Round {hoveredRound.index} · {duration(hoveredRound.duration)}{hoveredRound.ended_at === null ? ' so far' : ''}</div>
           {series.map((item) => (
             <div className="tip-row" key={item.key}>
               <span className={`swatch s-${item.key}`} />
               <span>{item.label}</span>
-              <b>{format(item.value(hover.round))}</b>
+              <b>{format(item.value(hoveredRound))}</b>
             </div>
           ))}
-          {hover.round.ttft !== null ? <div className="tip-row"><span>TTFT</span><b>{latency(hover.round.ttft)}</b></div> : null}
-          {hover.round.tps !== null ? <div className="tip-row"><span>Speed</span><b>{tokenRate(hover.round.tps)}</b></div> : null}
-          {hover.round.prompt ? <div className="tip-prompt clamp">{hover.round.prompt}</div> : null}
-        </div>
+          {hoveredRound.ttft !== null ? <div className="tip-row"><span>TTFT</span><b>{latency(hoveredRound.ttft)}</b></div> : null}
+          {hoveredRound.tps !== null ? <div className="tip-row"><span>Speed</span><b>{tokenRate(hoveredRound.tps)}</b></div> : null}
+          {hoveredRound.prompt ? <div className="tip-prompt clamp">{hoveredRound.prompt}</div> : null}
+        </FloatingTip>
       ) : null}
     </div>
   )
@@ -165,6 +183,7 @@ export const StatsPanel = memo(function StatsPanel({
   const fraction = contextFraction(context)
   const hit = sum.input > 0 ? sum.cached / sum.input : 0
   const avg = done.rounds ? done.duration / done.rounds : 0
+  const contextSplit = context ? outputSplit(context.output_tokens, context.reasoning_tokens ?? 0) : null
 
   return (
     <div className="stats">
@@ -195,6 +214,12 @@ export const StatsPanel = memo(function StatsPanel({
           <span className="tile-label"><Coins size={13} />Tokens</span>
           <span className="tile-value">{compactNumber(sum.input + sum.output)}</span>
           <span className="tile-sub">↑{compactNumber(sum.input)} ↓{compactNumber(sum.output)} · {percent(hit)} cached</span>
+          {sum.reasoning > 0 ? (
+            <span className="tile-sub token-split">
+              <span><i className="swatch s-thinking" />{compactNumber(sum.reasoning)} thinking</span>
+              <span><i className="swatch s-output" />{compactNumber(sum.response)} response</span>
+            </span>
+          ) : null}
         </div>
         <div className="tile">
           <span className="tile-label"><Gauge size={13} />Speed</span>
@@ -213,6 +238,12 @@ export const StatsPanel = memo(function StatsPanel({
               {context.context_limit ? <span className="muted"> / {compactNumber(context.context_limit)} · {percent(fraction ?? 0)}</span> : null}
             </div>
             <div className="tile-sub">Session ↑{compactNumber(context.input_tokens)} ↓{compactNumber(context.output_tokens)}</div>
+            {contextSplit && contextSplit.thinking > 0 ? (
+              <div className="tile-sub token-split">
+                <span><i className="swatch s-thinking" />{compactNumber(contextSplit.thinking)} thinking</span>
+                <span><i className="swatch s-output" />{compactNumber(contextSplit.response)} response</span>
+              </div>
+            ) : null}
           </div>
         </div>
       ) : null}
@@ -254,16 +285,22 @@ export const StatsPanel = memo(function StatsPanel({
             <div className="rt-head">
               <span>#</span><span>Prompt</span><span>Time</span><span>Tokens</span><span>tok/s</span><span>Tools</span>
             </div>
-            {[...rounds].reverse().map((round) => (
-              <button type="button" className={`rt-row ${round.cancelled ? 'cancelled' : ''} ${round.ended_at === null ? 'live' : ''}`} key={round.id} onClick={() => onJump(round)}>
-                <span className="muted">{round.index}</span>
-                <span className="clamp">{round.prompt || <em className="muted">{round.kind === 'notification' ? 'notification' : 'continued'}</em>}</span>
-                <span>{duration(round.duration)}</span>
-                <span>{compactNumber(round.input_tokens + round.output_tokens)}</span>
-                <span>{round.tps !== null ? Math.round(round.tps) : '—'}</span>
-                <span>{round.tool_calls}{round.tool_failures ? <em className="fail">·{round.tool_failures}</em> : null}</span>
-              </button>
-            ))}
+            {[...rounds].reverse().map((round) => {
+              const split = outputSplit(round.output_tokens, round.reasoning_tokens)
+              const tokenDetail = split.thinking > 0
+                ? `Input ${compactNumber(round.input_tokens)} (${compactNumber(round.cached_tokens)} cached) · Thinking ${compactNumber(split.thinking)} · Response ${compactNumber(split.response)}`
+                : `Input ${compactNumber(round.input_tokens)} (${compactNumber(round.cached_tokens)} cached) · Output ${compactNumber(round.output_tokens)}`
+              return (
+                <button type="button" className={`rt-row ${round.cancelled ? 'cancelled' : ''} ${round.ended_at === null ? 'live' : ''}`} key={round.id} onClick={() => onJump(round)}>
+                  <span className="muted">{round.index}</span>
+                  <span className="clamp">{round.prompt || <em className="muted">{round.kind === 'notification' ? 'notification' : 'continued'}</em>}</span>
+                  <span>{duration(round.duration)}</span>
+                  <span title={tokenDetail}>{compactNumber(round.input_tokens + round.output_tokens)}</span>
+                  <span>{round.tps !== null ? Math.round(round.tps) : '—'}</span>
+                  <span>{round.tool_calls}{round.tool_failures ? <em className="fail">·{round.tool_failures}</em> : null}</span>
+                </button>
+              )
+            })}
           </section>
         </>
       )}

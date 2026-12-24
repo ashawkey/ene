@@ -172,6 +172,7 @@ export function parseContext(data: Record<string, unknown> | null | undefined): 
     input_tokens: num(data.input_tokens),
     output_tokens: num(data.output_tokens),
     cached_tokens: num(data.cached_tokens),
+    reasoning_tokens: num(data.reasoning_tokens),
     model: typeof data.model === 'string' ? data.model : undefined,
     model_icon: typeof data.model_icon === 'string' ? data.model_icon : undefined,
     reasoning_effort: typeof data.reasoning_effort === 'string' && data.reasoning_effort ? data.reasoning_effort : undefined,
@@ -783,6 +784,13 @@ export function contextFraction(context: ContextSnapshot | null): number | null 
   return Math.min(1, Math.max(0, context.context_tokens / context.context_limit))
 }
 
+/** Split total output tokens into thinking (reasoning) and visible response tokens. */
+export function outputSplit(output: number, reasoning: number): { thinking: number; response: number } {
+  const safeOutput = Math.max(0, output)
+  const thinking = Math.min(Math.max(0, reasoning), safeOutput)
+  return { thinking, response: safeOutput - thinking }
+}
+
 export type Totals = {
   rounds: number
   duration: number
@@ -791,6 +799,8 @@ export type Totals = {
   input: number
   output: number
   cached: number
+  reasoning: number
+  response: number
   tools: number
   failures: number
   edits: number
@@ -806,19 +816,27 @@ const mean = (values: Array<number | null>) => {
 
 export function totals(rounds: RoundStats[]): Totals {
   const sum = rounds.reduce(
-    (acc, round) => ({
-      rounds: acc.rounds + 1,
-      duration: acc.duration + round.duration,
-      modelTime: acc.modelTime + round.model_time,
-      toolTime: acc.toolTime + round.tool_time,
-      input: acc.input + round.input_tokens,
-      output: acc.output + round.output_tokens,
-      cached: acc.cached + round.cached_tokens,
-      tools: acc.tools + round.tool_calls,
-      failures: acc.failures + round.tool_failures,
-      edits: acc.edits + round.edits,
-    }),
-    { rounds: 0, duration: 0, modelTime: 0, toolTime: 0, input: 0, output: 0, cached: 0, tools: 0, failures: 0, edits: 0 },
+    (acc, round) => {
+      const split = outputSplit(round.output_tokens, round.reasoning_tokens)
+      return {
+        rounds: acc.rounds + 1,
+        duration: acc.duration + round.duration,
+        modelTime: acc.modelTime + round.model_time,
+        toolTime: acc.toolTime + round.tool_time,
+        input: acc.input + round.input_tokens,
+        output: acc.output + round.output_tokens,
+        cached: acc.cached + round.cached_tokens,
+        reasoning: acc.reasoning + split.thinking,
+        response: acc.response + split.response,
+        tools: acc.tools + round.tool_calls,
+        failures: acc.failures + round.tool_failures,
+        edits: acc.edits + round.edits,
+      }
+    },
+    {
+      rounds: 0, duration: 0, modelTime: 0, toolTime: 0, input: 0, output: 0, cached: 0,
+      reasoning: 0, response: 0, tools: 0, failures: 0, edits: 0,
+    },
   )
   return { ...sum, ttft: mean(rounds.map((round) => round.ttft)), tps: mean(rounds.map((round) => round.tps)) }
 }

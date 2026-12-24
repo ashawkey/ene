@@ -101,7 +101,7 @@
   box-shadow: none;
 }
 :root[data-style='flat'] .glass-soft { background: var(--bg); }
-:root[data-style='flat'] :is(.queue-chip, [data-tip]:hover::after) { -webkit-backdrop-filter: none; backdrop-filter: none; }
+:root[data-style='flat'] :is(.queue-chip, .tip-bubble) { -webkit-backdrop-filter: none; backdrop-filter: none; }
 :root[data-style='flat'] .modal-backdrop { background: var(--scrim); -webkit-backdrop-filter: none; backdrop-filter: none; }
 :root[data-style='flat'] .inspector-scrim,
 :root[data-style='flat'] .sidebar-scrim { background: var(--scrim); }
@@ -124,7 +124,7 @@
 :root[data-style='flat'] .inspector-tabs { padding-inline: 8px; }
 /* Floating layers keep one soft shadow so they separate from the page. */
 :root[data-style='flat'] :is(.modal, .suggestions, .context-menu, .select-menu, .toast, .chart-tip) { box-shadow: var(--shadow-lg); }
-:root[data-style='flat'] [data-tip]:hover::after { background: var(--tip-bg); border-color: var(--tip-bg); color: #ffffff; border-radius: 6px; box-shadow: none; }
+:root[data-style='flat'] .tip-bubble { background: var(--tip-bg); border-color: var(--tip-bg); color: #ffffff; border-radius: 6px; box-shadow: none; }
 
 /* Controls: solid fills, no glow. */
 :root[data-style='flat'] .btn.primary,
