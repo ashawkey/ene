@@ -1,5 +1,5 @@
-import { fireEvent, render, screen } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { RoundStats } from '../lib/protocol'
 import { StatsPanel } from './Stats'
@@ -19,6 +19,13 @@ const round = (index: number): RoundStats => ({
 })
 
 describe('statistics panel', () => {
+  beforeEach(() => {
+    window.localStorage.clear()
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
   it('does not re-render for a streamed frame that changed none of its props', () => {
     const rounds = [round(1), round(2)]
     const onJump = vi.fn()
@@ -106,5 +113,83 @@ describe('statistics panel', () => {
     const tip = screen.getByRole('tooltip')
     expect(tip).toHaveTextContent('Thinking380')
     expect(tip).toHaveTextContent('Response120')
+  })
+
+  it('switches the token chart between total counts and per-round percentage share', () => {
+    const sample = { ...round(1), input_tokens: 100, cached_tokens: 50, output_tokens: 10 }
+    const { container, unmount } = render(
+      <StatsPanel rounds={[sample]} activeRound={null} active={false} context={null} operationSince={null} onJump={vi.fn()} />,
+    )
+    const tokenChart = screen.getByRole('img', { name: 'Tokens per round' })
+    expect(tokenChart).not.toHaveTextContent('100%')
+
+    fireEvent.click(screen.getByRole('button', { name: '%' }))
+    expect(tokenChart).toHaveTextContent('100%')
+    expect(tokenChart).toHaveTextContent('50%')
+
+    fireEvent.mouseEnter(container.querySelector('.chart .hit')!)
+    const tip = screen.getByRole('tooltip')
+    expect(tip).toHaveTextContent('Input45% (50)')
+    expect(tip).toHaveTextContent('Cached45% (50)')
+    expect(tip).toHaveTextContent('Response9% (10)')
+
+    // Choice persists across remounts.
+    unmount()
+    render(<StatsPanel rounds={[sample]} activeRound={null} active={false} context={null} operationSince={null} onJump={vi.fn()} />)
+    expect(screen.getByRole('button', { name: '%' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('filters token chart series via legend buttons and recomputes percentages', () => {
+    const sample = { ...round(1), input_tokens: 100, cached_tokens: 50, output_tokens: 10 }
+    const { container } = render(
+      <StatsPanel rounds={[sample]} activeRound={null} active={false} context={null} operationSince={null} onJump={vi.fn()} />,
+    )
+    const tokenChart = screen.getByRole('img', { name: 'Tokens per round' })
+    expect(tokenChart.querySelector('.bar.s-cached')).not.toBeNull()
+
+    const cachedBtn = screen.getByRole('button', { name: 'Cached' })
+    fireEvent.click(cachedBtn)
+    expect(cachedBtn).toHaveAttribute('aria-pressed', 'false')
+    expect(tokenChart.querySelector('.bar.s-cached')).toBeNull()
+
+    // Switching to % normalizes across the remaining active series (50 fresh + 10 response = 60).
+    fireEvent.click(screen.getByRole('button', { name: '%' }))
+    fireEvent.mouseEnter(container.querySelector('.chart .hit')!)
+    const tip = screen.getByRole('tooltip')
+    expect(tip).toHaveTextContent('Input83% (50)')
+    expect(tip).toHaveTextContent('Response17% (10)')
+    expect(tip).not.toHaveTextContent('Cached')
+
+    // Hiding the last remaining visible series restores all series instead of leaving an empty chart.
+    fireEvent.click(screen.getByRole('button', { name: 'Input' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Thinking' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Response' }))
+    expect(cachedBtn).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('adapts chart SVG viewBox width to container resize without stretching text', () => {
+    const callbacks: Array<(entries: Array<{ contentRect: { width: number } }>) => void> = []
+    class FakeResizeObserver {
+      callback: (entries: Array<{ contentRect: { width: number } }>) => void
+      constructor(cb: (entries: Array<{ contentRect: { width: number } }>) => void) {
+        this.callback = cb
+        callbacks.push(cb)
+      }
+      observe() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+
+    render(
+      <StatsPanel rounds={[round(1), round(2)]} activeRound={null} active={false} context={null} operationSince={null} onJump={vi.fn()} />,
+    )
+    const tokenChart = screen.getByRole('img', { name: 'Tokens per round' })
+    expect(tokenChart).not.toHaveAttribute('preserveAspectRatio')
+    expect(tokenChart).toHaveAttribute('viewBox', '0 0 320 116')
+
+    act(() => {
+      for (const cb of callbacks) cb([{ contentRect: { width: 560 } }])
+    })
+    expect(tokenChart).toHaveAttribute('viewBox', '0 0 560 116')
   })
 })

@@ -1,14 +1,19 @@
 import { ChartColumn, CircleX, Coins, Cpu, Gauge, Timer, Wrench } from 'lucide-react'
-import { memo, useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 
 import { compactNumber, duration, latency, percent, tokenRate } from '../lib/format'
 import type { ContextSnapshot, RoundStats } from '../lib/protocol'
 import { contextFraction, outputSplit, totals, withActiveRound } from '../lib/session'
+import { store } from '../lib/storage'
 import { FloatingTip } from './Tooltip'
 import { ContextRing, Empty, useNow } from './ui'
 
 const CHART_ROUNDS = 40
+const DEFAULT_CHART_WIDTH = 320
+const CHART_HEIGHT = 116
+const TOKEN_MODE_KEY = 'ene.stats.tokenMode'
 
+type TokenChartMode = 'total' | 'share'
 type Series = { key: string; label: string; value: (round: RoundStats) => number }
 
 // Stacked bottom-up in this order; colors are categorical slots 1-4.
@@ -35,11 +40,34 @@ function niceMax(value: number) {
 
 type Hover = { roundId: string; anchor: Element }
 
+/** Track the chart container's rendered CSS width so the SVG scales 1:1 with pixels. */
+function useChartWidth(ref: RefObject<HTMLDivElement | null>): number {
+  const [width, setWidth] = useState(DEFAULT_CHART_WIDTH)
+  useLayoutEffect(() => {
+    const element = ref.current
+    if (!element) return
+    const update = (next: number) => {
+      const rounded = Math.round(next)
+      if (rounded > 0) setWidth((prev) => (prev === rounded ? prev : rounded))
+    }
+    update(element.getBoundingClientRect().width)
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0]
+      if (entry) update(entry.contentRect.width)
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [ref])
+  return width
+}
+
 function BarChart({
   rounds,
   series,
   format,
   axisFormat = format,
+  normalized = false,
   onSelect,
   label,
 }: {
@@ -47,9 +75,12 @@ function BarChart({
   series: Series[]
   format: (value: number) => string
   axisFormat?: (value: number) => string
+  normalized?: boolean
   onSelect: (round: RoundStats) => void
   label: string
 }) {
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  const width = useChartWidth(containerRef)
   const [hover, setHover] = useState<Hover | null>(null)
   const hoveredRound = hover ? rounds.find((round) => round.id === hover.roundId) ?? null : null
   useEffect(() => {
@@ -67,30 +98,38 @@ function BarChart({
       window.removeEventListener('blur', dismiss)
     }
   }, [hover])
-  const width = 320
-  const height = 116
+  const height = CHART_HEIGHT
   const top = 8
   const bottom = 18
-  const left = 34
+  const left = 36
+  const right = 4
+  const plotWidth = Math.max(1, width - left - right)
   const plot = height - top - bottom
   const valueOf = (round: RoundStats) => series.reduce((sum, item) => sum + item.value(round), 0)
-  const max = niceMax(Math.max(0, ...rounds.map(valueOf)))
-  const slot = (width - left) / Math.max(rounds.length, 8)
-  const bar = Math.max(3, Math.min(18, slot - 2))
+  const max = normalized ? 1 : niceMax(Math.max(0, ...rounds.map(valueOf)))
+  const formatAxis = normalized ? percent : axisFormat
+  const slot = plotWidth / Math.max(rounds.length, 8)
+  const gapX = slot >= 10 ? 2 : slot >= 5 ? 1 : 0.5
+  const bar = Math.max(2, Math.min(28, slot - gapX))
   const y = (value: number) => top + plot - (value / max) * plot
+  const hoveredTotal = hoveredRound ? valueOf(hoveredRound) : 0
   return (
-    <div className="chart" onMouseLeave={() => setHover(null)}>
-      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={label} preserveAspectRatio="none">
+    <div ref={containerRef} className="chart" onMouseLeave={() => setHover(null)}>
+      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={label}>
         {[0, 0.5, 1].map((fraction) => (
           <g key={fraction}>
-            <line className="grid" x1={left} x2={width} y1={y(max * fraction)} y2={y(max * fraction)} />
-            <text className="axis" x={left - 6} y={y(max * fraction) + 3} textAnchor="end">{axisFormat(max * fraction)}</text>
+            <line className="grid" x1={left} x2={left + plotWidth} y1={y(max * fraction)} y2={y(max * fraction)} />
+            <text className="axis" x={left - 6} y={y(max * fraction) + 3} textAnchor="end">{formatAxis(max * fraction)}</text>
           </g>
         ))}
         {rounds.map((round, index) => {
           const x = left + index * slot + (slot - bar) / 2
+          const total = valueOf(round)
           let base = 0
-          const parts = series.map((item) => ({ key: item.key, value: item.value(round) }))
+          const parts = series.map((item) => {
+            const raw = item.value(round)
+            return { key: item.key, value: normalized ? (total > 0 ? raw / total : 0) : raw }
+          })
           const visible = parts.filter((part) => part.value > 0)
           return (
             <g key={round.id} className={hoveredRound?.id === round.id ? 'hovered' : ''}>
@@ -98,7 +137,6 @@ function BarChart({
                 const y0 = y(base)
                 base += part.value
                 const y1 = y(base)
-                // 2px surface gap between stacked segments.
                 const gap = partIndex > 0 ? 1 : 0
                 const h = Math.max(0, y0 - y1 - gap)
                 const isTop = partIndex === visible.length - 1
@@ -107,7 +145,6 @@ function BarChart({
                     key={part.key}
                     className={`bar s-${part.key} ${round.cancelled ? 'cancelled' : ''} ${round.ended_at === null ? 'live' : ''}`}
                     d={roundedTop(x, y1, bar, h, isTop ? Math.min(4, bar / 2, h) : 0)}
-                    transform={gap ? `translate(0 ${-gap})` : undefined}
                   />
                 )
               })}
@@ -124,24 +161,36 @@ function BarChart({
             </g>
           )
         })}
-        <line className="baseline" x1={left} x2={width} y1={top + plot} y2={top + plot} />
+        <line className="baseline" x1={left} x2={left + plotWidth} y1={top + plot} y2={top + plot} />
         {rounds.length ? (
           <>
             <text className="axis" x={left} y={height - 4}>#{rounds[0].index}</text>
-            <text className="axis" x={width} y={height - 4} textAnchor="end">#{rounds.at(-1)!.index}</text>
+            {rounds.length > 1 ? (
+              <text className="axis" x={left + plotWidth} y={height - 4} textAnchor="end">#{rounds.at(-1)!.index}</text>
+            ) : null}
           </>
         ) : null}
       </svg>
       {hover && hoveredRound && hover.anchor.isConnected ? (
         <FloatingTip anchor={hover.anchor} preferred="top" className="chart-tip glass">
           <div className="tip-title">Round {hoveredRound.index} · {duration(hoveredRound.duration)}{hoveredRound.ended_at === null ? ' so far' : ''}</div>
-          {series.map((item) => (
-            <div className="tip-row" key={item.key}>
-              <span className={`swatch s-${item.key}`} />
-              <span>{item.label}</span>
-              <b>{format(item.value(hoveredRound))}</b>
-            </div>
-          ))}
+          {series.map((item) => {
+            const raw = item.value(hoveredRound)
+            const share = hoveredTotal > 0 ? raw / hoveredTotal : 0
+            return (
+              <div className="tip-row" key={item.key}>
+                <span className={`swatch s-${item.key}`} />
+                <span>{item.label}</span>
+                <b>
+                  {normalized ? (
+                    <>{percent(share)} <span className="tip-raw">({format(raw)})</span></>
+                  ) : (
+                    format(raw)
+                  )}
+                </b>
+              </div>
+            )
+          })}
           {hoveredRound.ttft !== null ? <div className="tip-row"><span>TTFT</span><b>{latency(hoveredRound.ttft)}</b></div> : null}
           {hoveredRound.tps !== null ? <div className="tip-row"><span>Speed</span><b>{tokenRate(hoveredRound.tps)}</b></div> : null}
           {hoveredRound.prompt ? <div className="tip-prompt clamp">{hoveredRound.prompt}</div> : null}
@@ -184,6 +233,26 @@ export const StatsPanel = memo(function StatsPanel({
   const hit = sum.input > 0 ? sum.cached / sum.input : 0
   const avg = done.rounds ? done.duration / done.rounds : 0
   const contextSplit = context ? outputSplit(context.output_tokens, context.reasoning_tokens ?? 0) : null
+  const [tokenMode, setTokenModeState] = useState<TokenChartMode>(() =>
+    store.get(TOKEN_MODE_KEY) === 'share' ? 'share' : 'total',
+  )
+  const [hiddenTokens, setHiddenTokens] = useState<string[]>([])
+  const setTokenMode = (mode: TokenChartMode) => {
+    setTokenModeState(mode)
+    store.set(TOKEN_MODE_KEY, mode === 'share' ? 'share' : null)
+  }
+  const toggleTokenSeries = (key: string) => {
+    setHiddenTokens((prev) => {
+      if (prev.includes(key)) return prev.filter((item) => item !== key)
+      // Clicking the last remaining visible series restores all instead of blanking the chart.
+      if (prev.length + 1 >= TOKEN_SERIES.length) return []
+      return [...prev, key]
+    })
+  }
+  const visibleTokenSeries = useMemo(
+    () => TOKEN_SERIES.filter((item) => !hiddenTokens.includes(item.key)),
+    [hiddenTokens],
+  )
 
   return (
     <div className="stats">
@@ -254,14 +323,54 @@ export const StatsPanel = memo(function StatsPanel({
         <>
           <section className="chart-card">
             <header>
-              <span>Tokens per round</span>
-              <span className="legend">
-                {TOKEN_SERIES.map((item) => (
-                  <span key={item.key}><i className={`swatch s-${item.key}`} />{item.label}</span>
-                ))}
-              </span>
+              <div className="chart-head">
+                <span>Tokens per round</span>
+                <div className="chart-mode" role="group" aria-label="Token chart scale">
+                  <button
+                    type="button"
+                    className={tokenMode === 'total' ? 'on' : ''}
+                    aria-pressed={tokenMode === 'total'}
+                    onClick={() => setTokenMode('total')}
+                  >
+                    Total
+                  </button>
+                  <button
+                    type="button"
+                    className={tokenMode === 'share' ? 'on' : ''}
+                    aria-pressed={tokenMode === 'share'}
+                    onClick={() => setTokenMode('share')}
+                  >
+                    %
+                  </button>
+                </div>
+              </div>
+              <div className="legend">
+                {TOKEN_SERIES.map((item) => {
+                  const shown = !hiddenTokens.includes(item.key)
+                  return (
+                    <button
+                      type="button"
+                      key={item.key}
+                      className={`legend-item ${shown ? '' : 'off'}`}
+                      aria-pressed={shown}
+                      title={shown ? `Hide ${item.label}` : `Show ${item.label}`}
+                      onClick={() => toggleTokenSeries(item.key)}
+                    >
+                      <i className={`swatch s-${item.key}`} />
+                      {item.label}
+                    </button>
+                  )
+                })}
+              </div>
             </header>
-            <BarChart rounds={recent} series={TOKEN_SERIES} format={compactNumber} onSelect={onJump} label="Tokens per round" />
+            <BarChart
+              rounds={recent}
+              series={visibleTokenSeries}
+              format={compactNumber}
+              normalized={tokenMode === 'share'}
+              onSelect={onJump}
+              label="Tokens per round"
+            />
           </section>
           <section className="chart-card">
             <header>
