@@ -276,6 +276,42 @@ def test_context_names_powershell_on_windows(monkeypatch):
     assert "PowerShell" not in personas_module._build_context_section(None)
 
 
+def test_git_context_uses_no_optional_locks_and_leaves_index_untouched(tmp_path):
+    import os
+    import shutil
+    import subprocess
+
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+
+    def git(*args):
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+            cwd=tmp_path, check=True, capture_output=True,
+        )
+
+    git("init", "-q", "-b", "trunk")
+    tracked = tmp_path / "a.txt"
+    tracked.write_text("hello\n", encoding="utf-8")
+    git("add", "a.txt")
+    git("commit", "-qm", "init")
+
+    # Make the index stat cache stale; `git status` without --no-optional-locks
+    # would acquire `.git/index.lock` and rewrite `.git/index`.
+    stat = tracked.stat()
+    os.utime(tracked, (stat.st_atime + 60, stat.st_mtime + 60))
+    index_path = tmp_path / ".git" / "index"
+    before = (index_path.stat().st_ino, index_path.stat().st_mtime_ns, index_path.read_bytes())
+
+    info = personas_module._get_git_context(str(tmp_path))
+
+    after = (index_path.stat().st_ino, index_path.stat().st_mtime_ns, index_path.read_bytes())
+    assert "- Git Branch: trunk" in info
+    assert "- Git Status: clean" in info
+    assert after == before
+    assert not (tmp_path / ".git" / "index.lock").exists()
+
+
 def test_local_project_instructions_can_import_root(tmp_path):
     work = tmp_path / "work"
     (work / ".ene").mkdir(parents=True)

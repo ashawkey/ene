@@ -382,11 +382,14 @@ def git_changes(root: str | Path) -> dict:
 def _numstat(base: Path) -> dict[str, tuple[int, int]]:
     """Lines added and removed per repo-relative path, working tree vs ``HEAD``.
 
-    Binary files and every failure (unborn ``HEAD``, timeout) yield no entry.
+    Uses ``git diff-index`` rather than ``git diff`` because older Git releases
+    refresh the index (acquiring ``.git/index.lock``) during ``git diff`` even
+    when ``--no-optional-locks`` is set. Binary files and every failure (unborn
+    ``HEAD``, timeout) yield no entry.
     """
     try:
         result = subprocess.run(
-            ["git", "--no-optional-locks", "diff", "--numstat", "-z", "HEAD", "--", "."],
+            ["git", "--no-optional-locks", "diff-index", "--numstat", "-M", "-z", "HEAD", "--", "."],
             cwd=base, capture_output=True, timeout=GIT_STATUS_TIMEOUT,
         )
     except (OSError, subprocess.SubprocessError):

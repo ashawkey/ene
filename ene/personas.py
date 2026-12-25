@@ -366,7 +366,7 @@ def _get_git_context(cwd: str) -> str:
 
     branch = _git_cmd(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd)
     lines = [f"- Git Branch: {branch}"] if branch else []
-    status = _git_cmd(["git", "status", "--porcelain"], cwd)
+    status = _git_cmd(["git", "--no-optional-locks", "status", "--porcelain"], cwd)
     lines.append(f"- Git Status: {'dirty' if status else 'clean'}")
     return "\n" + "\n".join(lines)
 

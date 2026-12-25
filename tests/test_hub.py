@@ -1597,6 +1597,44 @@ def test_git_changes_counts_lines_and_staging(tmp_path):
     assert "ahead" not in result
 
 
+def test_git_changes_does_not_rewrite_git_index(tmp_path):
+    """Read-only git status/diff polling must never acquire ``.git/index.lock``."""
+    import shutil
+    import subprocess
+
+    from ene.hub import files as hubfiles
+
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+
+    def git(*args):
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+            cwd=tmp_path, check=True, capture_output=True,
+        )
+
+    git("init", "-q", "-b", "trunk")
+    tracked = tmp_path / "a.py"
+    tracked.write_text("one\ntwo\n", encoding="utf-8")
+    git("add", "a.py")
+    git("commit", "-qm", "init")
+
+    # Bump mtime with unchanged content so the index stat cache is stale;
+    # `git diff` (even with --no-optional-locks on older Git) would lock and
+    # rewrite `.git/index`.
+    stat = tracked.stat()
+    os.utime(tracked, (stat.st_atime + 60, stat.st_mtime + 60))
+    index_path = tmp_path / ".git" / "index"
+    before = (index_path.stat().st_ino, index_path.stat().st_mtime_ns, index_path.read_bytes())
+
+    result = hubfiles.git_changes(tmp_path)
+
+    after = (index_path.stat().st_ino, index_path.stat().st_mtime_ns, index_path.read_bytes())
+    assert result["git"] is True and result["changes"] == []
+    assert after == before
+    assert not (tmp_path / ".git" / "index.lock").exists()
+
+
 def test_git_log_and_commit_diff_follow_one_file(tmp_path):
     import shutil
     import subprocess
