@@ -326,3 +326,62 @@ def test_library_rejects_symlinked_skills_root(tmp_path):
     with pytest.raises(LibraryError, match="skills directory is a symlink"):
         list_skills(str(remote))
     assert victim.is_dir()
+
+
+def test_python_bytecode_caches_are_ignored_in_manifest_upload_install_and_update(tmp_path):
+    remote = _remote(tmp_path)
+    source = tmp_path / "source"
+    skill = _skill(source, "alpha", "Alpha")
+    (skill / "tools.py").write_text("TOOLS = []\n", encoding="utf-8")
+    (skill / "__pycache__").mkdir()
+    (skill / "__pycache__" / "tools.cpython-314.pyc").write_bytes(b"local-pyc")
+    (skill / "stale.pyc").write_bytes(b"loose-pyc")
+    (skill / "scripts").mkdir()
+    (skill / "scripts" / "helper.py").write_text("x = 1\n", encoding="utf-8")
+    (skill / "scripts" / "__pycache__").mkdir()
+    (skill / "scripts" / "__pycache__" / "helper.cpython-314.pyc").write_bytes(b"nested-pyc")
+
+    manifest = _tree_manifest(skill)
+    assert set(manifest) == {"SKILL.md", "tools.py", "scripts/helper.py"}
+
+    upload_skill(str(remote), "alpha", source)
+
+    inspect_clone = tmp_path / "inspect"
+    _git("clone", str(remote), str(inspect_clone))
+    remote_skill = inspect_clone / "skills" / "alpha"
+    assert not (remote_skill / "__pycache__").exists()
+    assert not (remote_skill / "stale.pyc").exists()
+    assert not (remote_skill / "scripts" / "__pycache__").exists()
+
+    target = tmp_path / "target"
+    dest = install_skill(str(remote), "alpha", target)
+    assert not (dest / "__pycache__").exists()
+
+    # Generating new local bytecode must not make the skill look modified.
+    (dest / "__pycache__").mkdir()
+    (dest / "__pycache__" / "tools.cpython-311.pyc").write_bytes(b"different-pyc")
+    assert update_skill(str(remote), "alpha", target) == "current"
+
+    # Legacy remote copy that already has __pycache__ committed should not conflict
+    # and should be cleaned up automatically when synced.
+    (remote_skill / "__pycache__").mkdir()
+    (remote_skill / "__pycache__" / "tools.cpython-311.pyc").write_bytes(b"remote-pyc")
+    _git("add", "--all", "--force", "skills/alpha", cwd=inspect_clone)
+    _git("commit", "-m", "legacy pycache", cwd=inspect_clone)
+    _git("push", "origin", "main", cwd=inspect_clone)
+
+    assert update_skill(str(remote), "alpha", target) == "current"
+    _git("pull", "--ff-only", "origin", "main", cwd=inspect_clone)
+    assert not (remote_skill / "__pycache__").exists()
+
+    # Remote update still pulls cleanly even when local has __pycache__, and the
+    # pulled copy stays free of bytecode artifacts.
+    (skill / "SKILL.md").write_text(
+        "---\nname: alpha\ndescription: Updated\n---\nUpdated.\n",
+        encoding="utf-8",
+    )
+    upload_skill(str(remote), "alpha", source, force=True)
+    assert update_skill(str(remote), "alpha", target) == "pulled"
+    assert read_skill(dest)["description"] == "Updated"
+    assert not (dest / "__pycache__").exists()
+

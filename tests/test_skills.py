@@ -189,6 +189,7 @@ def test_loading_skill_injects_its_tools(tmp_path):
 
     ex._load_skill("pinger")
 
+    assert not (d / "__pycache__").exists()
     names = {s["function"]["name"] for s in ex.skill_tool_schemas()}
     assert "ping" in names
     result = ex.execute("ping", {"value": "hi"})

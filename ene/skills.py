@@ -29,6 +29,7 @@ explicitly.
 
 from __future__ import annotations
 
+import importlib.machinery
 import importlib.util
 import re
 import uuid
@@ -272,6 +273,13 @@ def get_skill_body(skills: dict[str, dict], name: str) -> str | None:
     return skill["body"] if skill else None
 
 
+class _NoBytecodeSourceLoader(importlib.machinery.SourceFileLoader):
+    """SourceFileLoader that never writes ``__pycache__/*.pyc`` alongside a skill."""
+
+    def set_data(self, path, data, *, _mode=0o666):
+        return None
+
+
 def load_skill_tools(skill_dir: str | Path) -> list[dict[str, Any]]:
     """Load the tool definitions a skill contributes, or ``[]`` if it has none.
 
@@ -290,7 +298,8 @@ def load_skill_tools(skill_dir: str | Path) -> list[dict[str, Any]]:
         return []
 
     module_name = f"ene_skill_tools_{uuid.uuid4().hex}"
-    spec = importlib.util.spec_from_file_location(module_name, tools_py)
+    loader = _NoBytecodeSourceLoader(module_name, str(tools_py))
+    spec = importlib.util.spec_from_file_location(module_name, tools_py, loader=loader)
     if spec is None or spec.loader is None:
         raise ValueError(f"could not load tools.py for skill at {skill_dir}")
     module = importlib.util.module_from_spec(spec)

@@ -205,11 +205,54 @@ def _checkout(repo: str) -> Iterator[Path]:
         yield root
 
 
+_IGNORED_DIR_NAMES = frozenset({"__pycache__"})
+_IGNORED_FILE_SUFFIXES = (".pyc", ".pyo")
+
+
+def _is_ignored_dir(name: str) -> bool:
+    return name in _IGNORED_DIR_NAMES
+
+
+def _is_ignored_file(name: str) -> bool:
+    return name.endswith(_IGNORED_FILE_SUFFIXES)
+
+
+def _is_ignored_path(relative: Path) -> bool:
+    return any(_is_ignored_dir(part) for part in relative.parts[:-1]) or _is_ignored_file(
+        relative.name
+    )
+
+
+def _prune_ignored_entries(root: Path) -> bool:
+    """Remove ignored cache artifacts under *root*. Return True if anything was removed."""
+    removed = False
+    for current, dirs, files in os.walk(root, topdown=True, followlinks=False):
+        base = Path(current)
+        kept_dirs: list[str] = []
+        for name in dirs:
+            path = base / name
+            if _is_ignored_dir(name):
+                if path.is_symlink() or not path.is_dir():
+                    path.unlink()
+                else:
+                    shutil.rmtree(path)
+                removed = True
+            else:
+                kept_dirs.append(name)
+        dirs[:] = kept_dirs
+        for name in files:
+            if _is_ignored_file(name):
+                (base / name).unlink()
+                removed = True
+    return removed
+
+
 def _validate_tree(root: Path) -> None:
     if root.is_symlink():
         raise LibraryError(f"resource directory is a symlink: {root}")
     for current, dirs, files in os.walk(root, followlinks=False):
         base = Path(current)
+        kept_dirs: list[str] = []
         for name in dirs:
             path = base / name
             relative = path.relative_to(root)
@@ -220,6 +263,9 @@ def _validate_tree(root: Path) -> None:
                 raise LibraryError(f"resource contains a symlink: {relative}")
             if not stat.S_ISDIR(mode):
                 raise LibraryError(f"resource contains an invalid directory: {relative}")
+            if not _is_ignored_dir(name):
+                kept_dirs.append(name)
+        dirs[:] = kept_dirs
         for name in files:
             path = base / name
             relative = path.relative_to(root)
@@ -285,8 +331,12 @@ def _check_copy_entry(entry: os.DirEntry, mode: int) -> None:
 def _copy_tree_fd(source: Path, dest: Path) -> None:
     def copy_dir(source_fd: int, target: Path) -> None:
         for entry in os.scandir(source_fd):
-            relative = target / entry.name
             mode = entry.stat(follow_symlinks=False).st_mode
+            if stat.S_ISDIR(mode) and _is_ignored_dir(entry.name):
+                continue
+            if stat.S_ISREG(mode) and _is_ignored_file(entry.name):
+                continue
+            relative = target / entry.name
             _check_copy_entry(entry, mode)
             if stat.S_ISDIR(mode):
                 relative.mkdir()
@@ -320,8 +370,12 @@ def _copy_tree_fd(source: Path, dest: Path) -> None:
 def _copy_tree_paths(source: Path, dest: Path) -> None:
     def copy_dir(source_dir: Path, target: Path) -> None:
         for entry in os.scandir(source_dir):
-            relative = target / entry.name
             mode = entry.stat(follow_symlinks=False).st_mode
+            if stat.S_ISDIR(mode) and _is_ignored_dir(entry.name):
+                continue
+            if stat.S_ISREG(mode) and _is_ignored_file(entry.name):
+                continue
+            relative = target / entry.name
             _check_copy_entry(entry, mode)
             if stat.S_ISDIR(mode):
                 relative.mkdir()
@@ -441,7 +495,7 @@ def install_resource(
         dest_root.mkdir(parents=True, exist_ok=True)
         staging = dest_root / f".{name}.tmp-{uuid.uuid4().hex}"
         try:
-            shutil.copytree(source, staging)
+            _copy_tree(source, staging)
             os.replace(staging, dest)
         finally:
             if staging.exists():
@@ -499,8 +553,10 @@ def update_resource(
                 _load_strict(source, kind)
                 remote_digest = _tree_digest(source)
                 if local_digest == remote_digest:
-                    if _record_sync(source, remote_digest):
-                        _git("add", "--force", "--", f"{dirname}/{name}", cwd=checkout)
+                    remote_changed = _prune_ignored_entries(source)
+                    remote_changed = _record_sync(source, remote_digest) or remote_changed
+                    if remote_changed:
+                        _git("add", "--all", "--force", "--", f"{dirname}/{name}", cwd=checkout)
                         _git("commit", "--quiet", "-m", f"{kind}: track {name}", cwd=checkout)
                         _push_main(repo, checkout)
                     action = "current"
@@ -510,7 +566,7 @@ def update_resource(
                     shutil.rmtree(source)
                     shutil.copytree(snapshot, source)
                     _record_sync(source, local_digest)
-                    _git("add", "--force", "--", f"{dirname}/{name}", cwd=checkout)
+                    _git("add", "--all", "--force", "--", f"{dirname}/{name}", cwd=checkout)
                     _git("commit", "--quiet", "-m", f"{kind}: update {name}", cwd=checkout)
                     _push_main(repo, checkout)
                     action = "pushed"
@@ -519,8 +575,10 @@ def update_resource(
                         raise LibraryError(
                             f"cannot update '{name}': local copy changed during update; retry"
                         )
-                    if _record_sync(source, remote_digest):
-                        _git("add", "--force", "--", f"{dirname}/{name}", cwd=checkout)
+                    remote_changed = _prune_ignored_entries(source)
+                    remote_changed = _record_sync(source, remote_digest) or remote_changed
+                    if remote_changed:
+                        _git("add", "--all", "--force", "--", f"{dirname}/{name}", cwd=checkout)
                         _git("commit", "--quiet", "-m", f"{kind}: track {name}", cwd=checkout)
                         _push_main(repo, checkout)
                     _replace_local_resource(source, dest, local_digest)
@@ -552,7 +610,7 @@ def _replace_local_resource(source: Path, dest: Path, expected_digest: str) -> N
     staging = dest_root / f".{dest.name}.tmp-{uuid.uuid4().hex}"
     backup = dest_root / f".{dest.name}.bak-{uuid.uuid4().hex}"
     try:
-        shutil.copytree(source, staging)
+        _copy_tree(source, staging)
         if _tree_digest(dest) != expected_digest:
             raise LibraryError(f"local copy changed during update: {dest.name}")
         os.replace(dest, backup)
@@ -573,8 +631,11 @@ _SYNC_FILE = ".ene-lib.json"
 def _tree_manifest(root: Path) -> dict[str, tuple[str, bool]]:
     manifest: dict[str, tuple[str, bool]] = {}
     for path in root.rglob("*"):
-        relative = path.relative_to(root).as_posix()
-        if not path.is_file() or relative == _SYNC_FILE:
+        if not path.is_file():
+            continue
+        rel_path = path.relative_to(root)
+        relative = rel_path.as_posix()
+        if relative == _SYNC_FILE or _is_ignored_path(rel_path):
             continue
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         executable = bool(path.stat().st_mode & 0o111)
@@ -697,9 +758,10 @@ def upload_resource(
                 _load_strict(dest, kind)
                 if _same_tree(snapshot, dest):
                     digest = _tree_digest(snapshot)
-                    remote_changed = _record_sync(dest, digest)
+                    remote_changed = _prune_ignored_entries(dest)
+                    remote_changed = _record_sync(dest, digest) or remote_changed
                     if remote_changed:
-                        _git("add", "--force", "--", f"{dirname}/{name}", cwd=checkout)
+                        _git("add", "--all", "--force", "--", f"{dirname}/{name}", cwd=checkout)
                         _git("commit", "--quiet", "-m", f"{kind}: track {name}", cwd=checkout)
                         _push_main(repo, checkout)
                     _record_sync(source, digest)
@@ -714,7 +776,7 @@ def upload_resource(
             shutil.copytree(snapshot, dest)
             digest = _tree_digest(snapshot)
             _record_sync(dest, digest)
-            _git("add", "--force", "--", f"{dirname}/{name}", cwd=checkout)
+            _git("add", "--all", "--force", "--", f"{dirname}/{name}", cwd=checkout)
             action = "update" if updating else "add"
             _git("commit", "--quiet", "-m", f"{kind}: {action} {name}", cwd=checkout)
             commit = _git("rev-parse", "HEAD", cwd=checkout).stdout.strip()
