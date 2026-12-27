@@ -8,6 +8,9 @@ import type {
   GitChanges,
   GitDiff,
   GitLog,
+  LibraryKind,
+  LibraryMutationResponse,
+  LibraryState,
   SearchOptions,
   SearchResult,
   NewSessionRequest,
@@ -39,6 +42,8 @@ export const getCsrf = () => csrfToken
 const REQUEST_TIMEOUT = 20_000
 // The hub allows `git status` and then `git diff --numstat` 60 s each.
 const CHANGES_TIMEOUT = 130_000
+// Git clone/fetch/push against a remote library repository.
+const LIBRARY_REMOTE_TIMEOUT = 90_000
 
 async function request<T>(path: string, init: RequestInit = {}, timeout = REQUEST_TIMEOUT): Promise<T> {
   const controller = new AbortController()
@@ -252,3 +257,24 @@ export const terminalSocketUrl = (id: string, terminalId: string) => {
   const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:'
   return `${scheme}//${location.host}${sid(id)}/terminals/${encodeURIComponent(terminalId)}/ws`
 }
+
+export const getLibrary = (id: string, kind: LibraryKind) =>
+  get<LibraryState>(`${sid(id)}/library`, { kind })
+export const refreshLibrary = (id: string, kind: LibraryKind) =>
+  post<LibraryState>(`${sid(id)}/library/refresh`, { kind }, LIBRARY_REMOTE_TIMEOUT)
+export const installLibraryItems = (id: string, kind: LibraryKind, names: string[]) =>
+  post<LibraryMutationResponse>(`${sid(id)}/library/install`, { kind, names }, LIBRARY_REMOTE_TIMEOUT)
+export const updateLibraryItems = (id: string, kind: LibraryKind, names?: string[], force = false) =>
+  post<LibraryMutationResponse>(
+    `${sid(id)}/library/update`,
+    names === undefined ? { kind, force } : { kind, names, force },
+    LIBRARY_REMOTE_TIMEOUT,
+  )
+export const uploadLibraryItems = (id: string, kind: LibraryKind, names: string[], force = false) =>
+  post<LibraryMutationResponse>(`${sid(id)}/library/upload`, { kind, names, force }, LIBRARY_REMOTE_TIMEOUT)
+export const removeLibraryItems = (id: string, kind: LibraryKind, names: string[], scope: 'local' | 'remote') =>
+  post<LibraryMutationResponse>(
+    `${sid(id)}/library/remove`,
+    { kind, names, scope },
+    scope === 'remote' ? LIBRARY_REMOTE_TIMEOUT : REQUEST_TIMEOUT,
+  )

@@ -138,6 +138,7 @@ Open the side panel with the panel icon in the session header (it reopens the la
 | --- | --- |
 | **Files** | A folder tree of the session workspace with Git-changed files marked, and a changed-only view. See [Files](#files). |
 | **Terminal** | Interactive shells in the session workspace; see [Terminal](#terminal). |
+| **Library** | Local (`bundled`, `project`, `personal`) and Git-backed remote skills and personas. See [Library](#library). |
 | **Statistics** | Rounds, agent time, model and tool time, tokens (input / cached / output), speed (tokens/s and TTFT), context usage, and per-round charts. Click a round to jump to it. |
 | **Processes** | Running and recently exited background processes with runtime, exit code, and latest output. Open one to view its output, or stop it (click twice). |
 | **Info** | Model, context, reasoning, persona, skills, and IDs. |
@@ -237,6 +238,16 @@ The **Terminal** panel runs your login shell (`$SHELL -l`) on a pseudo-terminal,
 - **Limits:** 8 shells per session, 32 per hub.
 - **Typing ahead:** input that a busy program has not read yet waits for it, up to 1 MB.
 - Linux and macOS hubs only.
+
+## Library
+
+The **Library** panel manages local (`bundled`, `project`, `personal`) and remote [`ene lib`](library.md) skills and personas for the session workspace.
+
+- **Offline first:** opening the tab reads local directories and any cached checkout under `~/.ene/library/` without contacting Git. Click **Fetch remote** (or the refresh button) to pull the latest remote listing.
+- **Browse and preview:** switch between **Skills** and **Personas**, search by name or description, filter between **Installed** (project/personal) and **Available** (uninstalled remote entries), and toggle bundled entries with the eye button (hidden by default). Click any local or cached remote entry to open its `SKILL.md` / `PERSONA.md` in the file viewer.
+- **Sync and manage:** install remote entries into `./.ene/`, upload project entries, sync single items or **Sync all**, and remove local or remote copies (click twice to confirm, same as ending a session or stopping a process).
+- **Conflicts:** diverged entries offer **Ask agent** (inserts a merge prompt into the composer) alongside **Force push**.
+- **Session reload:** after local changes, click **Reload** (sends `/skills reload` or `/persona reload`), or use **Load** / **Use** on an entry to activate it in the live session.
 
 ## Process output
 

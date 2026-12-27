@@ -41,6 +41,7 @@ from prompt_toolkit.document import Document
 from starlette.websockets import WebSocketDisconnect
 
 from ene.hub import files as hubfiles
+from ene.hub import library as hublibrary
 from ene.hub import transfers as hubtransfers
 from ene.hub.link import WorkerLink
 from ene.hub.terminal import SUPPORTED as TERMINALS_SUPPORTED
@@ -2545,6 +2546,110 @@ class Hub:
         async def workspace_branch(request: Request, session_id: str):
             require_login(request)
             return await browse_call(hubfiles.git_branch, session_workspace(session_id))
+
+        # -- skill & persona library (local discovery + Git-backed ene lib) -
+
+        async def library_call(fn, *args, **kwargs):
+            loop = asyncio.get_running_loop()
+            try:
+                return await loop.run_in_executor(None, lambda: fn(*args, **kwargs))
+            except hublibrary.HubLibraryError as exc:
+                raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+        # Coalesce concurrent manual remote refreshes for the same workspace/kind.
+        library_refreshes: dict[tuple[str, str], asyncio.Future] = {}
+
+        @app.get("/api/sessions/{session_id}/library")
+        async def session_library(
+            request: Request, session_id: str, kind: str = "skill"
+        ):
+            """Offline view of local skills/personas and the cached library."""
+            require_login(request)
+            return await library_call(
+                hublibrary.list_library,
+                session_workspace(session_id),
+                kind,
+                refresh=False,
+            )
+
+        @app.post("/api/sessions/{session_id}/library/refresh")
+        async def session_library_refresh(request: Request, session_id: str):
+            """Fetch the configured Git library and return the refreshed listing."""
+            require_csrf(request)
+            body = await read_json_body(request, MAX_BODY_BYTES)
+            try:
+                kind = hublibrary.validate_kind(body.get("kind", "skill"))
+            except hublibrary.HubLibraryError as exc:
+                raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+            workspace = session_workspace(session_id)
+            key = (workspace, kind)
+            task = library_refreshes.get(key)
+            if task is None:
+                task = asyncio.ensure_future(
+                    library_call(
+                        hublibrary.list_library, workspace, kind, refresh=True
+                    )
+                )
+                library_refreshes[key] = task
+
+                def finished(done: asyncio.Future) -> None:
+                    library_refreshes.pop(key, None)
+                    if not done.cancelled():
+                        done.exception()
+
+                task.add_done_callback(finished)
+            return await asyncio.shield(task)
+
+        @app.post("/api/sessions/{session_id}/library/install")
+        async def session_library_install(request: Request, session_id: str):
+            require_csrf(request)
+            body = await read_json_body(request, MAX_BODY_BYTES)
+            workspace = session_workspace(session_id)
+            return await library_call(
+                hublibrary.install_items,
+                workspace,
+                body.get("kind", "skill"),
+                body.get("names"),
+            )
+
+        @app.post("/api/sessions/{session_id}/library/update")
+        async def session_library_update(request: Request, session_id: str):
+            require_csrf(request)
+            body = await read_json_body(request, MAX_BODY_BYTES)
+            workspace = session_workspace(session_id)
+            return await library_call(
+                hublibrary.update_items,
+                workspace,
+                body.get("kind", "skill"),
+                body.get("names"),
+                force=body.get("force", False),
+            )
+
+        @app.post("/api/sessions/{session_id}/library/upload")
+        async def session_library_upload(request: Request, session_id: str):
+            require_csrf(request)
+            body = await read_json_body(request, MAX_BODY_BYTES)
+            workspace = session_workspace(session_id)
+            return await library_call(
+                hublibrary.upload_items,
+                workspace,
+                body.get("kind", "skill"),
+                body.get("names"),
+                force=body.get("force", False),
+            )
+
+        @app.post("/api/sessions/{session_id}/library/remove")
+        async def session_library_remove(request: Request, session_id: str):
+            require_csrf(request)
+            body = await read_json_body(request, MAX_BODY_BYTES)
+            workspace = session_workspace(session_id)
+            return await library_call(
+                hublibrary.remove_items,
+                workspace,
+                body.get("kind", "skill"),
+                body.get("names"),
+                scope=str(body.get("scope", "local")),
+            )
 
         # -- browser websocket: control channel or per-session stream -------
 

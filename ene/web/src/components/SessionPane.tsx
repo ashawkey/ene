@@ -244,10 +244,10 @@ export function SessionPane({
           </button>
           <div className="header-actions">
             <IconButton icon={Search} label={`Find in conversation (${MOD_KEY}F)`} active={findOpen} onClick={() => onFindOpen(!findOpen)} />
-            {/* One toggle for the side panel; its own tabs pick files, stats, tasks, or info. */}
+            {/* One toggle for the side panel; its own tabs pick files, terminal, library, stats, tasks, or info. */}
             <IconButton
               icon={inspector ? PanelRightClose : PanelRightOpen}
-              label={inspector ? 'Close panel' : 'Files, statistics, tasks, info'}
+              label={inspector ? 'Close panel' : 'Files, terminal, library, statistics, tasks, info'}
               active={inspector !== null}
               onClick={() => onInspector(inspector ? null : lastInspectorTab())}
             />
@@ -397,6 +397,7 @@ export function SessionPane({
             onOpenFile={openFile}
             onMention={mentionFromPanel}
             onAsk={fromPanel}
+            onCommand={command}
             onJumpRound={jumpRound}
             onOpenProcess={setProcessId}
           />

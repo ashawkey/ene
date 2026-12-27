@@ -4,6 +4,7 @@
 
 - Local resources: `./.ene/skills/` and `./.ene/personas/`.
 - For agent-assisted management, use the [library skill](https://github.com/ashawkey/ene/blob/main/ene/bundled_skills/library/SKILL.md).
+- In the Web UI, open the inspector's [**Library**](web-ui.md#library) tab for offline-first browsing, install, sync, upload, and removal.
 
 ## Configure the repository
 

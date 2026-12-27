@@ -98,7 +98,7 @@ describe('App', () => {
     fireEvent.click(refresh)
     expect(await screen.findByRole('button', { name: 'feature' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'main' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Files, statistics, tasks, info' })).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByRole('button', { name: 'Files, terminal, library, statistics, tasks, info' })).toHaveAttribute('aria-pressed', 'false')
   })
 
   it('offers clickable conversation search options', async () => {
@@ -215,7 +215,7 @@ describe('App', () => {
 
     fireEvent.click(maximize())
     fireEvent.click(close())
-    fireEvent.click(screen.getByRole('button', { name: 'Files, statistics, tasks, info' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Files, terminal, library, statistics, tasks, info' }))
     expect(maximize()).toBeInTheDocument()
   })
 

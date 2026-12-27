@@ -6,16 +6,18 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shlex
 import shutil
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Any, Callable, Iterator
 
 from filelock import FileLock
 
@@ -26,9 +28,23 @@ from ene.utils import get_ene_dir
 
 logger = logging.getLogger(__name__)
 
+GIT_TIMEOUT = 60.0
+_URL_USERINFO_RE = re.compile(r"(https?://)([^/@\s]+)@")
+
+
+def redact_repo_url(repo: str | None) -> str | None:
+    """Strip embedded HTTP(S) credentials from a repository URL for display."""
+    if not isinstance(repo, str):
+        return repo
+    return _URL_USERINFO_RE.sub(r"\1***@", repo)
+
 
 class LibraryError(RuntimeError):
     """A user-facing resource library error."""
+
+
+class LibraryConflictError(LibraryError):
+    """Raised when a library operation conflicts with existing or diverged state."""
 
 
 def _resource_config(
@@ -41,7 +57,12 @@ def _resource_config(
     raise LibraryError(f"invalid library resource kind: {kind!r}")
 
 
-def _git(*args: str, cwd: Path | None = None, check: bool = True) -> subprocess.CompletedProcess:
+def _git(
+    *args: str,
+    cwd: Path | None = None,
+    check: bool = True,
+    timeout: float | None = GIT_TIMEOUT,
+) -> subprocess.CompletedProcess:
     command = ["git", *args]
     display_command = command.copy()
     if args[:2] == ("clone", "--quiet"):
@@ -50,6 +71,7 @@ def _git(*args: str, cwd: Path | None = None, check: bool = True) -> subprocess.
     location = f" (cwd: {cwd})" if cwd is not None else ""
     logger.info("Running %s%s", command_text, location)
     started = time.monotonic()
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     try:
         result = subprocess.run(
             command,
@@ -57,9 +79,13 @@ def _git(*args: str, cwd: Path | None = None, check: bool = True) -> subprocess.
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            env=env,
+            timeout=timeout,
         )
     except FileNotFoundError as exc:
         raise LibraryError("Git is not installed or is not available on PATH") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise LibraryError(f"{command_text} timed out after {timeout:.0f}s") from exc
     logger.info(
         "Finished %s with exit code %d in %.2fs",
         command_text,
@@ -67,12 +93,12 @@ def _git(*args: str, cwd: Path | None = None, check: bool = True) -> subprocess.
         time.monotonic() - started,
     )
     if result.stdout.strip():
-        logger.info("Git stdout: %s", result.stdout.strip())
+        logger.info("Git stdout: %s", redact_repo_url(result.stdout.strip()))
     if result.stderr.strip():
-        logger.info("Git stderr: %s", result.stderr.strip())
+        logger.info("Git stderr: %s", redact_repo_url(result.stderr.strip()))
     if check and result.returncode:
-        detail = result.stderr.strip() or result.stdout.strip()
-        raise LibraryError(f"git {' '.join(args)} failed: {detail}")
+        detail = redact_repo_url(result.stderr.strip() or result.stdout.strip())
+        raise LibraryError(f"{command_text} failed: {detail}")
     return result
 
 
@@ -110,15 +136,49 @@ def _sync_checkout(root: Path) -> None:
         raise LibraryError("repository has no main branch")
 
 
-_active_checkouts: dict[str, Path] = {}
-_pending_pushes: set[str] = set()
+_thread_state = threading.local()
+_repo_locks_guard = threading.Lock()
+_repo_locks: dict[str, threading.RLock] = {}
+
+
+def _thread_checkouts() -> dict[str, Path]:
+    checkouts = getattr(_thread_state, "active_checkouts", None)
+    if checkouts is None:
+        checkouts = {}
+        _thread_state.active_checkouts = checkouts
+    return checkouts
+
+
+def _thread_pending_pushes() -> set[str]:
+    pending = getattr(_thread_state, "pending_pushes", None)
+    if pending is None:
+        pending = set()
+        _thread_state.pending_pushes = pending
+    return pending
+
+
+def _repo_lock(key: str) -> threading.RLock:
+    with _repo_locks_guard:
+        lock = _repo_locks.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _repo_locks[key] = lock
+        return lock
+
+
+def _cache_paths(repo: str) -> tuple[str, Path, Path]:
+    """Return ``(cache_key, checkout_root, lock_path)`` for *repo*."""
+    repo = _validate_repo(repo)
+    library_root = Path.home() / ".ene" / "library"
+    key = hashlib.sha256(repo.encode()).hexdigest()[:16]
+    return key, library_root / key, library_root / f"{key}.lock"
 
 
 def _push_main(repo: str, checkout: Path) -> None:
     """Publish main, coalescing pushes into one round trip inside a batch."""
     repo = _validate_repo(repo)
-    if repo in _active_checkouts:
-        _pending_pushes.add(repo)
+    if repo in _thread_checkouts():
+        _thread_pending_pushes().add(repo)
         return
     _git("push", "--quiet", "origin", "main", cwd=checkout)
 
@@ -132,11 +192,13 @@ def batch_session(repo: str) -> Iterator[None]:
     completed batch keeps the same progress it would have pushed per item.
     """
     repo = _validate_repo(repo)
-    if repo in _active_checkouts:
+    active = _thread_checkouts()
+    pending = _thread_pending_pushes()
+    if repo in active:
         yield
         return
     with _checkout(repo) as root:
-        _active_checkouts[repo] = root
+        active[repo] = root
         try:
             yield
         except BaseException:
@@ -145,13 +207,13 @@ def batch_session(repo: str) -> Iterator[None]:
         else:
             _publish_batch(repo, root, reraising=False)
         finally:
-            _active_checkouts.pop(repo, None)
-            _pending_pushes.discard(repo)
+            active.pop(repo, None)
+            pending.discard(repo)
 
 
 def _publish_batch(repo: str, root: Path, reraising: bool) -> None:
     """Push a batch's accumulated commits, if it made any."""
-    if repo not in _pending_pushes:
+    if repo not in _thread_pending_pushes():
         return
     try:
         _git("push", "--quiet", "origin", "main", cwd=root)
@@ -166,20 +228,17 @@ def _publish_batch(repo: str, root: Path, reraising: bool) -> None:
 def _checkout(repo: str) -> Iterator[Path]:
     """Lock and refresh a persistent checkout fixed to the main branch."""
     repo = _validate_repo(repo)
-    active = _active_checkouts.get(repo)
+    active = _thread_checkouts().get(repo)
     if active is not None:
         logger.info("Reusing refreshed checkout: %s", active)
         yield active
         return
-    library_root = Path.home() / ".ene" / "library"
-    key = hashlib.sha256(repo.encode()).hexdigest()[:16]
-    root = library_root / key
-    library_root.mkdir(parents=True, exist_ok=True)
+    key, root, lock_path = _cache_paths(repo)
+    root.parent.mkdir(parents=True, exist_ok=True)
 
-    lock_path = library_root / f"{key}.lock"
     logger.info("Library cache: %s", root)
     logger.info("Waiting for cache lock: %s", lock_path)
-    with FileLock(str(lock_path)):
+    with _repo_lock(key), FileLock(str(lock_path)):
         logger.info("Acquired cache lock")
         creating = not root.exists()
         try:
@@ -203,6 +262,29 @@ def _checkout(repo: str) -> Iterator[Path]:
                 f"credentials: {exc}"
             ) from exc
         yield root
+
+
+@contextmanager
+def _cached_checkout(repo: str) -> Iterator[Path | None]:
+    """Lock and yield an existing cached checkout without touching the network."""
+    repo = _validate_repo(repo)
+    active = _thread_checkouts().get(repo)
+    if active is not None:
+        yield active
+        return
+    key, root, lock_path = _cache_paths(repo)
+    with _repo_lock(key):
+        if not root.exists():
+            yield None
+            return
+        root.parent.mkdir(parents=True, exist_ok=True)
+        with FileLock(str(lock_path)):
+            if not root.exists():
+                yield None
+                return
+            if not (root / ".git").is_dir():
+                raise LibraryError(f"invalid library cache: {root}")
+            yield root
 
 
 _IGNORED_DIR_NAMES = frozenset({"__pycache__"})
@@ -437,27 +519,168 @@ def list_local_skills(work_dir: str | Path | None = None) -> tuple[dict[str, dic
     return list_local_resources("skill", work_dir)
 
 
+def _scan_remote_root(checkout: Path, kind: str = "skill") -> tuple[dict[str, dict], list[dict]]:
+    root = _resources_root(checkout, kind)
+    resources: dict[str, dict] = {}
+    errors: list[dict] = []
+    if not root.is_dir():
+        return resources, errors
+
+    for item in sorted(root.iterdir(), key=lambda path: path.name):
+        if not item.is_dir() or item.is_symlink():
+            continue
+        try:
+            info = _load_strict(item, kind)
+            resources[item.name] = {"description": info["description"]}
+            if kind == "skill":
+                resources[item.name]["frontmatter"] = info["frontmatter"]
+        except LibraryError as exc:
+            errors.append({"name": item.name, "reason": str(exc)})
+    return resources, errors
+
+
+def _cache_fetched_at(checkout: Path) -> float | None:
+    """Return the last fetch/checkout timestamp for *checkout*, if available."""
+    git_dir = checkout / ".git"
+    for candidate in (git_dir / "FETCH_HEAD", git_dir / "HEAD"):
+        try:
+            if candidate.is_file():
+                return candidate.stat().st_mtime
+        except OSError:
+            continue
+    return None
+
+
+def compute_sync_status(
+    local_dir: Path | None,
+    remote_dir: Path | None,
+    kind: str = "skill",
+) -> str:
+    """Compare a project resource directory against its cached remote copy.
+
+    Returns one of ``synced``, ``local_ahead``, ``remote_ahead``, ``conflict``,
+    ``local_only``, ``remote_removed``, ``not_installed``, or ``invalid``.
+    """
+    local_exists = local_dir is not None and (local_dir.exists() or local_dir.is_symlink())
+    remote_exists = remote_dir is not None and remote_dir.is_dir() and not remote_dir.is_symlink()
+
+    if not local_exists:
+        return "not_installed" if remote_exists else "invalid"
+
+    assert local_dir is not None
+    try:
+        _load_strict(local_dir, kind)
+        baseline = _sync_digest(local_dir)
+        local_digest = _tree_digest(local_dir)
+    except (LibraryError, OSError):
+        return "invalid"
+
+    if not remote_exists:
+        return "remote_removed" if baseline is not None else "local_only"
+
+    assert remote_dir is not None
+    try:
+        _load_strict(remote_dir, kind)
+        remote_digest = _tree_digest(remote_dir)
+    except (LibraryError, OSError):
+        return "invalid"
+
+    if local_digest == remote_digest:
+        return "synced"
+    if baseline == remote_digest:
+        return "local_ahead"
+    if baseline == local_digest:
+        return "remote_ahead"
+    return "conflict"
+
+
+def inspect_library_state(
+    repo: str | None,
+    kind: str = "skill",
+    work_dir: str | Path | None = None,
+    *,
+    refresh: bool = False,
+) -> dict[str, Any]:
+    """Inspect local project resources and (cached or refreshed) remote state.
+
+    When *refresh* is false, never touches the network: it reads the existing
+    local cache under ``~/.ene/library/`` if present and otherwise reports
+    ``cached=False``.
+    """
+    dirname, _, _, _ = _resource_config(kind)
+    base = Path(work_dir) if work_dir is not None else Path.cwd()
+    local_root = get_ene_dir(base) / dirname
+    local_resources, local_errors = list_local_resources(kind, base)
+
+    configured_repo = repo.strip() if isinstance(repo, str) and repo.strip() else None
+    if configured_repo is None:
+        if refresh:
+            _validate_repo("")
+        return {
+            "configured": False,
+            "repo": None,
+            "cached": False,
+            "fetched_at": None,
+            "remote": {},
+            "remote_paths": {},
+            "remote_errors": [],
+            "local_project": local_resources,
+            "local_errors": local_errors,
+            "sync_status": {},
+        }
+
+    ctx = _checkout(configured_repo) if refresh else _cached_checkout(configured_repo)
+    with ctx as checkout:
+        if checkout is None:
+            return {
+                "configured": True,
+                "repo": configured_repo,
+                "cached": False,
+                "fetched_at": None,
+                "remote": {},
+                "remote_paths": {},
+                "remote_errors": [],
+                "local_project": local_resources,
+                "local_errors": local_errors,
+                "sync_status": {},
+            }
+        remote_resources, remote_errors = _scan_remote_root(checkout, kind)
+        remote_root = _resources_root(checkout, kind)
+        _, filename, _, _ = _resource_config(kind)
+        remote_paths: dict[str, str] = {}
+        sync_status: dict[str, str] = {}
+        all_names = set(local_resources) | set(remote_resources)
+        for name in sorted(all_names):
+            local_dir = local_root / name
+            remote_dir = remote_root / name
+            if name in remote_resources:
+                doc_path = remote_dir / filename
+                if doc_path.is_file() and not doc_path.is_symlink():
+                    remote_paths[name] = str(doc_path.resolve())
+            sync_status[name] = compute_sync_status(
+                local_dir if (local_dir.exists() or local_dir.is_symlink()) else None,
+                remote_dir if remote_dir.is_dir() and not remote_dir.is_symlink() else None,
+                kind,
+            )
+        return {
+            "configured": True,
+            "repo": configured_repo,
+            "cached": True,
+            "fetched_at": _cache_fetched_at(checkout),
+            "remote": remote_resources,
+            "remote_paths": remote_paths,
+            "remote_errors": remote_errors,
+            "local_project": local_resources,
+            "local_errors": local_errors,
+            "sync_status": sync_status,
+        }
+
+
 def list_resources(repo: str, kind: str = "skill") -> tuple[dict[str, dict], list[dict]]:
     """Return valid remote resources and malformed-entry diagnostics."""
     logger.info("Listing remote library %ss", kind)
     with _checkout(repo) as checkout:
-        root = _resources_root(checkout, kind)
-        resources: dict[str, dict] = {}
-        errors: list[dict] = []
-        if not root.is_dir():
-            return resources, errors
-
-        for item in sorted(root.iterdir(), key=lambda path: path.name):
-            if not item.is_dir() or item.is_symlink():
-                continue
-            try:
-                info = _load_strict(item, kind)
-                resources[item.name] = {"description": info["description"]}
-                if kind == "skill":
-                    resources[item.name]["frontmatter"] = info["frontmatter"]
-            except LibraryError as exc:
-                errors.append({"name": item.name, "reason": str(exc)})
-        return resources, errors
+        return _scan_remote_root(checkout, kind)
 
 
 def list_skills(repo: str) -> tuple[dict[str, dict], list[dict]]:
@@ -488,7 +711,7 @@ def install_resource(
     dest_root = get_ene_dir(base) / dirname
     dest = dest_root / name
     if dest.exists() or dest.is_symlink():
-        raise LibraryError(f"local {kind} already exists: {dest}")
+        raise LibraryConflictError(f"local {kind} already exists: {dest}")
 
     with _checkout(repo) as checkout:
         source = _remote_resource(checkout, name, kind)
@@ -586,7 +809,7 @@ def update_resource(
                     action = "pulled"
                 else:
                     reason = "both copies changed" if baseline is not None else "no sync history"
-                    raise LibraryError(
+                    raise LibraryConflictError(
                         f"cannot update '{name}': {reason}; merge both copies into the "
                         "local resource (ask your agent for help), then run "
                         f"'ene lib update {name} --force' to replace the library copy"
@@ -742,13 +965,15 @@ def upload_resource(
     force: bool = False,
 ) -> str | None:
     """Commit and push a project resource to the library's main branch."""
+    if not isinstance(force, bool):
+        raise LibraryError(f"invalid upload force flag: {force!r}")
     dirname, _, _, validator = _resource_config(kind)
     logger.info("Uploading %s %s", kind, name)
     if not validator(name):
         raise LibraryError(f"invalid {kind} name: {name!r}")
     base = Path(work_dir) if work_dir is not None else Path.cwd()
     source = get_ene_dir(base) / dirname / name
-    if not source.is_dir():
+    if not source.is_dir() or source.is_symlink():
         raise LibraryError(f"local project {kind} not found: {source}")
     with _snapshot_resource(source, kind) as snapshot:
         with _checkout(repo) as checkout:
@@ -767,7 +992,7 @@ def upload_resource(
                     _record_sync(source, digest)
                     return None
                 if not force:
-                    raise LibraryError(
+                    raise LibraryConflictError(
                         f"{kind} already exists in library: {name} (use --force to update it)"
                     )
                 shutil.rmtree(dest)

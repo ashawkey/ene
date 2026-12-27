@@ -436,3 +436,64 @@ export type TerminalListing = {
   supported: boolean
   terminals: TerminalInfo[]
 }
+
+export type LibraryKind = 'skill' | 'persona'
+
+export type LibrarySource = 'bundled' | 'project' | 'personal'
+
+export type LibrarySyncStatus =
+  | 'synced'
+  | 'local_ahead'
+  | 'remote_ahead'
+  | 'conflict'
+  | 'local_only'
+  | 'remote_removed'
+  | 'not_installed'
+  | 'invalid'
+
+export type LibraryItem = {
+  name: string
+  kind: LibraryKind
+  description: string
+  effective_source: LibrarySource | null
+  local_path: string | null
+  project_path: string | null
+  remote_path: string | null
+  in_project: boolean
+  in_remote: boolean
+  sync_status: LibrarySyncStatus | null
+  warnings: string[]
+  shadowed: boolean
+  shadowed_by: string | null
+}
+
+export type LibraryIssues = {
+  shadowed: Array<{ name: string; path: string; shadowed_by: string }>
+  local_errors: Array<{ name: string; reason: string }>
+  remote_errors: Array<{ name: string; reason: string }>
+}
+
+export type LibraryState = {
+  kind: LibraryKind
+  configured: boolean
+  repo: string | null
+  cached: boolean
+  /** Epoch seconds when the local cache was last fetched/checked out. */
+  fetched_at: number | null
+  remote_error: string | null
+  items: LibraryItem[]
+  issues: LibraryIssues
+}
+
+export type LibraryActionOutcome = {
+  name: string
+  status: string
+  path?: string
+  commit?: string | null
+  error?: string
+}
+
+export type LibraryMutationResponse = {
+  results: LibraryActionOutcome[]
+  state: LibraryState
+}

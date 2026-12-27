@@ -9,6 +9,16 @@ import { Inspector } from './Inspector'
 vi.mock('../lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/api')>()),
   stopProcess: vi.fn(),
+  getLibrary: vi.fn().mockResolvedValue({
+    kind: 'skill',
+    configured: false,
+    repo: null,
+    cached: false,
+    fetched_at: null,
+    remote_error: null,
+    items: [],
+    issues: { shadowed: [], local_errors: [], remote_errors: [] },
+  }),
 }))
 vi.mock('./Terminal', () => ({ TerminalPanel: () => null }))
 

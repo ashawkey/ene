@@ -385,3 +385,138 @@ def test_python_bytecode_caches_are_ignored_in_manifest_upload_install_and_updat
     assert read_skill(dest)["description"] == "Updated"
     assert not (dest / "__pycache__").exists()
 
+
+def test_inspect_library_state_offline_and_sync_statuses(tmp_path, monkeypatch):
+    import ene.library as library
+
+    remote = _remote(tmp_path)
+    project_a = tmp_path / "project-a"
+    project_b = tmp_path / "project-b"
+    _skill(project_a, "synced-skill", "Synced")
+    _skill(project_a, "local-ahead", "Local ahead")
+    _skill(project_a, "remote-ahead", "Remote ahead")
+    _skill(project_a, "conflict-skill", "Conflict")
+    _skill(project_a, "removed-skill", "Removed remotely")
+    _skill(project_a, "remote-only", "Remote only")
+
+    # Before any fetch, offline inspection returns cached=False without invoking git.
+    git_calls = []
+    original_git = library._git
+
+    def spy_git(*args, **kwargs):
+        git_calls.append(args)
+        return original_git(*args, **kwargs)
+
+    monkeypatch.setattr(library, "_git", spy_git)
+    unfetched = library.inspect_library_state(str(remote), "skill", project_a, refresh=False)
+    assert unfetched["configured"] is True
+    assert unfetched["cached"] is False
+    assert unfetched["remote"] == {}
+    assert "synced-skill" in unfetched["local_project"]
+    assert git_calls == []
+
+    # Seed remote from project_a.
+    monkeypatch.setattr(library, "_git", original_git)
+    with library.batch_session(str(remote)):
+        for name in (
+            "synced-skill",
+            "local-ahead",
+            "remote-ahead",
+            "conflict-skill",
+            "removed-skill",
+            "remote-only",
+        ):
+            upload_skill(str(remote), name, project_a)
+
+    # Install subset into project_b and create each sync state.
+    with library.batch_session(str(remote)):
+        for name in (
+            "synced-skill",
+            "local-ahead",
+            "remote-ahead",
+            "conflict-skill",
+            "removed-skill",
+        ):
+            install_skill(str(remote), name, project_b)
+
+    _skill(project_b, "local-only", "Only in project B")
+    # local_ahead: edit in project_b
+    (project_b / ".ene" / "skills" / "local-ahead" / "SKILL.md").write_text(
+        "---\nname: local-ahead\ndescription: Local change\n---\nNew local body.\n",
+        encoding="utf-8",
+    )
+    # remote_ahead: edit in project_a and push
+    (project_a / ".ene" / "skills" / "remote-ahead" / "SKILL.md").write_text(
+        "---\nname: remote-ahead\ndescription: Remote change\n---\nNew remote body.\n",
+        encoding="utf-8",
+    )
+    update_skill(str(remote), "remote-ahead", project_a)
+    # conflict: edit both project_a (pushed) and project_b
+    (project_a / ".ene" / "skills" / "conflict-skill" / "SKILL.md").write_text(
+        "---\nname: conflict-skill\ndescription: Remote conflict\n---\nRemote side.\n",
+        encoding="utf-8",
+    )
+    update_skill(str(remote), "conflict-skill", project_a)
+    (project_b / ".ene" / "skills" / "conflict-skill" / "SKILL.md").write_text(
+        "---\nname: conflict-skill\ndescription: Local conflict\n---\nLocal side.\n",
+        encoding="utf-8",
+    )
+    # remote_removed: remove from remote
+    remove_skill(str(remote), "removed-skill")
+
+    # Now inspect offline: zero git calls, exact sync statuses from cache.
+    git_calls.clear()
+    monkeypatch.setattr(library, "_git", spy_git)
+    state = library.inspect_library_state(str(remote), "skill", project_b, refresh=False)
+    assert git_calls == []
+    assert state["cached"] is True
+    assert state["fetched_at"] is not None
+    assert state["sync_status"] == {
+        "conflict-skill": "conflict",
+        "local-ahead": "local_ahead",
+        "local-only": "local_only",
+        "remote-ahead": "remote_ahead",
+        "remote-only": "not_installed",
+        "removed-skill": "remote_removed",
+        "synced-skill": "synced",
+    }
+    remote_doc = Path(state["remote_paths"]["remote-only"])
+    assert remote_doc.name == "SKILL.md"
+    assert "Remote only" in remote_doc.read_text(encoding="utf-8")
+
+
+def test_inspect_library_state_unconfigured(tmp_path):
+    import ene.library as library
+
+    _skill(tmp_path, "local-one", "Local")
+    state = library.inspect_library_state(None, "skill", tmp_path, refresh=False)
+    assert state["configured"] is False
+    assert state["cached"] is False
+    assert "local-one" in state["local_project"]
+    with pytest.raises(LibraryError, match="ene_lib is not configured"):
+        library.inspect_library_state(None, "skill", tmp_path, refresh=True)
+
+
+def test_concurrent_batch_sessions_are_thread_safe(tmp_path):
+    import concurrent.futures
+    import ene.library as library
+
+    remote = _remote(tmp_path)
+    p1 = tmp_path / "p1"
+    p2 = tmp_path / "p2"
+    _skill(p1, "skill-one", "One")
+    _skill(p2, "skill-two", "Two")
+
+    def upload_from(project: Path, name: str) -> str | None:
+        with library.batch_session(str(remote)):
+            return upload_skill(str(remote), name, project)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(upload_from, p1, "skill-one")
+        f2 = pool.submit(upload_from, p2, "skill-two")
+        assert f1.result() is not None
+        assert f2.result() is not None
+
+    skills, errors = list_skills(str(remote))
+    assert errors == []
+    assert set(skills) == {"skill-one", "skill-two"}

@@ -1,4 +1,4 @@
-import { Activity, Bot, ChartColumn, CircleCheck, CircleX, Eye, FolderOpen, Info, Maximize2, MessagesSquare, Minimize2, Square, SquareTerminal, X } from 'lucide-react'
+import { Activity, BookMarked, Bot, ChartColumn, CircleCheck, CircleX, Eye, FolderOpen, Info, Maximize2, MessagesSquare, Minimize2, Square, SquareTerminal, X } from 'lucide-react'
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 
 import { errorMessage, stopProcess } from '../lib/api'
@@ -9,16 +9,22 @@ import type { LiveProcesses } from '../lib/session'
 import { toast } from '../lib/toast'
 import { CopyButton } from './Markdown'
 import { FileBrowser, type FileView } from './Files'
+import { LibraryPanel } from './Library'
 import { StatsPanel } from './Stats'
 import { Empty, IconButton, Spinner, useNow } from './ui'
 
 // The terminal (xterm is about a third of the bundle) loads when its tab first opens.
 const TerminalPanel = lazy(() => import('./Terminal').then((module) => ({ default: module.TerminalPanel })))
 
-export type InspectorTab = 'files' | 'terminal' | 'stats' | 'tasks' | 'info'
+export type InspectorTab = 'files' | 'terminal' | 'library' | 'stats' | 'tasks' | 'info'
 
 export const isInspectorTab = (value: unknown): value is InspectorTab =>
-  value === 'files' || value === 'terminal' || value === 'stats' || value === 'tasks' || value === 'info'
+  value === 'files'
+  || value === 'terminal'
+  || value === 'library'
+  || value === 'stats'
+  || value === 'tasks'
+  || value === 'info'
 
 const LAST_TAB = 'ene.inspector.last'
 
@@ -35,6 +41,7 @@ export function rememberInspectorTab(tab: InspectorTab) {
 export const INSPECTOR_TABS: Array<{ id: InspectorTab; label: string; icon: typeof FolderOpen }> = [
   { id: 'files', label: 'Files', icon: FolderOpen },
   { id: 'terminal', label: 'Terminal', icon: SquareTerminal },
+  { id: 'library', label: 'Library', icon: BookMarked },
   { id: 'stats', label: 'Statistics', icon: ChartColumn },
   { id: 'tasks', label: 'Processes', icon: Activity },
   { id: 'info', label: 'Session info', icon: Info },
@@ -167,6 +174,7 @@ export function Inspector({
   onOpenFile,
   onMention,
   onAsk,
+  onCommand,
   onJumpRound,
   onOpenProcess,
 }: {
@@ -191,6 +199,8 @@ export function Inspector({
   onMention: (path: string) => void
   /** Put a prompt into the composer without sending it. */
   onAsk: (text: string) => void
+  /** Send a slash command directly to the live session. */
+  onCommand?: (command: string) => boolean
   onJumpRound: (round: RoundStats) => void
   onOpenProcess: (processId: string) => void
 }) {
@@ -234,6 +244,16 @@ export function Inspector({
           <Suspense fallback={<div className="center-pad"><Spinner /></div>}>
             <TerminalPanel sessionId={sessionId} connected={connected} openAt={terminalAt} onOpened={terminalOpened} />
           </Suspense>
+        ) : null}
+        {tab === 'library' ? (
+          <LibraryPanel
+            sessionId={sessionId}
+            connected={connected}
+            refreshKey={filesRefresh}
+            onOpenFile={(path) => onOpenFile(path)}
+            onAsk={onAsk}
+            onCommand={onCommand ?? (() => false)}
+          />
         ) : null}
         {tab === 'stats' ? (
           <StatsPanel rounds={rounds} activeRound={activeRound} active={busy} context={context} operationSince={operationSince} onJump={onJumpRound} />
