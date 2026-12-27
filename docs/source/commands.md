@@ -140,7 +140,7 @@ Input whose first word contains another `/`, such as `/data/run/ckpt`, is sent t
 | `/effort [level]` | Show or set reasoning effort using the active model's supported levels |
 | `/retry` | Drop the latest user turn, including later notification rounds, and send its prompt again; offers to revert the files it changed |
 | `/rewind` | In a terminal or the Web UI, restore conversation, tracked files, or both at an earlier user prompt; edit and branch |
-| `/fork [name]` | Fork an earlier user prompt into a new live session that starts with the selected prompt in its editor; this session keeps running and tracked files are unchanged. The Web UI opens the fork; in a terminal use `/switch` |
+| `/fork [name]` | Open a fork in the current terminal or Web UI. When idle, choose a prompt to edit; while the agent works, choose a completed reply to continue from. The original session keeps running in the same workspace. |
 | `/skills` | List installed skills; `/skills reload` to re-scan; `/skills <name>` to load one |
 | `/<skill-name> [task]` | Invoke a skill for an optional task; without one, run its declared default or ask what to do |
 | `/persona` | List personas; `/persona <name>` to switch (restarts the conversation) |

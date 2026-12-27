@@ -4,6 +4,7 @@ import io
 import types
 from pathlib import Path
 
+import pytest
 from rich.console import Console
 
 from ene.backend.sessions import SessionMixin
@@ -477,6 +478,71 @@ def test_fork_through_a_reply_keeps_its_round_and_leaves_the_editor_empty(tmp_pa
     fork = SessionStore(tmp_path / "sessions", "fork").materialize()
     assert [m.text for m in fork["messages"]][-1] == "floats handled"
     assert fork["round_id"] == 2
+
+
+def test_direct_fork_uses_only_committed_final_replies(tmp_path: Path):
+    agent, _, console = _build(tmp_path, [])
+    store = agent._session_store
+    # Complete two new rounds. Each has a visible but unfinished first reply.
+    for index in (3, 4):
+        partial = Message.assistant("truncated")
+        partial.created_at = index + 0.1
+        reply = Message.assistant("final")
+        reply.created_at = index + 0.2
+        prompt = f"new prompt {index}"
+        agent.context.messages += [Message.user(prompt), partial, reply]
+        agent._session_revision_id, _, _ = store.commit(
+            {"messages": agent.context.messages, "round_id": index, "last_round": {
+                "id": str(index), "index": index, "kind": "user",
+                "prompt": prompt, "outcome": "completed",
+            }},
+            parent_id=store.head_id, code_parent_id=None, changes=[], reason="round",
+        )
+    # The next active turn has started producing text but has not committed.
+    busy = Message.assistant("in progress")
+    busy.created_at = 5.1
+    agent.context.messages += [Message.user("busy"), busy]
+    agent.save_session = lambda *a, **kw: pytest.fail("checkpointed live context")
+    history = store.history_path.read_bytes()
+    launches = []
+    agent._fork_launcher = lambda *args, announce: launches.append((*args, announce)) or "runtime-123"
+
+    assert agent.fork_choices() == [
+        {"created_at": 4.2, "label": "Round 4: new prompt 4"},
+        {"created_at": 3.2, "label": "Round 3: new prompt 3"},
+    ]
+    for target in (busy.created_at, 4.1, 3.2001, None, True, float("nan")):
+        with pytest.raises(ValueError):
+            agent.fork_reply(target)
+    assert launches == []
+    launcher, agent._fork_launcher = agent._fork_launcher, None
+    with pytest.raises(ValueError, match="live session"):
+        agent.fork_reply(3.2)
+
+    def unavailable(*args, announce):
+        raise RuntimeError("could not start child")
+
+    agent._fork_launcher = unavailable
+    with pytest.raises(RuntimeError, match="could not start child"):
+        agent.fork_reply(3.2)
+    assert not (store.path.parent / "fork").exists()
+    agent._fork_launcher = launcher
+    assert agent.fork_reply(3.2, " alt ") == "runtime-123"
+    assert launches == [("fork", "alt", "", False)]
+    child = SessionStore(tmp_path / "sessions", "fork")
+    snapshot = child.materialize()
+    assert snapshot["round_id"] == 3
+    assert snapshot["messages"][-1].created_at == 3.2
+    assert snapshot["code_revision_id"] is None
+    assert child.fork_choices() == []  # inherited transcript has no fork targets
+    assert agent._session_id == "session" and agent._session_revision_id == store.head_id
+    assert store.history_path.read_bytes() == history
+    assert console.text == "" and console.prompts == []
+
+    child_revision = store.head_id
+    store.checkout(store.revisions[child_revision]["parentId"])
+    with pytest.raises(ValueError):
+        agent.fork_reply(4.2)  # stale picker selection after rewind
 
 
 def test_unknown_reply_changes_nothing(tmp_path: Path):

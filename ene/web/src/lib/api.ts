@@ -106,6 +106,11 @@ export const createSession = (body: NewSessionRequest) =>
   post<{ session: SessionSummary }>('/api/sessions', body, 120_000).then((data) => data.session)
 export const attachSession = (id: string) =>
   post<{ session: SessionSummary }>(`${sid(id)}/attach`, undefined, 60_000).then((data) => data.session)
+export type ForkChoice = { created_at: number; label: string }
+export const forkChoices = (id: string) =>
+  get<{ choices: ForkChoice[] }>(`${sid(id)}/fork-choices`).then((data) => data.choices)
+export const forkSession = (id: string, created_at: number, name?: string) =>
+  post<{ runtime_id: string }>(`${sid(id)}/fork`, { created_at, name }, 120_000).then((data) => data.runtime_id)
 export const listSessions = () => get<{ sessions: SessionSummary[] }>('/api/sessions').then((data) => data.sessions)
 export const reorderSessions = (ids: string[]) =>
   post<{ sessions: SessionSummary[] }>('/api/sessions/order', { ids }).then((data) => data.sessions)

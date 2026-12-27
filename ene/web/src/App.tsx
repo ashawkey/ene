@@ -41,6 +41,7 @@ export default function App() {
   // the address in the URL until the hub reports it.
   const [host, setHost] = useState(() => location.hostname || 'ene')
   const [activeId, setActiveId] = useState<string | null>(() => store.get('ene.active'))
+  const [pendingFork, setPendingFork] = useState<{ source: string; child: string } | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [unread, setUnread] = useState<Set<string>>(new Set())
   const [sidebarOpen, setSidebarOpen] = useState(false)
@@ -86,6 +87,11 @@ export default function App() {
     starredSignature.current = ''
     setStarred(update)
   }, [])
+  const legacyForkSource = useRef<string | null>(null)
+  const onLegacyFork = useCallback((source: string, local: boolean) => {
+    if (local) legacyForkSource.current = source
+    else if (legacyForkSource.current === source) legacyForkSource.current = null
+  }, [])
   const activeRef = useRef(activeId)
   activeRef.current = activeId
   // If the active session disappears (e.g. closed by /clear) right before its
@@ -113,6 +119,8 @@ export default function App() {
 
   const select = useCallback((id: string | null) => {
     fallbackFrom.current = null
+    legacyForkSource.current = null
+    setPendingFork(null)
     activeRef.current = id
     setActiveId(id)
     store.set('ene.active', id)
@@ -130,6 +138,10 @@ export default function App() {
     return () => document.removeEventListener('visibilitychange', onVisible)
   }, [markRead])
 
+  const onForked = useCallback((source: string, child: string) => {
+    if (activeRef.current === source) setPendingFork({ source, child })
+  }, [])
+
   const control = useSocket({
     enabled: auth !== false,
     url: () => `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/ws`,
@@ -138,7 +150,14 @@ export default function App() {
     onFatal: (code) => (code === 4400 ? setOriginRefused(true) : setAuth(false)),
     onMessage: (message) => {
       if (message.type === 'focus') {
-        // A session forked or cleared from the one in view opens in its place.
+        if (message.reason === 'fork') {
+          if (typeof message.id === 'string' && typeof message.source === 'string' && message.source === legacyForkSource.current) {
+            legacyForkSource.current = null
+            onForked(message.source, message.id)
+          }
+          return
+        }
+        // Clear replaces the source for everyone viewing it.
         if (
           typeof message.id === 'string'
           && typeof message.source === 'string'
@@ -193,6 +212,13 @@ export default function App() {
   })
 
   const attached = sessions.filter((session) => session.attached_by === 'web')
+
+  // The HTTP response and control-channel list can arrive in either order.
+  useEffect(() => {
+    if (pendingFork && pendingFork.source === activeId && attached.some((s) => s.id === pendingFork.child)) {
+      select(pendingFork.child)
+    }
+  }, [activeId, attached, pendingFork, select])
 
   // Keep the active pane valid as sessions come and go.
   useEffect(() => {
@@ -431,6 +457,8 @@ export default function App() {
             onToggleStar={() => toggleStar(session)}
             detaching={busyId === session.id}
             onGone={() => updateSessions((current) => current.map((item) => (item.id === session.id ? { ...item, attached_by: '' } : item)))}
+            onForked={onForked}
+            onLegacyFork={onLegacyFork}
             onQuestion={onQuestion}
             onMenu={() => setSidebarOpen(true)}
             findOpen={findOpen}

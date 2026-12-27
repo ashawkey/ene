@@ -1312,9 +1312,10 @@ def test_live_terminal_reconstructs_remote_status_bar():
     client._event({"type": "process_status", "data": {"text": "1 process"}})
     assert client.terminal.process_status == "1 process"
 
+    drafts = []
+    client.terminal.restore_draft = drafts.append
     client._event({"type": "draft_set", "data": {"text": "restored prompt"}})
-    assert client.terminal.app.current_buffer.text == "restored prompt"
-    assert client.terminal.app.current_buffer.cursor_position == len("restored prompt")
+    assert drafts == ["restored prompt"]
 
 
 def test_live_terminal_forwards_parallel_tool_call_id_and_label():
@@ -2501,6 +2502,149 @@ def test_fork_launch_inherits_session_options(monkeypatch):
         "session_forked", "session_forked",
     ]
     assert worker.events.snapshot()[0].data["runtime_id"] == "r2"
+
+
+@pytest.mark.parametrize("operation_id,command,expected", [
+    ("working", "/fork alternate", ["fork_choices", "fork_reply"]),
+    ("working", "/fork --reply 12.5 alternate", ["fork_reply"]),
+    (None, "/fork --reply 12.5 alternate", ["fork_reply"]),
+    (None, "/fork alternate", ["submit"]),
+])
+def test_terminal_fork_switches_foreground(monkeypatch, tmp_path, operation_id, command, expected):
+    client = LiveTerminal({"workspace": str(tmp_path)})
+    terminal = _Terminal()
+    terminal.set_runtime_state = lambda **_: None
+    terminal.set_status = lambda _: None
+    commands = iter([command])
+    terminal.prompt = lambda **_: next(commands)
+    client._attach = lambda: SimpleNamespace(settimeout=lambda _: None, close=lambda: None)
+    client._read_loop = client._ping_loop = lambda: None
+    sent = []
+    client._detach_from_worker = lambda: sent.append("detach")
+    terminal.clear_screen = lambda: sent.append("clear_screen")
+    client.console = SimpleNamespace(
+        system=lambda _: None, select_terminal=lambda message, labels: labels[1],
+    )
+    child = {"runtime_id": "child"}
+    monkeypatch.setattr("ene.live_terminal.resolve", {"child": child}.__getitem__)
+    monkeypatch.setattr("ene.live_terminal.TerminalInput", lambda **_: terminal)
+    monkeypatch.setattr("ene.live_terminal.patch_stdout", lambda **_: contextlib.nullcontext())
+    monkeypatch.setattr("ene.live_terminal.recv_frame", lambda _: {"session": {"operation_id": operation_id}})
+
+    def request(action):
+        sent.append(action["type"])
+        if action["type"] == "fork_choices":
+            return {"ok": True, "choices": [
+                {"created_at": ts, "label": "Same preview"} for ts in (16, 12.5)
+            ]}
+        if action["type"] == "submit":
+            assert action["text"] == command
+            client._event({"type": "session_forked", "data": {"runtime_id": "child"}})
+        else:
+            assert action == {"type": "fork_reply", "created_at": 12.5, "name": "alternate"}
+        return {"ok": True, **child}
+
+    client._request = request
+    assert client.run() == ("switch", "")
+    assert client.switch_record is child
+    assert sent == [*expected, "detach", "clear_screen"]
+    assert client._can_submit_while_pending(command)
+
+
+def test_cancelled_or_empty_local_fork_picker_keeps_parent():
+    client = LiveTerminal({})
+    seen = []
+    client.console = SimpleNamespace(system=lambda _: None, select_terminal=lambda *_: None)
+    for choices in ([], [{"label": "answer", "created_at": 12.5}]):
+        def request(action):
+            seen.append(action)
+            return {"ok": True, "choices": choices}
+        client._request = request
+        client._fork_completed("")
+    assert seen == [{"type": "fork_choices"}] * 2
+    assert client.fork_runtime_id is None
+
+
+def test_attached_fork_actions_are_scoped_and_never_submit(monkeypatch):
+    worker = Worker.__new__(Worker)
+    worker.stop_event = threading.Event()
+    worker.events = EventHub()
+    worker._status = lambda: {"operation_id": "parent-op"}
+    choices = [{"created_at": 12.5, "label": "first answer"}]
+    worker.record = {"workspace": "/work"}
+    worker.agent = SimpleNamespace(
+        fork_choices=lambda: choices, model_alias="fast", reasoning_effort="low",
+    )
+
+    def fork_reply(created_at, name):
+        if created_at != 12.5:
+            raise ValueError("stale reply")
+        assert name == "child name"
+        return worker._launch_fork("child-conversation", name, "", announce=False)
+
+    worker.agent.fork_reply = fork_reply
+    monkeypatch.setattr(live_worker, "start_session", lambda **kwargs: {"runtime_id": "child-id"})
+    left, right = socket.socketpair()
+    with left, right:
+        left.settimeout(2)
+        serving = threading.Thread(target=worker._serve_terminal, args=(right,))
+        serving.start()
+        try:
+            assert live.recv_frame(left)["session"]["operation_id"] == "parent-op"
+            for i, (action, result) in enumerate([
+                ({"type": "fork_choices"}, {"ok": True, "choices": choices}),
+                ({"type": "fork_reply", "created_at": True}, {"ok": False, "error": "Invalid fork target or name."}),
+                ({"type": "fork_reply", "created_at": 99}, {"ok": False, "error": "stale reply"}),
+                ({"type": "fork_reply", "created_at": 12.5, "name": "child name"}, {"ok": True, "runtime_id": "child-id"}),
+            ]):
+                live.send_frame(left, {**action, "request_id": str(i)})
+                assert live.recv_frame(left) == {"type": "action_result", "request_id": str(i), **result}
+            assert not worker.events.snapshot()
+        finally:
+            live.send_frame(left, {"type": "detach"})
+            serving.join(timeout=2)
+
+
+def test_fork_in_flight_rejects_duplicate_and_discards_result_after_disconnect():
+    worker = Worker.__new__(Worker)
+    worker.events = EventHub()
+    worker.stop_event = threading.Event()
+    worker._status = lambda: {}
+    started, release = threading.Event(), threading.Event()
+    launches = []
+
+    def fork_reply(at, name):
+        launches.append(threading.current_thread())
+        started.set()
+        assert release.wait(5)
+        return "child-id"
+
+    worker.agent = SimpleNamespace(fork_reply=fork_reply)
+    left, right = socket.socketpair()
+    with left, right:
+        left.settimeout(2)
+        serving = threading.Thread(target=worker._serve_terminal, args=(right,))
+        serving.start()
+        try:
+            live.recv_frame(left)
+            action = {"type": "fork_reply", "created_at": 12.5}
+            live.send_frame(left, {**action, "request_id": "first"})
+            assert started.wait(2)
+            live.send_frame(left, {**action, "request_id": "second"})
+            assert live.recv_frame(left) == {
+                "type": "action_result", "request_id": "second", "ok": False,
+                "error": "A fork is already in progress.",
+            }
+            left.shutdown(socket.SHUT_WR)
+            serving.join(2)
+            assert not serving.is_alive()  # no wait for child startup to release the slot
+        finally:
+            release.set()
+            for launch in launches:
+                launch.join(2)
+        assert len(launches) == 1 and not launches[0].is_alive()
+        right.shutdown(socket.SHUT_WR)
+        assert left.recv(1) == b""  # no late action_result
 
 
 def test_live_worker_reports_an_open_choice_question_as_input_state():

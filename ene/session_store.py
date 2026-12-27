@@ -6,6 +6,7 @@ import copy
 import difflib
 import hashlib
 import json
+import math
 import os
 import re
 import stat
@@ -825,6 +826,70 @@ class SessionStore:
             if message is not None and (message.is_user_input or message.is_inbox):
                 return message
         return None
+
+    def _completed_reply_targets(self) -> dict[float, tuple[str, str]]:
+        """Verified final replies on the committed branch, newest round first.
+
+        Caller holds the writer lock. Unlike the interactive reply lookup,
+        these timestamps are exact selectors, not approximate display times.
+        Require a successful outcome when recorded. In pre-stats histories,
+        a new, timestamped final text in a 'round' revision is the best witness.
+        """
+        targets: dict[float, tuple[str, str]] = {}
+        ambiguous: set[float] = set()
+        if self.head_id is None:
+            return targets
+        for rid in self.revision_ancestors(self.head_id):
+            revision = self.revisions[rid]
+            if revision["reason"] != "round" or not revision["messageIds"]:
+                continue
+            state = revision["state"]
+            stats = state.get("last_round")
+            index = state.get("round_id")
+            if "last_round" in state and (
+                not isinstance(stats, dict) or stats.get("index") != index
+                or stats.get("outcome") != "completed" or stats.get("cancelled")
+            ):
+                continue
+            mid = revision["messageIds"][-1]
+            reply = self.messages[mid]
+            ts = reply.created_at
+            if (
+                not reply.is_assistant or reply.tool_calls or not reply.text.strip()
+                or type(ts) not in (int, float) or not 0 < ts < math.inf
+            ):
+                continue
+            # /continue reuses the round number. The new message, not a change
+            # of round number, distinguishes its answer from an inherited tail.
+            parent = self.revisions.get(revision["parentId"])
+            if parent and mid in parent["messageIds"]:
+                continue
+            if ts in targets:
+                ambiguous.add(ts)
+            prompt = stats.get("prompt") if stats else self.revision_prompt(rid)
+            preview = " ".join((prompt or reply.text).split())[:100]
+            targets[float(ts)] = (rid, f"Round {index}: {preview}")
+        for ts in ambiguous:
+            targets.pop(ts)
+        return targets
+
+    def fork_choices(self) -> list[dict[str, float | str]]:
+        """External picker data, in reverse branch order (not wall-clock order)."""
+        with self.lock:
+            return [
+                {"created_at": ts, "label": label}
+                for ts, (_, label) in self._completed_reply_targets().items()
+            ]
+
+    def fork_snapshot(self, created_at: float) -> dict[str, Any]:
+        """Resolve and materialize against one committed head, not live context."""
+        if type(created_at) not in (int, float) or not 0 < created_at < math.inf:
+            raise ValueError("Expected a positive, finite reply timestamp")
+        with self.lock:
+            target = self._completed_reply_targets().get(created_at)
+            if target is None:
+                raise ValueError("That reply is not a completed round on this branch")
+            return self.materialize(target[0])
 
     def reply_round(self, created_at: float, revision_id: str | None = None) -> str | None:
         """Round revision on *revision_id*'s branch that ended with the reply created at *created_at*.

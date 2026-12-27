@@ -98,6 +98,7 @@ export const Timeline = memo(function Timeline({
   onFindStatus,
   onOpenFile,
   onTurn,
+  forkTimes,
   onLoadOlder,
   memoryKey,
 }: {
@@ -117,6 +118,7 @@ export const Timeline = memo(function Timeline({
   onOpenFile: (path: string) => void
   /** Run a turn command on a reply; omitted when the commands are unavailable. */
   onTurn?: (action: TurnAction, at: number) => void
+  forkTimes?: ReadonlySet<number>
   /** Request the page of history before the oldest loaded item. */
   onLoadOlder?: () => void
 }) {
@@ -407,13 +409,14 @@ export const Timeline = memo(function Timeline({
   })
   useEffect(() => { onFindStatus?.(status) }, [status, onFindStatus])
 
-  // Turn commands act on settled conversation, not on a round in flight.
-  const turn = live ? undefined : onTurn
+  const startSeq = view.activeRound?.start_seq || view.roundStartSeq
   const shell = shellLanguageForWorkspace(view.info.workspace || workspace)
   const renderItem = useCallback((item: TimelineItem, isLive: boolean, round?: RoundStats) => {
     switch (item.kind) {
       case 'user': return <UserMessage item={item} />
-      case 'assistant': return <AssistantMessage item={item} round={round} onTurn={turn} />
+      case 'assistant': return <AssistantMessage item={item} round={round} forkOnly={live}
+        canFork={item.at != null && forkTimes?.has(item.at)}
+        onTurn={live && startSeq && item.seq >= startSeq ? undefined : onTurn} />
       case 'thinking': return <Thinking item={item} />
       case 'tool': return <ToolCall item={item} live={isLive} shell={shell} onOpenFile={onOpenFile} />
       case 'diff': return <DiffCard diff={item} onOpenFile={onOpenFile} />
@@ -422,7 +425,7 @@ export const Timeline = memo(function Timeline({
       case 'notice': return <Notice item={item} />
       case 'round': return <div className="reply-foot"><RoundChip round={item.round} /></div>
     }
-  }, [onOpenFile, shell, turn])
+  }, [onOpenFile, shell, onTurn, live, startSeq, forkTimes])
 
   const mark = (key: string) => (currentKey === key ? 'current' : '')
 

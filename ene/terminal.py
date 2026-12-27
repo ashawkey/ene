@@ -9,6 +9,7 @@ import subprocess
 import threading
 import time
 import unicodedata
+from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncGenerator, Callable, Iterable
@@ -598,6 +599,7 @@ class TerminalInput:
         self._prompt_label = prompt_label
         self._system_message = system_message
         self._persistent = persistent
+        self._editor_drafts: deque[str] = deque(maxlen=1)
         self._last_ctrl_c = 0.0  # timestamp of last Ctrl+C on an empty buffer
         self._busy = False
         self._status: list[tuple[str, str]] = []
@@ -1092,6 +1094,20 @@ class TerminalInput:
         if app.is_running:
             app.invalidate()
 
+    def restore_draft(self, text: str) -> None:
+        """Restore on the editor thread, even if replay precedes the first prompt."""
+        self._editor_drafts.append(text)
+        loop = self.app.loop
+        if loop is not None and self.app.is_running:
+            loop.call_soon_threadsafe(self._apply_draft)
+
+    def _apply_draft(self) -> None:
+        if self._editor_drafts:
+            text = self._editor_drafts.pop()
+            buffer = self._session.default_buffer
+            buffer.text = text
+            buffer.cursor_position = len(text)
+
     def prompt(
         self,
         default: str = "",
@@ -1104,9 +1120,12 @@ class TerminalInput:
             KeyboardInterrupt: When the user presses Ctrl+C.
             EOFError: When the user presses Ctrl+D (end of input).
         """
-        return self._session.prompt(
-            self._message, default=default, pre_run=pre_run
-        )
+        def on_open() -> None:
+            self._apply_draft()
+            if pre_run is not None:
+                pre_run()
+
+        return self._session.prompt(self._message, default=default, pre_run=on_open)
 
     async def prompt_async(self, default: str = "") -> str:
         """Read input without moving prompt_toolkit off the main thread."""

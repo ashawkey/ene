@@ -1,7 +1,9 @@
 import { CaseSensitive, ChevronDown, ChevronUp, Folder, GitBranch, History, PanelLeft, Pencil, PanelRightClose, PanelRightOpen, RefreshCw, Regex, Search, Star, Unlink, WholeWord, X } from 'lucide-react'
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 
-import { gitBranch } from '../lib/api'
+import { errorMessage, forkChoices, forkSession, gitBranch } from '../lib/api'
+import { toast } from '../lib/toast'
+import { ForkPicker } from './ForkPicker'
 import { basename, sessionTitle, compactNumber, percent } from '../lib/format'
 import type { GitBranch as GitBranchInfo, ProcessActivity, RoundStats, SessionSummary } from '../lib/protocol'
 import { encodeChoiceAnswer } from '../lib/protocol'
@@ -23,7 +25,7 @@ import { ResizeHandle } from './ResizeHandle'
 import { Timeline } from './Timeline'
 import { SessionIdContext } from './Markdown'
 import { OpenProcessContext } from './TimelineItems'
-import { ContextRing, IconButton, LinkBanner, LinkDot, StateIcon } from './ui'
+import { ContextRing, IconButton, LinkBanner, LinkDot, LoadingHint, StateIcon } from './ui'
 import { NO_AUTOFILL } from '../lib/noAutofill'
 import { MOD_KEY } from '../lib/platform'
 
@@ -52,6 +54,8 @@ export function SessionPane({
   onToggleStar,
   detaching,
   onGone,
+  onForked,
+  onLegacyFork,
   onQuestion,
   onMenu,
   findOpen,
@@ -67,12 +71,14 @@ export function SessionPane({
   onToggleStar?: () => void
   detaching: boolean
   onGone: () => void
+  onForked: (source: string, child: string) => void
+  onLegacyFork: (source: string, local: boolean) => void
   onQuestion: () => void
   onMenu: () => void
   findOpen: boolean
   onFindOpen: (open: boolean) => void
 }) {
-  const session = useSession(summary.id, onGone, active, onQuestion)
+  const session = useSession(summary.id, onGone, active, onQuestion, onLegacyFork)
   const { view } = session
   const connected = session.status === 'open'
   const timeline = useRef<TimelineHandle | null>(null)
@@ -123,13 +129,42 @@ export function SessionPane({
   // An open agent question that accepts typed answers takes the composer's
   // message as its answer; commands still go to the session.
   const answering = view.prompt?.kind === 'choice' && view.prompt.allow_other === true
+  // Reply forks bypass the worker's queue, even during a round.
+  const [forkName, setForkName] = useState<string | null>(null)
+  const [forking, setForking] = useState(false)
+  const fork = useCallback((at: number, name?: string) => {
+    if (forking) return false
+    setForking(true)
+    setForkName(null)
+    forkSession(summary.id, at, name || undefined)
+      .then((child) => onForked(summary.id, child))
+      .catch((exc) => toast(errorMessage(exc)))
+      .finally(() => setForking(false))
+    return true
+  }, [summary.id, onForked, forking])
   const submit = useCallback((text: string): boolean => {
     const trimmed = text.trim()
+    const match = /^\/fork(?:\s+([\s\S]+))?$/i.exec(trimmed)
+    if (match) {
+      const args = match[1] ?? ''
+      if (/^--reply(?:\s|$)/.test(args)) {
+        const target = /^--reply\s+(\S+)(?:\s+([\s\S]+))?$/.exec(args)
+        if (!target || !Number.isFinite(Number(target[1]))) {
+          toast('Usage: /fork [--reply <time>] [name]')
+          return false
+        }
+        return fork(Number(target[1]), target[2])
+      }
+      if (!busy) return session.submit(text) // Keep the worker's editable prompt-boundary fork.
+      if (forking) return false
+      setForkName(args)
+      return true
+    }
     if (answering && trimmed && !trimmed.startsWith('/') && !trimmed.startsWith('!')) {
       return session.answer(encodeChoiceAnswer([], trimmed))
     }
     return session.submit(text)
-  }, [answering, session.answer, session.submit])
+  }, [answering, busy, fork, forking, session.answer, session.submit])
   const fraction = contextFraction(view.context)
 
   useEffect(() => {
@@ -148,6 +183,19 @@ export function SessionPane({
   // written files).
   const filesRefresh = roundsVersion(view.rounds)
 
+  // The transcript can include inherited, interim or failed replies. Only the
+  // worker knows which timestamps correspond to committed branch revisions.
+  const [forkTimes, setForkTimes] = useState<Set<number>>()
+  useEffect(() => {
+    setForkTimes(undefined)
+    if (!active || !connected) return
+    let current = true
+    forkChoices(summary.id).then((choices) => {
+      if (current) setForkTimes(new Set(choices.map((choice) => choice.created_at)))
+    }).catch(() => { /* No verified fork points on a failed lookup. */ })
+    return () => { current = false }
+  }, [active, connected, summary.id, summary.conversation_id, summary.state, view.streamKey, view.timelineResetSeq, filesRefresh, busy])
+
   // The agent may switch branches, so re-check after each round as well.
   const [branch, setBranch] = useState<GitBranchInfo | null>(null)
   const [branchRefresh, setBranchRefresh] = useState(0)
@@ -165,7 +213,10 @@ export function SessionPane({
 
   const openStats = useCallback(() => onInspector('stats'), [onInspector])
   const { command } = session
-  const runTurn = useCallback((action: TurnAction, at: number) => { command(`/${action} --reply ${at}`) }, [command])
+  const runTurn = useCallback((action: TurnAction, at: number) => {
+    if (action === 'fork') fork(at)
+    else command(`/${action} --reply ${at}`)
+  }, [command, fork])
   const jumpRound = useCallback((round: RoundStats) => {
     timeline.current?.scrollToRound(round)
     if (window.matchMedia?.('(max-width: 1100px)').matches) onInspector(null)
@@ -331,13 +382,18 @@ export function SessionPane({
           findStep={findStep}
           onFindStatus={setFindStatus}
           onOpenFile={openFile}
+          forkTimes={active && connected ? forkTimes : undefined}
           onTurn={connected ? runTurn : undefined}
           onLoadOlder={session.loadOlder}
         />
         </OpenProcessContext.Provider>
 
+        {active && forkName !== null && (
+          <ForkPicker sessionId={summary.id} onPick={(at) => fork(at, forkName)} onClose={() => setForkName(null)} />
+        )}
         <div className="dock">
           {active ? <LinkBanner status={session.status} onRetry={() => session.retry()} /> : null}
+          {forking && <LoadingHint>Starting forked session…</LoadingHint>}
           <PlanCard plan={view.plan} collapsed={view.prompt !== null} />
           {view.prompt ? (
             <PromptSheet prompt={view.prompt} active={active} connected={connected} onAnswer={session.answer} onCancel={session.dismissPrompt} />

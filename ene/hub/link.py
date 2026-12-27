@@ -21,6 +21,7 @@ from typing import Any, Callable
 
 from ene.live import (
     REQUEST_TIMEOUT,
+    START_TIMEOUT,
     TERMINAL_PING_INTERVAL,
     LiveError,
     connect,
@@ -134,7 +135,8 @@ class WorkerLink:
             self._action_waiters[request_id] = (done, response)
         try:
             self.send({**message, "request_id": request_id})
-            if not done.wait(REQUEST_TIMEOUT):
+            timeout = REQUEST_TIMEOUT + START_TIMEOUT if message.get("type") == "fork_reply" else REQUEST_TIMEOUT
+            if not done.wait(timeout):
                 raise LiveError("Live-session action timed out")
             return response
         finally:

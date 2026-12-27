@@ -423,6 +423,7 @@ export function Composer({
 
   const hasText = draft.trim().length > 0 || attached.some((item) => item.state === 'done')
   const showStop = busy && !hasText
+  const queue = busy && !/^\/fork(?:\s|$)/i.test(draft.trimStart())
 
   return (
     <div className="composer-dock">
@@ -556,8 +557,8 @@ export function Composer({
             <IconButton icon={Square} label="Stop (Esc)" tone="danger" className="send" disabled={!connected} onClick={onCancel} />
           ) : (
             <IconButton
-              icon={busy ? ListPlus : ArrowUp}
-              label={attaching ? 'Uploading attachments…' : busy ? 'Queue message' : 'Send (Enter)'}
+              icon={queue ? ListPlus : ArrowUp}
+              label={attaching ? 'Uploading attachments…' : queue ? 'Queue message' : 'Send (Enter)'}
               tone="accent"
               className="send"
               busy={attaching}

@@ -79,6 +79,108 @@ afterEach(() => {
 })
 
 describe('App', () => {
+  it.each([false, true])('forks from a busy composer choice (child listed before response: %s)', async (listedFirst) => {
+    const fetch = vi.fn(async (path: string, _init?: RequestInit) => Response.json(
+      path.endsWith('/fork-choices') ? { choices: [{ created_at: 12.5, label: 'First reply' }] }
+        : path.endsWith('/fork') ? { runtime_id: 'child' } : {},
+    ))
+    vi.stubGlobal('fetch', fetch)
+    const sent = vi.spyOn(FakeSocket.prototype, 'send')
+    signIn('working')
+    const pane = FakeSocket.all.find((socket) => socket.url.includes('session=s1'))!
+    act(() => {
+      pane.open()
+      pane.push({ type: 'pong' })
+      pane.push({ type: 'operation_start', seq: 1, data: { id: 'op' } })
+    })
+    const showChild = () => control().push({ type: 'sessions', sessions: [session('working'),
+      { ...session('idle'), id: 'child', name: 'New branch' },
+    ] })
+    fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: '/fork New branch' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send (Enter)' }))
+    const option = await screen.findByRole('button', { name: 'First reply' })
+    expect(fetch).toHaveBeenCalledWith('/api/sessions/s1/fork-choices', expect.anything())
+    // Control list before or after the request completes: only the HTTP
+    // response authorizes selecting the new pane in this browser.
+    if (listedFirst) act(showChild)
+    expect(document.title).toMatch(/^one ·/)
+    await act(async () => { fireEvent.click(option) })
+    expect(fetch).toHaveBeenCalledWith('/api/sessions/s1/fork', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ created_at: 12.5, name: 'New branch' }),
+      headers: expect.objectContaining({ 'x-csrf-token': 'c' }),
+    }))
+    if (!listedFirst) await act(async () => { showChild() })
+    expect(document.title).toMatch(/^New branch ·/)
+    expect(sent).not.toHaveBeenCalled()
+  })
+
+  it.each(['local', 'remote', 'cancelled'])('only follows the local idle prompt fork (%s)', async (origin) => {
+    const sent = vi.spyOn(FakeSocket.prototype, 'send')
+    signIn('idle')
+    const pane = FakeSocket.all.find((socket) => socket.url.includes('session=s1'))!
+    await act(async () => { pane.open(); pane.push({ type: 'pong' }) })
+    const text = '/fork Editable branch'
+    fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: text } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send (Enter)' }))
+    const submit = JSON.parse(String(sent.mock.calls.at(-1)?.at(0)))
+    expect(submit).toMatchObject({ type: 'submit', text })
+    await act(async () => {
+      pane.push({ type: 'pending_set', seq: 1, data: { id: 'sub', action_id: origin === 'remote' ? 'other' : submit.action_id, text } })
+      pane.push({ type: 'user_message', seq: 2, data: { text, source: 'web', submission_id: 'sub' } })
+      if (origin === 'cancelled') pane.push({ type: 'prompt_resolved', seq: 3, data: { id: 'q', answer: null } })
+      control().push({ type: 'sessions', sessions: [session('idle'), { ...session('idle'), id: 'child', name: 'Editable branch' }] })
+      control().push({ type: 'focus', reason: 'fork', source: 's1', id: 'child' })
+    })
+    expect(document.title).toBe(`${origin === 'local' ? 'Editable branch' : 'one'} · box`)
+  })
+
+  it('ignores an older choices response after a round completes', async () => {
+    const requests: Array<(response: Response) => void> = []
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => { requests.push(resolve) })))
+    signIn()
+    const pane = FakeSocket.all.find((socket) => socket.url.includes('session=s1'))!
+    await act(async () => {
+      pane.open()
+      pane.push({ type: 'assistant_message', seq: 1, data: { text: 'inherited', created_at: 10 } })
+      pane.push({ type: 'operation_start', seq: 2, data: { id: 'op' } })
+      pane.push({ type: 'assistant_message', seq: 3, data: { text: 'committed', created_at: 20 } })
+    })
+    const button = () => screen.queryByRole('button', { name: /^Fork the conversation/ })
+    expect(button()).toBeNull()
+    act(() => pane.push({ type: 'operation_end', seq: 4, data: { id: 'op' } }))
+    expect(requests).toHaveLength(2)
+    await act(async () => { requests[1](Response.json({ choices: [{ created_at: 20, label: 'done' }] })) })
+    await act(async () => { requests[0](Response.json({ choices: [{ created_at: 10, label: 'stale' }] })) })
+    expect(button()?.closest('.assistant')).toHaveTextContent('committed')
+  })
+
+  it('does not steal focus if the requester switches sessions during a reply fork', async () => {
+    let finish!: (response: Response) => void
+    const fetch = vi.fn((path: string) => path.endsWith('/fork-choices')
+      ? Promise.resolve(Response.json({ choices: [{ created_at: 12.5, label: 'done' }] }))
+      : new Promise<Response>((resolve) => { finish = resolve }))
+    vi.stubGlobal('fetch', fetch)
+    signIn()
+    const source = session('working')
+    const other = { ...session('idle'), id: 'other', name: 'Other session' }
+    const child = { ...session('idle'), id: 'child', name: 'Forked session' }
+    const pane = FakeSocket.all.find((socket) => socket.url.includes('session=s1'))!
+    await act(async () => {
+      control().push({ type: 'sessions', sessions: [source, other] })
+      pane.open()
+      pane.push({ type: 'assistant_message', seq: 1, data: { text: 'done', created_at: 12.5 } })
+      pane.push({ type: 'operation_start', seq: 2, data: { id: 'op' } })
+    })
+    fireEvent.click(screen.getByRole('button', { name: /^Fork the conversation/ }))
+    expect(fetch).toHaveBeenCalledWith('/api/sessions/s1/fork', expect.objectContaining({ body: '{"created_at":12.5}' }))
+    fireEvent.click(screen.getByRole('button', { name: /Other session/ }))
+    await act(async () => {
+      finish(Response.json({ runtime_id: 'child' }))
+      control().push({ type: 'sessions', sessions: [source, other, child] })
+    })
+    expect(document.title).toMatch(/^Other session ·/)
+  })
+
   it('refreshes the branch chip on demand and keeps it available after a failed request', async () => {
     const branch = vi.mocked(gitBranch)
     branch.mockResolvedValueOnce({ git: true, branch: 'main', detached: false })

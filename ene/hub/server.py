@@ -1404,7 +1404,7 @@ class Hub:
             except LiveError as exc:
                 self._log(f"could not open fork {runtime_id[:8]}: {exc}")
                 return
-            self._control.publish("session_focus", id=runtime_id, source=source_id)
+            self._control.publish("session_focus", id=runtime_id, source=source_id, reason="fork")
             self._notify_control()
             self.warm_path_index(session)
 
@@ -2119,7 +2119,7 @@ class Hub:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             return {"session": self._summary_with_starred(session.summary())}
 
-        # -- managed processes of an attached session -----------------------
+        # -- forks and managed processes of an attached session -------------
 
         def attached_link(session_id: str) -> WorkerLink:
             session = self.get_session(session_id)
@@ -2127,6 +2127,43 @@ class Hub:
             if link is None:
                 raise HTTPException(status_code=409, detail="The session is not attached.")
             return link
+
+        async def fork_action(session_id: str, message: dict) -> dict:
+            link = attached_link(session_id)
+            try:
+                result = await asyncio.get_running_loop().run_in_executor(
+                    self._action_executor, link.request, message
+                )
+            except LiveError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            if not result.get("ok"):
+                raise HTTPException(status_code=409, detail=result.get("error") or "Fork failed.")
+            return result
+
+        @app.get("/api/sessions/{session_id}/fork-choices")
+        async def fork_choices(session_id: str, request: Request):
+            require_login(request)
+            result = await fork_action(session_id, {"type": "fork_choices"})
+            return {"choices": result["choices"]}
+
+        @app.post("/api/sessions/{session_id}/fork")
+        async def fork_reply(session_id: str, request: Request):
+            require_csrf(request)
+            body = await read_json_body(request, MAX_BODY_BYTES)
+            created_at, name = body.get("created_at"), body.get("name", "")
+            if (type(created_at) not in (float, int) or not 0 < created_at < math.inf
+                    or not isinstance(name, str)):
+                raise HTTPException(status_code=400, detail="Invalid fork target or name.")
+            result = await fork_action(session_id, {
+                "type": "fork_reply", "created_at": created_at, "name": name.strip(),
+            })
+            runtime_id = result["runtime_id"]
+            try:
+                session = await asyncio.to_thread(self.attach_session, runtime_id)
+            except LiveError as exc:
+                raise HTTPException(status_code=409, detail=f"Fork {runtime_id} created but not opened: {exc}") from exc
+            await asyncio.to_thread(self.warm_path_index, session)
+            return {"runtime_id": runtime_id}
 
         @app.get("/api/sessions/{session_id}/processes/{process_id}/output")
         async def process_output(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import queue
 import selectors
@@ -558,7 +559,9 @@ class Worker:
         self._publish_session_name(name)
         return name
 
-    def _launch_fork(self, conversation_id: str, name: str, draft: str) -> str:
+    def _launch_fork(
+        self, conversation_id: str, name: str, draft: str, *, announce: bool = True,
+    ) -> str:
         """Start a saved fork as a separate live session; return its handle.
 
         The new worker inherits this session's launch options, current model,
@@ -581,6 +584,8 @@ class Worker:
             name=name, workspace=self.record["workspace"], options=options
         )
         runtime_id = str(record["runtime_id"])
+        if not announce:
+            return runtime_id
         self.events.publish(
             "session_forked",
             runtime_id=runtime_id,
@@ -702,6 +707,24 @@ class Worker:
             except OSError:
                 pass
 
+    def _fork_action(self, action: dict[str, Any]) -> dict[str, Any]:
+        agent = self.agent
+        if agent is None:
+            return {"ok": False, "error": "The session is not ready."}
+        try:
+            if action["type"] == "fork_choices":
+                return {"ok": True, "choices": agent.fork_choices()}
+            created_at = action.get("created_at")
+            name = action.get("name", "")
+            if (type(created_at) not in (int, float) or not 0 < created_at < math.inf
+                    or not isinstance(name, str)):
+                raise ValueError("Invalid fork target or name.")
+            runtime_id = agent.fork_reply(created_at, name.strip())
+            return {"ok": True, "runtime_id": runtime_id}
+        except Exception as exc:
+            # Snapshot and child startup errors belong only to this request.
+            return {"ok": False, "error": str(exc)}
+
     def _read_process(self, action: dict[str, Any]) -> dict[str, Any]:
         """Read a bounded range of a managed process's log or event file."""
         agent = getattr(self, "agent", None)
@@ -777,6 +800,24 @@ class Worker:
         def send(message: dict[str, Any]) -> None:
             with send_lock:
                 send_frame(sock, message)
+
+        fork_in_flight = False  # guarded by send_lock
+
+        def launch_fork(action: dict[str, Any]) -> None:
+            nonlocal fork_in_flight
+            result = self._fork_action(action)
+            with send_lock:
+                fork_in_flight = False
+                # A detached caller leaves a successfully started child running.
+                # Never deliver its result to a subsequent attachment.
+                if not stopped.is_set():
+                    try:
+                        send_frame(sock, {
+                            "type": "action_result", "request_id": action.get("request_id"),
+                            **result,
+                        })
+                    except OSError:
+                        stopped.set()
 
         def enqueue(event: AgentEvent) -> None:
             if stopped.is_set():
@@ -932,6 +973,23 @@ class Worker:
                     self.prompts.cancel(str(action.get("id", "")), source=source)
                 elif kind == "cancel":
                     self.cancellation.cancel(action.get("operation_id"))
+                elif kind == "fork_reply":
+                    with send_lock:
+                        if fork_in_flight:
+                            send_frame(sock, {
+                                "type": "action_result", "request_id": action.get("request_id"),
+                                "ok": False, "error": "A fork is already in progress.",
+                            })
+                            continue
+                        fork_in_flight = True
+                    threading.Thread(
+                        target=launch_fork, args=(action,), name="ene-live-fork", daemon=True,
+                    ).start()
+                elif kind == "fork_choices":
+                    send({
+                        "type": "action_result", "request_id": action.get("request_id"),
+                        **self._fork_action(action),
+                    })
                 elif kind == "process_read":
                     send({
                         "type": "action_result",

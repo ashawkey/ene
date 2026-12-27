@@ -28,7 +28,8 @@ const BATCHED = new Set<string>(['assistant_delta', 'thinking_delta', 'thinking_
  * agent before the drop is not delivered twice. A rejection puts the text back
  * into the composer instead of losing it.
  */
-export function useSession(sessionId: string, onGone: () => void, visible = true, onQuestion?: () => void) {
+export function useSession(sessionId: string, onGone: () => void, visible = true, onQuestion?: () => void,
+  onLegacyFork?: (source: string, local: boolean) => void) {
   const [view, setView] = useState<SessionView>(initialView)
   const viewRef = useRef(view)
   const [draft, setDraftState] = useState(() => store.get(draftKey(sessionId)) ?? '')
@@ -66,6 +67,7 @@ export function useSession(sessionId: string, onGone: () => void, visible = true
   // Texts of acknowledged submits, kept briefly: the worker's rejection event
   // can arrive after the hub's acknowledgement.
   const rejectedTexts = useRef(new Map<string, string>())
+  const localSubmission = useRef<string | null>(null)
 
 
   const handleSignals = useCallback((signals: Signal[]) => {
@@ -163,6 +165,18 @@ export function useSession(sessionId: string, onGone: () => void, visible = true
     }
     const [next, signals] = reduce(viewRef.current, message)
     if (next !== viewRef.current) {
+      // The worker echoes the submit's action_id on pending_set, then its own
+      // submission_id on user_message. Match the command that actually ran,
+      // not just a tab that tried (and perhaps failed) to submit /fork.
+      const data = message.data
+      if (message.type === 'pending_set' && typeof data?.action_id === 'string' && typeof data.id === 'string'
+          && rejectedTexts.current.has(data.action_id)) localSubmission.current = data.id
+      if (message.type === 'user_message' && typeof data?.text === 'string' && /^\/fork(?:\s|$)/i.test(data.text.trimStart())) {
+        onLegacyFork?.(sessionId, visibleRef.current && typeof data.submission_id === 'string' && data.submission_id === localSubmission.current)
+        localSubmission.current = null
+      } else if (message.type === 'prompt_resolved' && data?.answer === null) {
+        onLegacyFork?.(sessionId, false)
+      }
       const newQuestion = message.type === 'prompt_open' && typeof message.seq === 'number' &&
         message.seq > replayThrough.current && next.prompt && next.prompt.id !== viewRef.current.prompt?.id
       viewRef.current = next
@@ -178,7 +192,7 @@ export function useSession(sessionId: string, onGone: () => void, visible = true
       }
     }
     if (signals.length) handleSignals(signals)
-  }, [commit, handleSignals, onQuestion])
+  }, [commit, handleSignals, onQuestion, onLegacyFork, sessionId])
 
   const socket = useSocket({
     url: () => {

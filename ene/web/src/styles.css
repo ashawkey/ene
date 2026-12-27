@@ -1262,6 +1262,7 @@ button.step-head:hover { background: var(--hover); }
 .modal-head { display: flex; align-items: center; gap: 10px; padding: 16px 14px 6px 20px; }
 .modal-head h2 { margin: 0; font-size: 17px; letter-spacing: -0.01em; }
 .modal form { padding-bottom: 16px; }
+.fork-points { padding: 0 20px 20px; overflow-wrap: anywhere; }
 .field { display: flex; flex-direction: column; gap: 5px; padding: 8px 20px 0; min-width: 0; }
 .field-label { display: flex; align-items: center; gap: 6px; color: var(--text-2); font-size: 12px; font-weight: 600; }
 .field-note { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; color: var(--text-3); font-weight: 400; }

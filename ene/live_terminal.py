@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import shlex
 import socket
 import threading
@@ -18,11 +19,13 @@ from prompt_toolkit.patch_stdout import patch_stdout
 from ene.live import (
     ATTACH_WAIT_TIMEOUT,
     REQUEST_TIMEOUT,
+    START_TIMEOUT,
     TERMINAL_PING_INTERVAL,
     LiveBusyError,
     LiveError,
     connect,
     recv_frame,
+    resolve,
     send_frame,
 )
 from ene.plan import normalize_plan
@@ -39,6 +42,7 @@ LOCAL_COMMANDS = {
     "switch": "Detach and choose another live session",
     "new": "Detach and start a new live session (/new [name])",
     "clear": "Close the current session and start a new unnamed live session",
+    "fork": "Fork at an earlier prompt or completed reply and switch to the new session",
 }
 
 
@@ -65,6 +69,8 @@ class LiveTerminal:
         self.new_session = new_session
         self.switch_record: dict[str, Any] | None = None
         self.new_record: dict[str, Any] | None = None
+        self.follow_command_fork = False
+        self.fork_runtime_id: str | None = None
         self.console = AgentConsole()
         self.sock: socket.socket | None = None
         self.send_lock = threading.Lock()
@@ -114,7 +120,10 @@ class LiveTerminal:
             self.action_waiters[request_id] = (done, response)
         try:
             self._send({**message, "request_id": request_id})
-            if not done.wait(REQUEST_TIMEOUT):
+            timeout = REQUEST_TIMEOUT
+            if message.get("type") == "fork_reply":
+                timeout += START_TIMEOUT
+            if not done.wait(timeout):
                 raise LiveError("Live-session action timed out")
             return response
         finally:
@@ -237,6 +246,16 @@ class LiveTerminal:
                 draft = ""
                 while not self.stopped.is_set():
                     self.terminal.set_busy(self.operation_id is not None)
+                    if self.fork_runtime_id is not None:
+                        runtime_id, self.fork_runtime_id = self.fork_runtime_id, None
+                        try:
+                            self.switch_record = resolve(runtime_id)
+                        except LiveError as exc:
+                            self.console.warn(f"Could not open fork {runtime_id}: {exc}")
+                        else:
+                            self._detach_from_worker()
+                            self.terminal.clear_screen()
+                            return "switch", ""
                     prompt = self.prompt
                     if prompt is not None:
                         self._answer_prompt(prompt)
@@ -270,8 +289,9 @@ class LiveTerminal:
                         return "disconnect", ""
                     if not text:
                         continue
-                    command, _, argument = text.partition(" ")
-                    command = command.lower()
+                    parts = text.split(maxsplit=1)
+                    command = parts[0].lower()
+                    argument = parts[1] if len(parts) > 1 else ""
                     if command == "/detach":
                         self._detach_from_worker()
                         self._show_detached(str(reattach_identifier))
@@ -295,6 +315,13 @@ class LiveTerminal:
                         else:
                             self._detach_from_worker()
                         return "new", name
+                    if command == "/fork":
+                        explicit = argument.split(maxsplit=1)[:1] == ["--reply"]
+                        if explicit or self.operation_id is not None or self.pending is not None:
+                            self._fork_completed(argument)
+                            continue
+                        # Keep the idle command's prompt-boundary picker and editable draft.
+                        self.follow_command_fork = True
                     try:
                         response = self._request({"type": "submit", "text": text})
                     except KeyboardInterrupt:
@@ -308,6 +335,8 @@ class LiveTerminal:
                         self.console.warn(str(exc))
                         continue
                     if not response.get("ok"):
+                        if command == "/fork":
+                            self.follow_command_fork = False
                         self.console.warn(str(response.get("error", "Message was rejected")))
                         draft = text
             return "disconnect", ""
@@ -330,6 +359,45 @@ class LiveTerminal:
                 self.sock.close()
             except OSError:
                 pass
+
+    def _fork_completed(self, argument: str) -> None:
+        """Pick a saved reply locally, without submitting to or prompting the parent."""
+        words = argument.split(maxsplit=2)
+        name = argument
+        try:
+            if words[:1] == ["--reply"]:
+                try:
+                    created_at = float(words[1])
+                    if not 0 < created_at < math.inf:
+                        raise ValueError
+                except (IndexError, ValueError):
+                    self.console.warn("Usage: /fork [--reply <time>] [name]")
+                    return
+                name = words[2] if len(words) > 2 else ""
+            else:
+                result = self._request({"type": "fork_choices"})
+                if not result.get("ok"):
+                    raise LiveError(str(result.get("error", "Could not list completed rounds")))
+                # Distinct menu entries even if two replies have identical previews.
+                choices = {
+                    f"{i}. {choice['label']}": choice['created_at']
+                    for i, choice in enumerate(result["choices"], 1)
+                }
+                if not choices:
+                    self.console.system("No completed rounds to fork from.")
+                    return
+                answer = self.console.select_terminal("Fork through which reply?", list(choices))
+                if answer is None:
+                    return
+                created_at = choices[answer]
+            result = self._request({"type": "fork_reply", "created_at": created_at, "name": name})
+            if not result.get("ok"):
+                raise LiveError(str(result.get("error", "Fork failed")))
+            self.fork_runtime_id = result["runtime_id"]
+        except LiveError as exc:
+            self.console.warn(str(exc))
+        except KeyboardInterrupt:
+            self.console.warn("Stopped waiting for the fork.")
 
     def _select_switch(self) -> bool:
         """Choose a replacement while keeping this attachment alive on cancel."""
@@ -473,7 +541,7 @@ class LiveTerminal:
         """Close an editor that raced a remote prompt or disconnect."""
         if self.stopped.is_set():
             self._interrupt_editor(EOFError)
-        elif self.prompt is not None:
+        elif self.prompt is not None or self.fork_runtime_id is not None:
             self._interrupt_editor(RemotePrompt)
 
     def _interrupt_editor(self, exception: type[BaseException]) -> None:
@@ -501,6 +569,10 @@ class LiveTerminal:
         elif kind == "pending_cleared":
             if self.pending and self.pending.get("id") == data.get("id"):
                 self.pending = None
+        elif kind == "session_forked" and self.follow_command_fork:
+            self.follow_command_fork = False
+            self.fork_runtime_id = data.get("runtime_id")
+            self._interrupt_editor(RemotePrompt)
         elif kind == "prompt_open":
             self.prompt = data
             self._interrupt_editor(RemotePrompt)
@@ -568,9 +640,7 @@ class LiveTerminal:
             self.commands.update(data.get("commands", {}))
             self.commands.update(LOCAL_COMMANDS)
         elif kind == "draft_set" and self.terminal is not None:
-            buffer = self.terminal.app.current_buffer
-            buffer.text = str(data.get("text", ""))
-            buffer.cursor_position = len(buffer.text)
+            self.terminal.restore_draft(str(data.get("text", "")))
         if self.terminal is not None:
             self.terminal.set_busy(self.operation_id is not None)
         at = event.get("timestamp")

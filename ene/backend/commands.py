@@ -127,7 +127,7 @@ class AgentCommandsMixin:
         "wait": "Send a prompt after the current round, optionally delayed (/wait [30s|5m|1h] <prompt>)",
         "retry": "Drop the latest user turn and send its prompt again",
         "rewind": "Return to before a user prompt, edit it, then branch",
-        "fork": "Fork from before a user prompt into a new session (/fork [name])",
+        "fork": "Open a new session from an earlier turn, even while working (/fork [name])",
         "resume": "Save current, then resume a previous session (/resume [session_id])",
         "name": "Show or set the live session name (/name [name])",
         "star": "Star or unstar this session (/star [on|off])",

@@ -62,7 +62,7 @@ export type InboxPayload = {
 
 export type TimelineItem =
   | (Base & Sent & { kind: 'user'; text: string; source: string; steer: boolean; inbox?: InboxPayload | null })
-  | (Base & Sent & { kind: 'assistant'; text: string; streaming: boolean })
+  | (Base & Sent & { kind: 'assistant'; text: string; streaming: boolean; partial?: boolean })
   | (Base & { kind: 'thinking'; text: string; streaming: boolean })
   | (Base & {
       kind: 'tool'
@@ -89,6 +89,7 @@ export type LiveProcesses = ProcessSnapshot & { receivedAt: number }
 
 export type SessionView = {
   streamKey: string
+  timelineResetSeq: number
   lastSeq: number
   items: TimelineItem[]
   operationId: string | null
@@ -157,6 +158,7 @@ export function initialView(): SessionView {
     detailFrom: null,
     localCounter: 0,
     roundStartSeq: 0,
+    timelineResetSeq: 0,
   }
 }
 
@@ -603,7 +605,8 @@ export function reduce(view: SessionView, message: ServerEvent): [SessionView, S
       } else {
         // A reply is stamped when its first text arrives, like the agent does.
         const item = kind === 'assistant'
-          ? { kind, key: `s${key}`, seq, ts, at: ts, text, streaming: true }
+          // A stream may stop on interruption without a saved assistant_message.
+          ? { kind, key: `s${key}`, seq, ts, at: ts, text, streaming: true, partial: true }
           : { kind, key: `s${key}`, seq, ts, text, streaming: true }
         next.items = [...items, item as TimelineItem]
       }
@@ -707,6 +710,7 @@ export function reduce(view: SessionView, message: ServerEvent): [SessionView, S
       break
     }
     case 'timeline_reset':
+      next.timelineResetSeq = seq
       next.items = []
       next.indicator = null
       next.historyBefore = null

@@ -241,5 +241,5 @@ ene resume SESSION_ID  # resume directly
 - **Storage:** `./.ene/`; Ene maintains a `.gitignore` containing `*` to exclude local state.
 - **`/rewind`:** preview an earlier prompt and restore conversation, tracked files, or both. Edit the restored prompt before branching.
 - **Backup limit:** files larger than 10 MiB are not backed up, including files inside deleted directories. A deleted directory with more than 2000 files or 64 MiB in total is not backed up at all. Writes and deletions still proceed with a warning; rewind across an incomplete backup offers conversation only. Existing backups are unchanged.
-- **`/fork [name]`:** start a new live session at an earlier prompt; the old session keeps running and tracked files are unchanged.
+- **`/fork [name]`:** open a new live session from earlier in the conversation, even while the original agent is working. Both sessions share the workspace.
 - **Symlinks:** rewind restores targets written by `write_file`, `edit_file`, or `multi_edit`, preserving symlinks—even through symlinked directories or outside the workspace.

@@ -440,6 +440,49 @@ class SessionMixin:
             )
         self._process_query(UserSubmission(candidate["text"], "retry", uuid.uuid4().hex))
 
+    def fork_choices(self) -> list[dict[str, float | str]]:
+        """Committed final replies on this session's branch, newest first."""
+        store = self._session_store
+        return store.fork_choices() if store is not None else []
+
+    def fork_reply(self, created_at: float, name: str = "") -> str:
+        """Launch a separate live session at an exact completed reply timestamp.
+
+        Never checkpoints or switches the parent. Invalid/stale targets raise
+        ValueError; persistence and live-launch failures propagate to the caller.
+        The launcher returns the child's runtime ID, independent of its name.
+        """
+        store = self._session_store
+        launcher = getattr(self, "_fork_launcher", None)
+        if store is None or launcher is None:
+            raise ValueError("Forking a reply requires a live session")
+        if not isinstance(name, str):
+            raise ValueError("Expected a string session name")
+        name = name.strip()
+        target_store = self._create_fork(store.fork_snapshot(created_at), name)
+        try:
+            return launcher(target_store.session_id, name, "", announce=False)
+        except Exception:
+            shutil.rmtree(target_store.path, ignore_errors=True)
+            raise
+
+    def _create_fork(self, target: dict, name: str) -> SessionStore:
+        """Start a fresh revision DAG from an already materialized snapshot."""
+        target.pop("revision_id", None)
+        target.pop("code_revision_id", None)
+        target["round_history_base"] = target.pop("round_history", [])
+        target["session_name"] = name
+        target_store = self._session_store_for(self._reserve_session_id())
+        try:
+            target_store.commit(
+                target, parent_id=None, code_parent_id=None, changes=[],
+                reason="initial", session_name=name,
+            )
+        except Exception:
+            shutil.rmtree(target_store.path, ignore_errors=True)
+            raise
+        return target_store
+
     def _cmd_fork(self, raw: str) -> None:
         """Start a new session at an earlier prompt boundary.
 
@@ -477,27 +520,13 @@ class SessionMixin:
             target_id, draft = candidate["id"], candidate["text"]
 
         target = source_store.materialize(target_id)
-        target.pop("revision_id", None)
-        target.pop("code_revision_id", None)
-        # The fork's own history starts here, so carry the earlier rounds.
-        target["round_history_base"] = target.pop("round_history", [])
-        target["session_name"] = requested_name
-        session_id = self._reserve_session_id()
-        target_store = self._session_store_for(session_id)
         try:
-            target_store.commit(
-                target,
-                parent_id=None,
-                code_parent_id=None,
-                changes=[],
-                reason="initial",
-                session_name=requested_name,
-            )
+            target_store = self._create_fork(target, requested_name)
         except Exception as exc:
-            shutil.rmtree(target_store.path, ignore_errors=True)
             self.console.error(f"Could not create fork: {exc}")
             return
 
+        session_id = target_store.session_id
         name_note = f" named '{requested_name}'" if requested_name else ""
         launcher = getattr(self, "_fork_launcher", None)
         if launcher is not None:

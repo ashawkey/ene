@@ -2075,6 +2075,72 @@ def test_session_state_counts_background_processes_and_notifies_lists():
     assert changes == ["working", "done", "waiting", "done"]
 
 
+def test_fork_endpoints_open_child_without_focus_broadcast(monkeypatch):
+    parent, child = FakeWorker(), FakeWorker("child", "fork")
+    choices = [{"created_at": 1.5, "label": "Completed turn"}]
+    forks = []
+
+    def fork_reply(created_at, name):
+        if created_at != 1.5:
+            raise ValueError("Not a completed reply")
+        forks.append((created_at, name))
+        return "child"
+
+    parent.worker.agent = SimpleNamespace(fork_choices=lambda: choices, fork_reply=fork_reply)
+    hub = make_hub()
+    monkeypatch.setattr(hub, "refresh_records", lambda: [parent.record, child.record])
+    url = "/api/sessions/runtime-1/fork"
+    try:
+        with TestClient(hub.app) as client:
+            headers = {"x-csrf-token": login(client)}
+            assert client.get(url + "-choices").status_code == 409
+            hub.attach_session("runtime-1")
+            assert client.get(url + "-choices").json() == {"choices": choices}
+            assert client.post(url, json={"created_at": 1.5}).status_code == 403
+            assert client.post(url, headers=headers, json={"created_at": True}).status_code == 400
+            assert client.post(url, headers=headers, json={"created_at": 2}).status_code == 409
+            response = client.post(url, headers=headers, json={"created_at": 1.5, "name": "fork"})
+            assert response.json() == {"runtime_id": "child"}
+            assert forks == [(1.5, "fork")]
+            assert parent.attached_by == child.attached_by == "web"
+            assert not any(event.type == "session_focus" for event in hub._control.snapshot())
+    finally:
+        hub.stop()
+        parent.close()
+        child.close()
+
+
+def test_starting_fork_leaves_parent_controls_responsive():
+    worker = FakeWorker()
+    started, release = threading.Event(), threading.Event()
+    def fork_reply(at, name):
+        started.set()
+        assert release.wait(5)
+        return "child"
+
+    worker.worker.agent = SimpleNamespace(fork_reply=fork_reply)
+    hub = make_hub()
+    hub._records = [worker.record]
+    try:
+        link = hub.attach_session("runtime-1").link
+        operation = worker.worker.cancellation.begin("parent")
+        result = []
+        thread = threading.Thread(target=lambda: result.append(link.request({
+            "type": "fork_reply", "created_at": 1,
+        })))
+        thread.start()
+        assert started.wait(2)
+        link.send({"type": "cancel", "operation_id": operation})
+        assert wait_until(lambda: worker.worker.cancellation.cancelled, timeout=2)
+        release.set()
+        thread.join(5)
+        assert result[0]["runtime_id"] == "child"
+    finally:
+        release.set()
+        hub.stop()
+        worker.close()
+
+
 def test_process_endpoints_relay_reads_and_stops_to_the_attached_worker():
     worker = FakeWorker()
     reads, stops = [], []
@@ -2290,7 +2356,7 @@ def test_hub_opens_a_fork_and_tells_browsers_to_focus_it(monkeypatch):
             listing = receive_type(control, "sessions")
             assert "r2" in [session["id"] for session in listing["sessions"]]
             focus = control.receive_json()
-            assert focus == {"type": "focus", "id": "r2", "source": "s1"}
+            assert focus == {"type": "focus", "id": "r2", "source": "s1", "reason": "fork"}
 
 
 # -- regressions from the Web UI review ----------------------------------------

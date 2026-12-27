@@ -1,5 +1,7 @@
 import json
 import shutil
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -129,6 +131,92 @@ def test_session_revisions_branch_without_losing_descendants(tmp_path: Path):
     assert store.materialize(old_tip)["messages"][0].text == "old tip"
     assert store.materialize(new_tip)["messages"][0].text == "new tip"
     assert not (store.path / "snapshot.json").exists()
+
+
+def test_fork_targets_include_new_continued_replies_but_not_failed_or_cancelled_rounds(tmp_path):
+    store = SessionStore(tmp_path, "session")
+    store.commit(_state(0, "root"), parent_id=None, code_parent_id=None, changes=[], reason="initial")
+    for ts, index, kind, outcome, cancelled in [
+        (1., 1, "user", "failed", False),          # unfinished text was retained
+        (2., 1, "continue", "completed", False),  # closed by /continue
+        (3., 1, "user", "completed", False),      # /continue from a user-role tail
+        (4., 2, "user", "completed", True),       # cancelled after a partial reply
+    ]:
+        reply = Message.assistant("text")
+        reply.created_at = ts
+        store.commit(
+            {"round_id": index, "messages": [Message.user("prompt"), reply], "last_round": {
+                "id": str(ts), "index": index, "kind": kind, "outcome": outcome, "cancelled": cancelled,
+            }},
+            parent_id=store.head_id, code_parent_id=None, changes=[], reason="round",
+        )
+    assert [row["created_at"] for row in store.fork_choices()] == [3., 2.]
+    assert store.fork_snapshot(2.)["last_round"]["kind"] == "continue"
+    for ts in (1., 4.):
+        with pytest.raises(ValueError):
+            store.fork_snapshot(ts)
+
+
+def test_legacy_round_forks_only_its_own_reply(tmp_path):
+    store = SessionStore(tmp_path, "session")
+    messages = [Message.user("old prompt"), Message.assistant("old answer")]
+    messages[-1].created_at = 10.
+
+    def save(reason, **state):
+        revision, _, _ = store.commit(
+            {"round_id": 1, "messages": messages, **state}, parent_id=store.head_id,
+            code_parent_id=None, changes=[], reason=reason,
+        )
+        return revision
+
+    legacy = save("round")
+    # A continuation saved stats but no new answer. Don't reassign the old
+    # timestamp to the continuation (or hide the original as ambiguous).
+    save("round", last_round={"id": "two", "index": 1, "kind": "continue", "outcome": "completed"})
+    messages.append(Message.assistant("unfinished"))
+    messages[-1].created_at = 11.
+    save("pre-compaction")
+    save("round", marker="metadata-only change")
+
+    assert store.fork_choices() == [{"created_at": 10., "label": "Round 1: old prompt"}]
+    assert store.fork_snapshot(10.)["revision_id"] == legacy
+    with pytest.raises(ValueError):
+        store.fork_snapshot(11.)
+
+
+def test_fork_snapshot_serializes_with_end_of_round_commit(tmp_path, monkeypatch):
+    store = SessionStore(tmp_path, "session")
+    store.commit(_state(0, "root"), parent_id=None, code_parent_id=None, changes=[], reason="initial")
+    import ene.session_store as persistence
+
+    append = persistence.append_jsonl
+    writing = threading.Event()
+    release = threading.Event()
+    reading = threading.Event()
+
+    def paused_append(*args):
+        writing.set()
+        assert release.wait(timeout=5)
+        append(*args)
+
+    def snapshot():
+        reading.set()
+        return store.fork_snapshot(12.5)
+
+    reply = Message.assistant("done")
+    reply.created_at = 12.5
+    monkeypatch.setattr(persistence, "append_jsonl", paused_append)
+    with ThreadPoolExecutor(2) as pool:
+        saving = pool.submit(store.commit, {
+            "round_id": 1, "messages": [Message.user("prompt"), reply],
+            "last_round": {"id": "one", "index": 1, "kind": "user", "outcome": "completed"},
+        }, parent_id=store.head_id, code_parent_id=None, changes=[], reason="round")
+        assert writing.wait(timeout=5)
+        getting = pool.submit(snapshot)
+        assert reading.wait(timeout=5)
+        release.set()
+        revision_id, _, _ = saving.result()
+        assert getting.result()["revision_id"] == revision_id
 
 
 def test_revisions_are_delta_encoded_but_materialize_in_full(tmp_path: Path):

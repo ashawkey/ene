@@ -196,7 +196,7 @@ export const UserMessage = memo(function UserMessage({ item }: { item: ItemOf<'u
   )
 })
 
-/** Conversation commands a reply offers; each runs `/<action> --reply <reply time>`. */
+/** Conversation actions targeting a reply's timestamp. */
 export type TurnAction = 'retry' | 'rewind' | 'fork'
 
 const TURN_ACTIONS: Array<{ action: TurnAction; icon: LucideIcon; label: string }> = [
@@ -208,22 +208,25 @@ const TURN_ACTIONS: Array<{ action: TurnAction; icon: LucideIcon; label: string 
 export const AssistantMessage = memo(function AssistantMessage({
   item,
   round,
+  forkOnly,
+  canFork,
   onTurn,
 }: {
   item: ItemOf<'assistant'>
   round?: RoundStats
-  /** Absent while the agent is working: the commands act on settled turns. */
+  forkOnly?: boolean
+  canFork?: boolean
   onTurn?: (action: TurnAction, at: number) => void
 }) {
   // Replies saved without a time cannot be named to the agent.
-  const at = item.at ?? null
+  const at = item.partial ? null : item.at ?? null
   return (
     <div className={`assistant ${item.streaming ? 'streaming' : ''}`}>
       <Markdown text={item.text} streaming={item.streaming} />
       {!item.streaming && (item.text || round) ? (
         <div className="reply-foot">
           {item.text ? <CopyButton text={item.text} label="Copy reply" /> : null}
-          {onTurn && at !== null ? TURN_ACTIONS.map(({ action, icon: Icon, label }) => (
+          {onTurn && at !== null ? TURN_ACTIONS.filter(({ action }) => action === 'fork' ? canFork : !forkOnly).map(({ action, icon: Icon, label }) => (
             <button key={action} type="button" className="copy-btn" aria-label={label} data-tip={label} onClick={() => onTurn(action, at)}>
               <Icon size={14} />
             </button>

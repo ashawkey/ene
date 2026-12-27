@@ -163,14 +163,20 @@ describe('turn actions', () => {
     { kind: 'user', key: 'u1', seq: 1, ts: 0, at: 10, text: 'go', source: 'web', steer: false },
     { kind: 'assistant', key: 'a2', seq: 2, ts: 0, at: 12.5, text: 'done', streaming: false },
     { kind: 'assistant', key: 'a3', seq: 3, ts: 0, at: null, text: 'saved without a time', streaming: false },
+    { kind: 'assistant', key: 'inherited', seq: 2, ts: 0, at: 11, text: 'from parent branch', streaming: false },
+    { kind: 'assistant', key: 'interrupted', seq: 3, ts: 0, at: 13, text: 'interrupted', streaming: false, partial: true },
   ]
   const show = (operationId: string | null, onTurn = vi.fn()) => {
     const { container } = render(
       <Timeline
-        view={{ ...initialView(), items, operationId }}
+        view={{ ...initialView(), items: [...items,
+          { kind: 'assistant', key: 'a4', seq: 5, ts: 0, at: 20, text: 'streaming', streaming: true },
+          ...(operationId ? [{ kind: 'assistant' as const, key: 'a5', seq: 6, ts: 0, at: 21, text: 'round still open', streaming: false }] : []),
+        ], operationId, roundStartSeq: 4 }}
         active
         handle={createRef<TimelineHandle>()}
         onOpenFile={() => {}}
+        forkTimes={new Set([12.5])}
         onTurn={onTurn}
       />,
     )
@@ -180,16 +186,21 @@ describe('turn actions', () => {
   it('names the reply by its time', () => {
     const { container, onTurn } = show(null)
     const buttons = (label: string) => container.querySelectorAll<HTMLElement>(`[aria-label^="${label}"]`)
-    expect(buttons('Retry')).toHaveLength(1)
+    expect(buttons('Retry')).toHaveLength(2)
+    expect(buttons('Fork')).toHaveLength(1)
     buttons('Retry')[0].click()
     buttons('Rewind')[0].click()
     buttons('Fork')[0].click()
     expect(onTurn.mock.calls).toEqual([['retry', 12.5], ['rewind', 12.5], ['fork', 12.5]])
   })
 
-  it('hides them while the agent is working', () => {
-    const { container } = show('op')
-    expect(container.querySelectorAll('[aria-label^="Retry"]')).toHaveLength(0)
+  it('only offers fork, and only on a previous timestamped reply, while working', () => {
+    const { container, onTurn } = show('op')
+    expect(container.querySelectorAll('[aria-label^="Retry"], [aria-label^="Rewind"]')).toHaveLength(0)
+    const buttons = container.querySelectorAll<HTMLButtonElement>('[aria-label^="Fork"]')
+    expect(buttons).toHaveLength(1)
+    buttons[0].click()
+    expect(onTurn).toHaveBeenCalledExactlyOnceWith('fork', 12.5)
   })
 
   it('shows round statistics as text, not a button', () => {

@@ -8,6 +8,7 @@ available, pruned filesystem walk otherwise).
 import os
 import shutil
 import threading
+from collections import deque
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -172,6 +173,23 @@ def test_undo_input_edits(persistent, undo_keys):
     buffer.reset()
     undo.handler(event)
     assert buffer.text == ""  # A new prompt cannot restore a previous message.
+
+
+def test_fork_draft_arriving_before_editor_opens_is_restored_once():
+    from prompt_toolkit import PromptSession
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+
+    terminal = object.__new__(TerminalInput)
+    terminal._editor_drafts = deque(maxlen=1)
+    terminal._message = "> "
+    with create_pipe_input() as pipe:
+        terminal._session = PromptSession(input=pipe, output=DummyOutput())
+        terminal.restore_draft("selected prompt")
+        pipe.send_text(" edited\r")
+        assert terminal.prompt() == "selected prompt edited"
+        pipe.send_text("next\r")
+        assert terminal.prompt() == "next"
 
 
 def test_undo_bindings_leave_history_search_unchanged(monkeypatch):
