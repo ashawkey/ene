@@ -142,6 +142,7 @@ Input whose first word contains another `/`, such as `/data/run/ckpt`, is sent t
 | `/rewind` | In a terminal or the Web UI, restore conversation, tracked files, or both at an earlier user prompt; edit and branch |
 | `/fork [name]` | Open a fork in the current terminal or Web UI. When idle, choose a prompt to edit; while the agent works, choose a completed reply to continue from. The original session keeps running in the same workspace. |
 | `/skills` | List installed skills; `/skills reload` to re-scan; `/skills <name>` to load one |
+| `/tools [name]` | List registered built-in and skill tools (advertised and hidden with reasons), or inspect one tool's full schema |
 | `/<skill-name> [task]` | Invoke a skill for an optional task; without one, run its declared default or ask what to do |
 | `/persona` | List personas; `/persona <name>` to switch (restarts the conversation) |
 | `/wait [duration] <prompt>` | Queue a prompt to run after the current round instead of joining it; an optional delay in seconds, minutes, or hours holds it longer, e.g. `/wait 1h check whether the other agent finished` |

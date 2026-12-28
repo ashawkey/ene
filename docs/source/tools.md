@@ -1,6 +1,6 @@
 # Tools
 
-Built-in tools (availability depends on the model and persona):
+Built-in tools (availability depends on the model and persona; run `/tools` in a session to inspect active and hidden tools):
 
 | Tool | Description |
 |------|-------------|

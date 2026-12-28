@@ -2537,3 +2537,51 @@ def test_ask_user_is_not_advertised_to_autonomous_runs():
     assert "ask_user" not in names(interactive=False)
     assert "update_plan" in names(interactive=False)
     assert not registry.get("ask_user").concurrency_safe
+
+
+def test_registry_inspect_reports_advertised_and_hidden_reasons():
+    from ene.tools.registry import ToolRegistry
+
+    registry = ToolRegistry()
+    registry.register_skill("demo", [{
+        "schema": {
+            "type": "function",
+            "function": {
+                "name": "demo_ping",
+                "description": "Ping demo.",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        },
+        "run": lambda _ex: {"success": True},
+    }])
+
+    entries = {
+        spec.name: (advertised, reasons)
+        for spec, advertised, reasons in registry.inspect(
+            persona_tools=frozenset({"read_file", "read_image", "ask_user"}),
+            supports_image=False,
+            interactive=False,
+            delegation=False,
+            peers=False,
+        )
+    }
+
+    assert entries["read_file"] == (True, ())
+    assert entries["read_image"] == (False, ("model does not support images",))
+    assert entries["ask_user"] == (False, ("exec mode",))
+    assert entries["exec_command"] == (False, ("blocked by persona",))
+    assert entries["subagent"] == (False, ("blocked by persona", "delegation disabled"))
+    assert entries["list_peers"] == (False, ("blocked by persona", "no peer inbox"))
+    assert entries["demo_ping"] == (False, ("blocked by persona",))
+
+    advertised_names = {
+        schema["function"]["name"]
+        for schema in registry.advertised(
+            persona_tools=frozenset({"read_file", "read_image", "ask_user"}),
+            supports_image=False,
+            interactive=False,
+            delegation=False,
+            peers=False,
+        )
+    }
+    assert advertised_names == {"read_file"}

@@ -1,5 +1,6 @@
 """Interactive slash commands for :class:`LLMAgent`."""
 
+import json
 import math
 import time
 from contextlib import contextmanager, nullcontext
@@ -29,6 +30,7 @@ from ene.providers import (
 )
 from ene.personas import DEFAULT_PERSONA, PersonaInfo, discover_personas, get_persona
 from ene.tools.constants import MAX_PROCESS_LOG_TAIL_CHARS
+from ene.tools.registry import BUILTIN_SOURCE
 from ene.utils.interrupt import RequestInterrupted, run_interruptible
 from ene.utils.io import EVENT_TEXT_LIMIT, is_slash_command
 
@@ -123,6 +125,7 @@ class AgentCommandsMixin:
         "auth": "Show authentication status (/auth [provider|model-alias])",
         "effort": "Show or set reasoning effort (/effort <level>)",
         "skills": "List skills; /skills <name> to load one, /skills reload to re-scan",
+        "tools": "List registered tools; /tools <name> inspects one tool's schema",
         "persona": "List/switch personas by name or prefix; /persona reload to re-scan",
         "wait": "Send a prompt after the current round, optionally delayed (/wait [30s|5m|1h] <prompt>)",
         "retry": "Drop the latest user turn and send its prompt again",
@@ -141,8 +144,8 @@ class AgentCommandsMixin:
     # prompt, so only commands that do not mutate conversation/provider state
     # (including managed-process controls) or affect only the *next* API call qualify.
     INSTANT_COMMANDS = frozenset({
-        "help", "usage", "ps", "agents", "context", "system_prompt", "auth",
-        "effort", "name", "star",
+        "help", "usage", "ps", "agents", "context", "system_prompt", "tools",
+        "auth", "effort", "name", "star",
     })
     # The same, but only in their bare inspection/listing form: given an
     # argument these mutate state used or persisted by the running round.
@@ -241,6 +244,8 @@ class AgentCommandsMixin:
             self._cmd_fork(raw)
         elif cmd == "skills":
             self._cmd_skills(raw)
+        elif cmd == "tools":
+            self._cmd_tools(raw)
         elif cmd == "persona":
             self._cmd_persona(raw)
 
@@ -778,6 +783,127 @@ class AgentCommandsMixin:
                 for n, c in sorted(skill_loads.items(), key=lambda kv: (-kv[1], kv[0]))
             )
             self.console.print(f"  Skills loaded  : {summary}")
+
+    def _cmd_tools(self, raw: str = "/tools") -> None:
+        """List registered tools or inspect a single tool's full schema.
+
+        Usage: ``/tools`` (list) | ``/tools <name>`` (inspect).
+        """
+        parts = raw.split()
+        if len(parts) > 2:
+            self.console.warn("Usage: /tools [name]")
+            return
+
+        entries = self.tool_executor.registry.inspect(
+            persona_tools=self.persona.tools,
+            supports_image=self.profile.supports_image_input,
+            interactive=not self.exec_mode,
+            delegation=self.allow_delegation,
+            peers=self.tool_executor.peer_runtime_id is not None,
+        )
+
+        if len(parts) == 2:
+            target = parts[1]
+            match = next(
+                (entry for entry in entries if entry[0].name == target),
+                None,
+            )
+            if match is None:
+                self.console.warn(
+                    f"Tool '{target}' is not registered. Use /tools to list available tools."
+                )
+                return
+            spec, advertised, reasons = match
+            source = "built-in" if spec.source == BUILTIN_SOURCE else f"skill:{spec.source}"
+            status = (
+                "[green]advertised[/green]"
+                if advertised
+                else f"[yellow]hidden[/yellow] ({escape(', '.join(reasons))})"
+            )
+            concurrency = "read-only / parallel" if spec.concurrency_safe else "serial"
+            fn = spec.schema.get("function", {})
+            description = fn.get("description", "")
+            params_json = json.dumps(fn.get("parameters", {}), indent=2, ensure_ascii=False)
+            lines = [
+                f"[bold blue]Tool:[/bold blue] [cyan]{escape(spec.name)}[/cyan]",
+                f"  Source      : {escape(source)}",
+                f"  Status      : {status}",
+                f"  Execution   : {concurrency}",
+            ]
+            if spec.gate:
+                lines.append(f"  Gate        : {escape(spec.gate)}")
+            if description:
+                lines.append("")
+                lines.append(escape(description))
+            lines.append("")
+            lines.append("[bold blue]Parameters:[/bold blue]")
+            lines.append(escape(params_json))
+            self.console.print("\n".join(lines))
+            return
+
+        def _first_sentence(text: str) -> str:
+            collapsed = " ".join(text.split())
+            if not collapsed:
+                return ""
+            dot = collapsed.find(". ")
+            if dot != -1:
+                collapsed = collapsed[: dot + 1]
+            return collapsed
+
+        advertised_entries = [e for e in entries if e[1]]
+        hidden_entries = [e for e in entries if not e[1]]
+        builtin_active = [e for e in advertised_entries if e[0].source == BUILTIN_SOURCE]
+        skill_active = [e for e in advertised_entries if e[0].source != BUILTIN_SOURCE]
+        name_width = max((len(spec.name) for spec, _, _ in entries), default=0)
+        width = min(
+            getattr(self.console, "width", None) or _CONTEXT_LIST_WIDTH,
+            _CONTEXT_LIST_WIDTH,
+        )
+
+        def _format_row(spec, suffix: str = "") -> str:
+            desc = _first_sentence(spec.schema.get("function", {}).get("description", ""))
+            padded = spec.name.ljust(name_width)
+            segments: list[tuple[str, str]] = [
+                ("", "  "),
+                ("cyan", padded),
+            ]
+            if suffix:
+                segments.append(("", "  "))
+                segments.append(("dim", suffix))
+            if desc:
+                segments.append(("", "  " + desc))
+            return _fit_segments(segments, width)
+
+        lines = [
+            f"[bold blue]Registered tools "
+            f"({len(advertised_entries)}/{len(entries)} advertised · "
+            f"persona: {escape(self.persona.name)}):[/bold blue]"
+        ]
+
+        if builtin_active:
+            lines.append("")
+            lines.append(f"[bold]Built-in ({len(builtin_active)}):[/bold]")
+            for spec, _, _ in sorted(builtin_active, key=lambda e: e[0].name):
+                lines.append(_format_row(spec))
+
+        if skill_active:
+            lines.append("")
+            lines.append(f"[bold]Skill tools ({len(skill_active)}):[/bold]")
+            for spec, _, _ in sorted(skill_active, key=lambda e: (e[0].source, e[0].name)):
+                lines.append(_format_row(spec, f"[{spec.source}]"))
+
+        if hidden_entries:
+            lines.append("")
+            lines.append(f"[bold]Not advertised ({len(hidden_entries)}):[/bold]")
+            for spec, _, reasons in sorted(hidden_entries, key=lambda e: e[0].name):
+                origin = "" if spec.source == BUILTIN_SOURCE else f"skill:{spec.source} · "
+                reason_text = f"[dim]({escape(origin + ', '.join(reasons))})[/dim]"
+                padded = spec.name.ljust(name_width)
+                lines.append(f"  [dim]{escape(padded)}[/dim]  {reason_text}")
+
+        lines.append("")
+        lines.append("[dim]/tools <name> to inspect a tool's full description and parameter schema[/dim]")
+        self.console.print("\n".join(lines))
 
     def _cmd_persona(self, raw: str = "/persona"):
         """List personas, or switch to one (switching restarts the conversation).

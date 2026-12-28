@@ -298,6 +298,45 @@ class ToolRegistry:
 
     # -- advertising --------------------------------------------------------
 
+    def inspect(
+        self,
+        *,
+        persona_tools: frozenset[str] | None,
+        supports_image: bool,
+        interactive: bool = True,
+        delegation: bool = True,
+        peers: bool = False,
+    ) -> list[tuple[ToolSpec, bool, tuple[str, ...]]]:
+        """Return ``(spec, advertised, hidden_reasons)`` for every registered tool.
+
+        Evaluates advertising gates and the persona's built-in whitelist
+        (``None`` = all built-ins) in one place. Skill tools cannot be named in
+        a whitelist (their names are not known up front), so they are
+        advertised whenever the persona can call ``load_skill`` — a persona
+        that cannot load skills cannot obtain their tools anyway.
+        """
+        gate_ok = {
+            GATE_IMAGE: supports_image,
+            GATE_INTERACTIVE: interactive,
+            GATE_DELEGATION: delegation,
+            GATE_PEERS: peers,
+        }
+        gate_reason = {
+            GATE_IMAGE: "model does not support images",
+            GATE_INTERACTIVE: "exec mode",
+            GATE_DELEGATION: "delegation disabled",
+            GATE_PEERS: "no peer inbox",
+        }
+        entries: list[tuple[ToolSpec, bool, tuple[str, ...]]] = []
+        for spec in self._specs.values():
+            reasons: list[str] = []
+            if not spec.allowed_for(persona_tools):
+                reasons.append("blocked by persona")
+            if spec.gate is not None and not gate_ok[spec.gate]:
+                reasons.append(gate_reason[spec.gate])
+            entries.append((spec, not reasons, tuple(reasons)))
+        return entries
+
     def advertised(
         self,
         *,
@@ -307,21 +346,15 @@ class ToolRegistry:
         delegation: bool = True,
         peers: bool = False,
     ) -> list[dict[str, Any]]:
-        """Return the OpenAI tool schemas to advertise for the current turn.
-
-        Applies, in one pass: advertising gates and the persona's built-in
-        whitelist (``None`` = all built-ins). Skill tools cannot be named in a
-        whitelist (their names are not known up front), so they are advertised
-        whenever the persona can call ``load_skill`` — a persona that cannot
-        load skills cannot obtain their tools anyway.
-        """
-        gate_ok = {
-            GATE_IMAGE: supports_image,
-            GATE_INTERACTIVE: interactive,
-            GATE_DELEGATION: delegation,
-            GATE_PEERS: peers,
-        }
+        """Return the OpenAI tool schemas to advertise for the current turn."""
         return [
-            spec.schema for spec in self._specs.values()
-            if (spec.gate is None or gate_ok[spec.gate]) and spec.allowed_for(persona_tools)
+            spec.schema
+            for spec, is_advertised, _ in self.inspect(
+                persona_tools=persona_tools,
+                supports_image=supports_image,
+                interactive=interactive,
+                delegation=delegation,
+                peers=peers,
+            )
+            if is_advertised
         ]

@@ -424,6 +424,8 @@ def test_oauth_commands_use_current_provider():
         ("/ps 1", True),
         ("/ps review parser 100", True),
         ("/context", True),
+        ("/tools", True),
+        ("/tools read_file", True),
         ("/effort", True),
         ("/effort max", True),
         ("/name", True),
@@ -3174,3 +3176,91 @@ def test_restoring_a_session_rederives_and_republishes_the_plan(monkeypatch, tmp
         assert agent.tool_executor.plan == [{"step": "Carried", "status": "pending"}]
     finally:
         agent.close()
+
+
+def _tools_cmd_agent(*, persona_tools=None, supports_image=True, exec_mode=False,
+                     allow_delegation=True, peer_runtime_id=None):
+    from ene.tools.registry import ToolRegistry
+
+    printed: list[str] = []
+    warnings: list[str] = []
+    registry = ToolRegistry()
+    agent = type("Agent", (AgentCommandsMixin,), {})()
+    agent.persona = NS(name="custom", tools=persona_tools)
+    agent.profile = NS(supports_image_input=supports_image)
+    agent.exec_mode = exec_mode
+    agent.allow_delegation = allow_delegation
+    agent.tool_executor = NS(registry=registry, peer_runtime_id=peer_runtime_id)
+    agent.console = NS(
+        print=lambda message, **kwargs: printed.append(message),
+        warn=warnings.append,
+        width=120,
+    )
+    return agent, registry, printed, warnings
+
+
+def test_cmd_tools_lists_builtin_skill_and_hidden_tools():
+    agent, registry, printed, warnings = _tools_cmd_agent(
+        persona_tools=frozenset({"read_file", "read_image", "load_skill"}),
+        supports_image=False,
+    )
+    registry.register_skill("demo", [{
+        "schema": {
+            "type": "function",
+            "function": {
+                "name": "demo_run",
+                "description": "Run a demo job. Extra sentence omitted in list.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"count": {"type": "integer"}},
+                    "required": ["count"],
+                },
+            },
+        },
+        "run": lambda _ex, **_kw: {"success": True},
+        "concurrency_safe": True,
+    }])
+
+    assert agent._dispatch_command("/tools") is False
+    assert warnings == []
+    assert len(printed) == 1
+    text = printed[0]
+    assert "3/" in text and "persona: custom" in text
+    assert "Built-in (2):" in text
+    assert "read_file" in text
+    assert "load_skill" in text
+    assert "Skill tools (1):" in text
+    assert "demo_run" in text
+    assert "[demo]" in text
+    assert "Run a demo job." in text
+    assert "Extra sentence omitted" not in text
+    assert "Not advertised" in text
+    assert "read_image" in text
+    assert "model does not support images" in text
+    assert "exec_command" in text
+    assert "blocked by persona" in text
+
+
+def test_cmd_tools_inspects_single_tool_and_validates_arguments():
+    agent, _registry, printed, warnings = _tools_cmd_agent(
+        persona_tools=frozenset({"read_file", "read_image"}),
+        supports_image=False,
+    )
+
+    agent._cmd_tools("/tools read_image")
+    assert warnings == []
+    detail = printed[-1]
+    assert "Tool:" in detail and "read_image" in detail
+    assert "Source      : built-in" in detail
+    assert "hidden" in detail and "model does not support images" in detail
+    assert "Execution   : read-only / parallel" in detail
+    assert "Gate        : image" in detail
+    assert "Parameters:" in detail
+    assert '"file"' in detail
+
+    agent._cmd_tools("/tools no_such_tool")
+    assert any("not registered" in w for w in warnings)
+
+    warnings.clear()
+    agent._cmd_tools("/tools a b")
+    assert warnings == ["Usage: /tools [name]"]
