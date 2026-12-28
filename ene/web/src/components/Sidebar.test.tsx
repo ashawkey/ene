@@ -250,6 +250,13 @@ describe('session search', () => {
     expect(document.querySelector('.session-sub')?.textContent).toBe('repo')
     expect(screen.queryByText('last user message')).not.toBeInTheDocument()
   })
+
+  it('puts background processes beside the workdir and marks starred sessions in the title', () => {
+    renderSidebar([{ ...session('a', 'web'), cwd: '/w/repo', background: 2, watchers: 1, starred: true }])
+    expect(document.querySelector('.session-sub')?.textContent).toBe('repo3')
+    expect(document.querySelector('.session-tasks')).toHaveAttribute('data-tip', 'Background processes')
+    expect(screen.getByRole('img', { name: 'Starred' })).toBeInTheDocument()
+  })
 })
 
 describe('starred sessions', () => {

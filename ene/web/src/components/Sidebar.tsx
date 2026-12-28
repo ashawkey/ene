@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
-import { AlertTriangle, Bell, BellOff, Link2, LogOut, Moon, Monitor, Palette, PanelLeftClose, PanelLeftOpen, Play, Plus, Power, Search, Star, StarOff, Sun, SunMoon, Terminal, Unlink, X } from 'lucide-react'
+import { Activity, AlertTriangle, Bell, BellOff, LogOut, Moon, Monitor, Palette, PanelLeftClose, PanelLeftOpen, Plus, Power, Search, Star, StarOff, Sun, SunMoon, Terminal, Unlink, X } from 'lucide-react'
 import type { HTMLAttributes, PointerEvent, RefObject } from 'react'
 
 import { basename, sessionTitle } from '../lib/format'
@@ -85,63 +85,73 @@ function SessionRow({
           event.preventDefault()
           onMove(event.key === 'ArrowUp' ? -1 : 1)
         }}
-        data-tip={terminal ? 'Attached in a terminal — detach there first' : owned ? undefined : 'Attach'}
+        data-tip={terminal ? 'Attached in a terminal — detach there first' : `${title}${session.cwd ? ` · ${session.cwd}` : ''}${owned ? '' : ' · click to attach'}`}
       >
         <StateIcon state={session.state} />
         <span className="session-text">
           <span className="session-title">
             <span className="clamp">{title}</span>
+            {session.starred ? <Star size={11} className="starred-mark" role="img" aria-label="Starred" /> : null}
             {unread ? <span className="unread" aria-label="Finished" /> : null}
           </span>
-          {session.cwd ? <span className="session-sub clamp">{basename(session.cwd)}</span> : null}
+          {session.cwd || tasks ? (
+            <span className="session-sub">
+              {session.cwd ? <span className="clamp">{basename(session.cwd)}</span> : null}
+              {tasks ? (
+                <span className="session-tasks" data-tip="Background processes">
+                  <Activity size={11} aria-hidden="true" />{tasks}
+                </span>
+              ) : null}
+            </span>
+          ) : null}
         </span>
-        <span className="session-meta">
-          {busy ? <Spinner size={13} /> : terminal ? <Terminal size={13} /> : !owned ? <Link2 size={13} className="attach-hint" /> : null}
-          {tasks ? <span className="pill-mini" data-tip="Background processes">{tasks}</span> : null}
-        </span>
+        {busy ? <Spinner size={13} /> : terminal ? <Terminal size={13} className="session-meta" aria-hidden="true" /> : null}
       </button>
-      {onToggleStar && session.conversation_id ? (
-        <IconButton
-          icon={Star}
-          size="sm"
-          className={`row-action star-btn ${session.starred ? 'starred' : ''}`}
-          label={session.starred ? 'Unstar session' : 'Star session'}
-          active={Boolean(session.starred)}
-          disabled={busy}
-          onClick={onToggleStar}
-        />
-      ) : null}
-      {owned ? (
-        <IconButton
-          icon={Unlink}
-          size="sm"
-          className="row-action"
-          label="Detach (keeps running)"
-          disabled={busy}
-          onClick={onDetach}
-        />
-      ) : null}
-      {!terminal ? (
-        <IconButton
-          icon={Power}
-          size="sm"
-          tone="danger"
-          className={`row-action ${armed ? 'armed' : ''}`}
-          label={armed ? 'Click again to end session' : 'End session'}
-          active={armed}
-          disabled={busy}
-          onClick={() => {
-            if (armed) {
-              setArmed(false)
-              onEnd()
-            } else {
-              setArmed(true)
-              window.clearTimeout(disarm.current)
-              disarm.current = window.setTimeout(() => setArmed(false), 3000)
-            }
-          }}
-        />
-      ) : null}
+      {/* Floats over the row's end on hover instead of reserving width. */}
+      <span className={`row-actions ${armed ? 'armed' : ''}`}>
+        {onToggleStar && session.conversation_id ? (
+          <IconButton
+            icon={Star}
+            size="sm"
+            className={`row-action star-btn ${session.starred ? 'starred' : ''}`}
+            label={session.starred ? 'Unstar session' : 'Star session'}
+            active={Boolean(session.starred)}
+            disabled={busy}
+            onClick={onToggleStar}
+          />
+        ) : null}
+        {owned ? (
+          <IconButton
+            icon={Unlink}
+            size="sm"
+            className="row-action"
+            label="Detach (keeps running)"
+            disabled={busy}
+            onClick={onDetach}
+          />
+        ) : null}
+        {!terminal ? (
+          <IconButton
+            icon={Power}
+            size="sm"
+            tone="danger"
+            className={`row-action ${armed ? 'armed' : ''}`}
+            label={armed ? 'Click again to end session' : 'End session'}
+            active={armed}
+            disabled={busy}
+            onClick={() => {
+              if (armed) {
+                setArmed(false)
+                onEnd()
+              } else {
+                setArmed(true)
+                window.clearTimeout(disarm.current)
+                disarm.current = window.setTimeout(() => setArmed(false), 3000)
+              }
+            }}
+          />
+        ) : null}
+      </span>
     </div>
   )
 }
@@ -179,20 +189,20 @@ function StarredRow({
           <span className="session-title">
             <span className="clamp">{title}</span>
           </span>
-          {item.workspace ? <span className="session-sub clamp">{basename(item.workspace)}</span> : null}
+          {item.workspace ? <span className="session-sub"><span className="clamp">{basename(item.workspace)}</span></span> : null}
         </span>
-        <span className="session-meta">
-          {busy ? <Spinner size={13} /> : item.available ? <Play size={12} className="attach-hint" /> : null}
-        </span>
+        {busy ? <Spinner size={13} /> : null}
       </button>
-      <IconButton
-        icon={StarOff}
-        size="sm"
-        className="row-action"
-        label="Unstar session"
-        disabled={busy}
-        onClick={onUnstar}
-      />
+      <span className="row-actions">
+        <IconButton
+          icon={StarOff}
+          size="sm"
+          className="row-action"
+          label="Unstar session"
+          disabled={busy}
+          onClick={onUnstar}
+        />
+      </span>
     </div>
   )
 }

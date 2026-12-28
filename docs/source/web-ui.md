@@ -64,11 +64,12 @@ The sidebar groups every live session on the machine:
 | **In a terminal** | Owned by a terminal | Run `/detach` or Ctrl+D there first |
 | **Starred** | Stopped starred sessions from `~/.ene/starred.json` | Click to resume in its workspace |
 
-- **Title:** the sidebar, header, and browser tab show the session name, or the session ID if unnamed. Sidebar rows show the workspace folder under the title.
+- **Title:** the sidebar, header, and browser tab show the session name, or the session ID if unnamed. Sidebar rows show the workspace folder under the title, with a count of background processes when any run. Hover a row for its full name and path.
 - **Order:** drag a row within **Open here** or **Available**, or press Alt+Up/Down on it. The order is shared by every browser on this hub and kept in `~/.ene/hub-order.json`, so it survives reloads and hub restarts. New sessions go last; sessions in a terminal and search results cannot be moved.
 - **Scroll position:** each session keeps its place when you switch away; one that was following the latest output stays at the bottom.
 - **Rename:** click the session name in the header; Enter saves (same as `/name <name>`), Escape cancels.
-- **Star:** click the star icon on any sidebar row or in the session header (same as `/star`). Live starred sessions stay in their live group; stopped ones appear under **Starred** at the bottom so you can resume them after a stop or reboot.
+- **Row actions:** star, detach, and end buttons appear over the right end of a sidebar row on hover or keyboard focus, so names and folders use the full width. On touch screens they stay visible.
+- **Star:** click the star icon on any sidebar row or in the session header (same as `/star`). A small star beside the name marks starred sessions. Live starred sessions stay in their live group; stopped ones appear under **Starred** at the bottom so you can resume them after a stop or reboot.
 - **Fork:** `/fork [name]` opens the new session here and switches to it; the original stays open under **Open here**.
 - **Clear:** `/clear` starts a new unnamed session in the same workspace with the same model, switches to it automatically, and stops the old one (its conversation remains resumable).
 - **Detach:** the unlink icon in the session header or on an "Open here" sidebar row; one click. The worker keeps running.
