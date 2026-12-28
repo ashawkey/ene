@@ -988,6 +988,7 @@ class Hub:
 
         name = record.get("name") or runtime_id[:8]
         session = RemoteSession(runtime_id, {
+            "peer_api": record.get("peer_api"),
             "title": name,
             "name": record.get("name", ""),
             "cwd": record.get("workspace", ""),
@@ -1776,6 +1777,22 @@ class Hub:
                 return {"path": str(target)}
 
             return await asyncio.get_running_loop().run_in_executor(None, create)
+
+        @app.get("/api/sessions/{session_id}/peers")
+        async def session_peers(request: Request, session_id: str):
+            """On-demand mention candidates; selecting a peer never opens its conversation."""
+            require_login(request)
+            session = self.get_session(session_id)
+            if session is None:
+                raise HTTPException(status_code=404, detail="Session not found.")
+            if session.meta.get("peer_api") != 2:
+                raise HTTPException(status_code=409, detail="Worker does not support peer mentions.")
+            from ene.peers import peer_choices
+
+            try:
+                return {"peers": await asyncio.to_thread(peer_choices, session_id)}
+            except OSError as exc:
+                raise HTTPException(status_code=503, detail="Peer list unavailable.") from exc
 
         @app.get("/api/sessions/{session_id}/path-completions")
         async def path_completions(

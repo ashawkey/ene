@@ -1025,6 +1025,9 @@ button.step-head:hover { background: var(--hover); }
 .s-label { flex: none; font-family: var(--mono); font-size: 12.5px; color: var(--text); }
 .s-detail { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); }
 .s-enter { margin-left: auto; color: var(--text-3); }
+.s-peer { display: grid; flex: 1; min-width: 0; gap: 2px; }
+.s-peer .s-detail, .s-meta { font-size: 12px; }
+.s-meta { flex: none; font-family: var(--mono); color: var(--text-3); }
 
 /* Leave room for the composer and keep the dismiss button outside the scroll area. */
 .prompt-sheet {

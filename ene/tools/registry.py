@@ -37,6 +37,8 @@ GATE_IMAGE = "image"
 GATE_INTERACTIVE = "interactive"
 #   "delegation" -> this agent is allowed to spawn subagents (depth < limit)
 GATE_DELEGATION = "delegation"
+# Only an independent live worker has an addressable peer inbox.
+GATE_PEERS = "peers"
 
 
 @dataclass(frozen=True)
@@ -60,6 +62,11 @@ class ToolSpec:
     describe: Callable[[dict[str, Any]], ToolCallDescription] | None = None
     describe_output: Callable[[dict[str, Any]], str] | None = None
 
+    def allowed_for(self, persona_tools: frozenset[str] | None) -> bool:
+        """Apply the same persona policy to advertisement and model dispatch."""
+        required = self.name if self.source == BUILTIN_SOURCE else "load_skill"
+        return persona_tools is None or required in persona_tools
+
 
 # ---------------------------------------------------------------------------
 # Built-in tool table
@@ -70,6 +77,9 @@ class ToolSpec:
 _BUILTIN_TABLE: dict[str, tuple[str, str | None]] = {
     "start_process": ("_start_process", None),
     "inspect_processes": ("_inspect_processes", None),
+    "list_peers": ("_list_peers", GATE_PEERS),
+    "notify_peer": ("_notify_peer", GATE_PEERS),
+    "peer_recent": ("_peer_recent", GATE_PEERS),
     "stop_process": ("_stop_process", None),
     "read_file": ("_read_file", None),
     "read_image": ("_read_image", GATE_IMAGE),
@@ -105,6 +115,8 @@ CONCURRENCY_SAFE_BUILTIN_TOOLS = frozenset({
     "web_search",
     "web_fetch",
     "inspect_processes",
+    "list_peers",
+    "peer_recent",
     "subagent",
 })
 
@@ -293,6 +305,7 @@ class ToolRegistry:
         supports_image: bool,
         interactive: bool = True,
         delegation: bool = True,
+        peers: bool = False,
     ) -> list[dict[str, Any]]:
         """Return the OpenAI tool schemas to advertise for the current turn.
 
@@ -306,16 +319,9 @@ class ToolRegistry:
             GATE_IMAGE: supports_image,
             GATE_INTERACTIVE: interactive,
             GATE_DELEGATION: delegation,
+            GATE_PEERS: peers,
         }
-        allow_skill_tools = persona_tools is None or "load_skill" in persona_tools
-        advertised: list[dict[str, Any]] = []
-        for spec in self._specs.values():
-            if spec.gate is not None and not gate_ok[spec.gate]:
-                continue
-            if spec.source == BUILTIN_SOURCE:
-                if persona_tools is not None and spec.name not in persona_tools:
-                    continue
-            elif not allow_skill_tools:
-                continue
-            advertised.append(spec.schema)
-        return advertised
+        return [
+            spec.schema for spec in self._specs.values()
+            if (spec.gate is None or gate_ok[spec.gate]) and spec.allowed_for(persona_tools)
+        ]

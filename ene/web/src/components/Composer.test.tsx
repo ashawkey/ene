@@ -3,13 +3,15 @@ import { useState } from 'react'
 import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { deleteAttachment, pathCompletions, sessionOptions, uploadRaw } from '../lib/api'
+import { ApiError, deleteAttachment, pathCompletions, sessionOptions, sessionPeers, uploadRaw } from '../lib/api'
 import { resetTransfers } from '../lib/transfers'
 import { Composer } from './Composer'
+import { PromptSheet } from './PromptSheet'
 
 vi.mock('../lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/api')>()),
   pathCompletions: vi.fn(),
+  sessionPeers: vi.fn(),
   sessionOptions: vi.fn(),
   uploadRaw: vi.fn(),
   deleteAttachment: vi.fn(async () => ({ ok: true })),
@@ -20,6 +22,7 @@ function Input(props: Partial<ComponentProps<typeof Composer>>) {
   return (
     <Composer
       sessionId="s1"
+      active
       draft={draft}
       onDraft={setDraft}
       onSubmit={() => true}
@@ -48,6 +51,7 @@ function Input(props: Partial<ComponentProps<typeof Composer>>) {
 
 beforeEach(() => {
   vi.useFakeTimers()
+  vi.mocked(sessionPeers).mockResolvedValue([])
   vi.mocked(pathCompletions).mockResolvedValue(['@ene/'])
   // Model choices load only in the picker tests, so other updates stay inside act().
   vi.mocked(sessionOptions).mockReturnValue(new Promise(() => {}))
@@ -88,6 +92,307 @@ describe('composer completion', () => {
   })
 })
 
+describe('composer peer mentions', () => {
+  const first = { peer_id: 'a'.repeat(32), name: 'Reviewer', cwd: '/work/web', state: 'working' }
+  const other = { peer_id: 'b'.repeat(32), name: '', cwd: '/elsewhere/tools', state: 'input' }
+  const message = () => screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement
+  const type = (value: string, caret = value.length) => fireEvent.change(message(), { target: { value, selectionStart: caret, selectionEnd: caret } })
+  const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(50) })
+
+  it('keeps files at @ and filters one peer snapshot at # by name, cwd or ID', async () => {
+    vi.mocked(sessionPeers).mockResolvedValue([{ ...first, peer_id: 'c'.repeat(32), name: 'Self' }, first, other])
+    const onSubmit = vi.fn(() => true)
+    render(<Input sessionId={'c'.repeat(32)} onSubmit={onSubmit} />)
+    type('mail me@example.org')
+    expect(sessionPeers).not.toHaveBeenCalled()
+    type('@')
+    await settle()
+    expect(screen.getByRole('option', { name: 'ene/' })).toBeVisible()
+    expect(sessionPeers).not.toHaveBeenCalled()
+    type('#')
+    await settle()
+    expect(screen.queryByRole('option', { name: /Self/ })).toBeNull()
+    expect(screen.getByRole('option', { name: '#Reviewer /work/web aaaaaaaa · working' })).toBeVisible()
+    expect(screen.getByRole('option', { name: '#tools /elsewhere/tools bbbbbbbb · input' })).toBeVisible()
+    expect(screen.queryByRole('option', { name: 'ene/' })).toBeNull()
+    type('#/elsewhere')
+    expect(screen.getAllByRole('option')).toHaveLength(1)
+    type('#REVIEW')
+    expect(screen.getByRole('option', { name: /Reviewer/ })).toBeVisible()
+    expect(screen.queryByRole('option', { name: /tools/ })).toBeNull()
+    type('#bbbb')
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+    expect(screen.getAllByRole('option')).toHaveLength(1)
+    expect(sessionPeers).toHaveBeenCalledExactlyOnceWith('c'.repeat(32))
+    expect(pathCompletions).toHaveBeenCalledExactlyOnceWith('c'.repeat(32), '')
+    fireEvent.click(screen.getByRole('option', { name: /tools/ }))
+    expect(message()).toHaveValue(`#${other.peer_id}`)
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('selects by keyboard at the caret without consuming IME keys, sending, or losing the rest of the draft', async () => {
+    vi.mocked(sessionPeers).mockResolvedValue([first, { ...other, name: first.name }])
+    const onSubmit = vi.fn(() => true)
+    render(<Input onSubmit={onSubmit} />)
+    const prefix = 'ask #rev'
+    type(`${prefix}iew about it`, prefix.length)
+    await settle()
+    expect(pathCompletions).not.toHaveBeenCalled()
+    const row = screen.getByRole('option', { name: /aaaaaaaa/ })
+    expect(message()).not.toHaveAttribute('aria-activedescendant')
+    expect(message()).toHaveAttribute('aria-controls', screen.getByRole('listbox').id)
+    fireEvent.compositionStart(message())
+    for (const key of ['Escape', 'ArrowDown', 'Tab', 'Enter']) expect(fireEvent.keyDown(message(), { key })).toBe(true)
+    expect(message()).toHaveValue(`${prefix}iew about it`)
+    fireEvent.compositionEnd(message())
+    fireEvent.keyDown(message(), { key: 'ArrowDown' })
+    expect(message()).toHaveAttribute('aria-activedescendant', row.id)
+    expect(row).toHaveAttribute('aria-selected', 'true')
+    fireEvent.keyDown(message(), { key: 'Enter' })
+    await settle()
+    expect(message()).toHaveValue(`ask #${first.peer_id} about it`)
+    expect(message().selectionStart).toBe(`ask #${first.peer_id} `.length)
+    expect(screen.queryByRole('listbox')).toBeNull()
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['问 #rev|iew，明天再回复。', '问 #{id}，明天再回复。'],
+    ['ask #rev|iew,then reply!', 'ask #{id},then reply!'],
+    ['ask #rev|iewXYZ, then reply!', 'ask #{id}iewXYZ, then reply!'],
+    ['ask #/work/we|b, later', 'ask #{id}, later'],
+    ['#aa|aa later', '#{id} later'],
+    [`ask #AA|${'b'.repeat(30)}, then reply`, 'ask #{id}, then reply'],
+    [`ask #|${'b'.repeat(32)}，明天`, 'ask #{id}，明天'],
+    [`ask #aa|${'b'.repeat(31)} later`, `ask #{id}${'b'.repeat(31)} later`],
+    ['read @dir/fi|le.txt,', 'read @dir/file.txt,'],
+  ])('replaces only the confirmed suffix in %s', async (marked, expected) => {
+    vi.mocked(sessionPeers).mockResolvedValue([first])
+    vi.mocked(pathCompletions).mockResolvedValue(['@dir/file.txt'])
+    const onSubmit = vi.fn(() => true)
+    render(<Input onSubmit={onSubmit} />)
+    type(marked.replace('|', ''), marked.indexOf('|'))
+    await settle()
+    fireEvent.keyDown(message(), { key: 'Tab' })
+    expect(message()).toHaveValue(expected.replace('{id}', first.peer_id))
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['@src/', 'read @sr| later', 'read @src/| later'],
+    ['@README.md', 'read @rea| later', 'read @README.md |later'],
+    ['@README.md', 'read @rea|明天', 'read @README.md |明天'],
+    ['@README.md', 'read @rea|, later', 'read @README.md|, later'],
+  ])('completes %s in %s with the caret at the insertion point', async (row, before, after) => {
+    vi.mocked(pathCompletions).mockResolvedValue([row])
+    render(<Input sessionId="path-caret" />)
+    type(before.replace('|', ''), before.indexOf('|'))
+    await settle()
+    fireEvent.keyDown(message(), { key: 'Tab' })
+    await settle()
+    expect(message()).toHaveValue(after.replace('|', ''))
+    expect(message().selectionStart).toBe(after.indexOf('|'))
+    if (row.endsWith('/')) expect(pathCompletions).toHaveBeenLastCalledWith('path-caret', 'src/')
+  })
+
+  it.each([
+    ['#', `#${first.peer_id}`], ['#re', `#${first.peer_id}`], ['@read', '@README.md '],
+  ])('keeps focus and honors a fast Tab during lookup for %s', async (draft, expected) => {
+    vi.mocked(sessionPeers).mockResolvedValue([first])
+    vi.mocked(pathCompletions).mockResolvedValue(['@README.md'])
+    render(<Input />)
+    act(() => message().focus())
+    type(draft)
+    expect(screen.getByRole('status')).toBeVisible()
+    expect(fireEvent.keyDown(message(), { key: 'Tab', shiftKey: true })).toBe(true)
+    expect(fireEvent.keyDown(message(), { key: 'Tab' })).toBe(false)
+    await settle()
+    expect(message()).toHaveFocus()
+    expect(message()).toHaveValue(expected)
+  })
+
+  it.each(['edit', 'Escape', 'blur', 'composition'])('cancels a pending Tab on %s', async (action) => {
+    let reply!: (peers: typeof first[]) => void
+    vi.mocked(sessionPeers).mockReturnValue(new Promise((resolve) => { reply = resolve }))
+    render(<Input />)
+    type('#re')
+    expect(fireEvent.keyDown(message(), { key: 'Tab' })).toBe(false)
+    if (action === 'edit') type('#rev')
+    if (action === 'Escape') fireEvent.keyDown(message(), { key: 'Escape' })
+    if (action === 'blur') fireEvent.blur(message())
+    if (action === 'composition') fireEvent.compositionStart(message())
+    await act(async () => reply([first]))
+    expect(message()).toHaveValue(action === 'edit' ? '#rev' : '#re')
+  })
+
+  it('submits literal hashes when the worker definitively does not support peer lookup', async () => {
+    vi.mocked(sessionPeers).mockRejectedValue(new ApiError('Worker does not support peer mentions.', 409))
+    const onSubmit = vi.fn(() => true)
+    const { rerender } = render(<Input onSubmit={onSubmit} />)
+    type('see #issue')
+    await settle()
+    expect(screen.getByRole('status')).toHaveTextContent('does not support peer mentions')
+    fireEvent.keyDown(message(), { key: 'Enter' })
+    expect(onSubmit).toHaveBeenCalledWith('see #issue')
+    type('also #other')
+    fireEvent.keyDown(message(), { key: 'Enter' })
+    expect(onSubmit).toHaveBeenLastCalledWith('also #other')
+    expect(sessionPeers).toHaveBeenCalledTimes(1)
+
+    rerender(<Input connected={false} onSubmit={onSubmit} />)
+    vi.mocked(sessionPeers).mockResolvedValue([first])
+    rerender(<Input onSubmit={onSubmit} />)
+    type('#rev')
+    await settle()
+    expect(screen.getByRole('option', { name: /Reviewer/ })).toBeVisible()
+  })
+
+  it.each([0, 503])('does not submit a peer query before lookup or after a transient failure (%i)', async (status) => {
+    let fail!: () => void
+    vi.mocked(sessionPeers).mockReturnValue(new Promise((_, reject) => { fail = () => reject(new ApiError('Peer list unavailable.', status)) }))
+    const onSubmit = vi.fn(() => true)
+    render(<Input onSubmit={onSubmit} />)
+    type('#rev')
+    fireEvent.keyDown(message(), { key: 'Enter' })
+    expect(message()).toHaveValue('#rev')
+    await act(async () => fail())
+    expect(screen.getByRole('status')).toHaveTextContent('Peer list unavailable.')
+    fireEvent.keyDown(message(), { key: 'Enter' })
+    expect(onSubmit).not.toHaveBeenCalled()
+    fireEvent.keyDown(message(), { key: 'Escape' })
+    fireEvent.keyDown(message(), { key: 'Enter' })
+    expect(onSubmit).toHaveBeenCalledWith('#rev')
+  })
+
+  it('does not use old requests across sessions, and refreshes only when reopened', async () => {
+    let reply!: (peers: typeof first[]) => void
+    vi.mocked(sessionPeers).mockReturnValueOnce(new Promise((resolve) => { reply = resolve })).mockResolvedValue([other])
+    const { rerender } = render(<Input sessionId="one" active={false} />)
+    type('#')
+    expect(sessionPeers).not.toHaveBeenCalled()
+    rerender(<Input sessionId="one" />)
+    expect(screen.getByRole('status')).toHaveTextContent('Looking for peers…')
+    rerender(<Input sessionId="two" />)
+    await act(async () => reply([first]))
+    expect(screen.queryByRole('option', { name: /Reviewer/ })).toBeNull()
+    expect(screen.getByRole('option', { name: /tools/ })).toBeVisible()
+    fireEvent.keyDown(message(), { key: 'Escape' })
+    expect(message()).toHaveValue('#')
+    expect(screen.queryByRole('listbox')).toBeNull()
+    vi.mocked(sessionPeers).mockRejectedValueOnce(new Error('unavailable'))
+    type('#r')
+    await settle()
+    expect(screen.getByRole('status')).toHaveTextContent('Peer list unavailable.')
+    expect(sessionPeers).toHaveBeenCalledTimes(3)
+    expect(pathCompletions).not.toHaveBeenCalled()
+  })
+
+  it('reopens a bare peer picker without the previous explicit selection', async () => {
+    vi.mocked(sessionPeers).mockResolvedValue([first, other])
+    const onSubmit = vi.fn(() => true)
+    render(<Input onSubmit={onSubmit} />)
+    type('#')
+    await settle()
+    fireEvent.keyDown(message(), { key: 'ArrowUp' })
+    expect(screen.getByRole('option', { selected: true })).toHaveTextContent('#tools')
+    fireEvent.blur(message())
+    expect(screen.queryByRole('listbox')).toBeNull()
+    fireEvent.focus(message())
+    await settle()
+    expect(screen.getAllByRole('option')).toHaveLength(2)
+    expect(screen.queryByRole('option', { selected: true })).toBeNull()
+    fireEvent.keyDown(message(), { key: 'Enter' })
+    expect(onSubmit).toHaveBeenCalledWith('#')
+  })
+
+  it('leaves literal mentions and complete addresses alone', async () => {
+    const onSubmit = vi.fn(() => true)
+    render(<Input onSubmit={onSubmit} />)
+    vi.mocked(sessionPeers).mockResolvedValue([first])
+    type('ask #Reviewer')
+    await settle()
+    fireEvent.keyDown(message(), { key: 'Escape' })
+    fireEvent.keyDown(message(), { key: 'Enter' })
+    expect(onSubmit).toHaveBeenCalledWith('ask #Reviewer')
+    type(`ask #${first.peer_id}`)
+    expect(screen.queryByRole('listbox')).toBeNull()
+    fireEvent.keyDown(message(), { key: 'Enter' })
+    expect(onSubmit).toHaveBeenLastCalledWith(`ask #${first.peer_id}`)
+    expect(sessionPeers).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('composer reference picker edge cases', () => {
+  const peer = { peer_id: '1'.repeat(32), name: 'Notes', cwd: '/tmp', state: 'ready' }
+  const message = () => screen.getByRole('textbox', { name: 'Message' })
+  const type = (value: string) => fireEvent.change(message(), { target: { value } })
+  const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(50) })
+
+  it('does not treat Markdown headings or mid-word hashes as queries', () => {
+    const onSubmit = vi.fn(() => true)
+    render(<Input onSubmit={onSubmit} />)
+    for (const text of ['# Heading', '##', 'line\n### title', 'a#b', 'issue #123 ', `#${peer.peer_id}`]) {
+      type(text)
+      fireEvent.keyDown(message(), { key: 'Enter' })
+      expect(onSubmit).toHaveBeenLastCalledWith(text)
+    }
+    expect(sessionPeers).not.toHaveBeenCalled()
+  })
+
+  it('submits a bare # while loading or showing rows, but Tab explicitly picks one', async () => {
+    const onSubmit = vi.fn(() => true)
+    vi.mocked(sessionPeers).mockResolvedValue([peer])
+    render(<Input onSubmit={onSubmit} />)
+    type('#')
+    expect(screen.getByRole('status')).toHaveTextContent('Looking for peers')
+    fireEvent.keyDown(message(), { key: 'Enter' })
+    expect(onSubmit).toHaveBeenCalledWith('#')
+    type('literal #')
+    await settle()
+    expect(screen.getByRole('option')).toHaveAttribute('aria-selected', 'false')
+    fireEvent.keyDown(message(), { key: 'Enter' })
+    expect(onSubmit).toHaveBeenLastCalledWith('literal #')
+    type('#')
+    await settle()
+    fireEvent.keyDown(message(), { key: 'Tab' })
+    expect(message()).toHaveValue(`#${peer.peer_id}`)
+    expect(onSubmit).toHaveBeenCalledTimes(2)
+  })
+
+  it('bounds rows after filtering, not the searchable directory', async () => {
+    const peers = Array.from({ length: 80 }, (_, i) => ({ ...peer, peer_id: i.toString(16).padStart(32, '0'), name: `person ${i}` }))
+    vi.mocked(sessionPeers).mockResolvedValue(peers)
+    render(<Input />)
+    type('#')
+    await settle()
+    expect(screen.getAllByRole('option')).toHaveLength(50)
+    type('#79')
+    expect(screen.getByRole('option', { name: /person 79/ })).toBeVisible()
+    type('#missing')
+    expect(screen.getByRole('status')).toHaveTextContent('No matching peers.')
+  })
+
+  it('closes the popup before dismissing a question or stopping a busy round', async () => {
+    const dismiss = vi.fn()
+    const cancel = vi.fn()
+    vi.mocked(sessionPeers).mockResolvedValue([peer])
+    render(<>
+      <PromptSheet prompt={{ id: 'p', kind: 'text', message: 'Question?', choices: [], default: '' }} active connected onAnswer={() => {}} onCancel={dismiss} />
+      <Input busy onCancel={cancel} />
+    </>)
+    type('#n')
+    await settle()
+    fireEvent.keyDown(message(), { key: 'Escape' })
+    expect(screen.queryByRole('listbox')).toBeNull()
+    expect(message()).toHaveValue('#n')
+    expect(dismiss).not.toHaveBeenCalled()
+    expect(cancel).not.toHaveBeenCalled()
+    fireEvent.keyDown(message(), { key: 'Escape' })
+    expect(dismiss).toHaveBeenCalledTimes(1)
+    expect(cancel).not.toHaveBeenCalled()
+  })
+})
+
 describe('composer file lookup notes', () => {
   it('opens the popup with a note while files are searched, then lists them', async () => {
     let resolve: (items: string[]) => void = () => {}
@@ -109,9 +414,26 @@ describe('composer file lookup notes', () => {
     const field = screen.getByRole('textbox', { name: 'Message' })
     fireEvent.change(field, { target: { value: '@zzz' } })
     await act(async () => { await vi.advanceTimersByTimeAsync(50) })
-    expect(screen.getByText('No matching files.')).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('No matching files.')
     fireEvent.keyDown(field, { key: 'Escape' })
-    expect(screen.queryByRole('listbox')).toBeNull()
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+})
+
+describe('composer file-only namespace', () => {
+  it('reports lookup errors and treats @peer: as an ordinary filename query', async () => {
+    vi.mocked(pathCompletions).mockRejectedValueOnce(new Error('offline')).mockResolvedValue(['@peer:123'])
+    render(<Input />)
+    const field = screen.getByRole('textbox', { name: 'Message' })
+    fireEvent.change(field, { target: { value: '@peer' } })
+    await act(async () => { await vi.advanceTimersByTimeAsync(50) })
+    expect(screen.getByRole('status')).toHaveTextContent('File list unavailable.')
+    fireEvent.change(field, { target: { value: '@peer:' } })
+    await act(async () => { await vi.advanceTimersByTimeAsync(50) })
+    expect(pathCompletions).toHaveBeenLastCalledWith('s1', 'peer:')
+    fireEvent.click(screen.getByRole('option', { name: 'peer:123' }))
+    expect(field).toHaveValue('@peer:123 ')
+    expect(sessionPeers).not.toHaveBeenCalled()
   })
 })
 

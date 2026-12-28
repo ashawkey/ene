@@ -79,6 +79,7 @@ class LiveTerminal:
         self.stopped = threading.Event()
         self.detaching = threading.Event()
         self.operation_id: str | None = None
+        self._prompt_lock = threading.Lock()
         self.prompt: dict[str, Any] | None = None
         self.pending: dict[str, Any] | None = None
         self.terminal: TerminalInput | None = None
@@ -182,7 +183,7 @@ class LiveTerminal:
         pending = session.get("pending")
         self.pending = dict(pending) if isinstance(pending, dict) else None
         label = session.get("name") or str(session.get("runtime_id", ""))[:8]
-        reattach_identifier = session.get("name") or str(session.get("runtime_id", ""))
+        reattach_identifier = str(self.record.get("runtime_id") or session.get("runtime_id", ""))
         workspace = session.get("workspace") or self.record.get("workspace")
         self.commands.update(session.get("commands", {}))
         self.commands.update(LOCAL_COMMANDS)
@@ -196,6 +197,12 @@ class LiveTerminal:
             commands=self.commands,
             system_message=self.console.system,
             persistent=True,
+            peer_runtime_id=(
+                str(session.get("runtime_id", ""))
+                if self.record.get("peer_api") == 2
+                and self.record.get("runtime_id") == session.get("runtime_id")
+                else ""
+            ),
             title_name=str(session.get("name") or Path(workspace).name),
             session_label=str(session.get("name") or self.conversation_id),
         )
@@ -574,10 +581,11 @@ class LiveTerminal:
             self.fork_runtime_id = data.get("runtime_id")
             self._interrupt_editor(RemotePrompt)
         elif kind == "prompt_open":
-            self.prompt = data
+            with self._prompt_lock:
+                self.prompt = data
             self._interrupt_editor(RemotePrompt)
         elif kind == "prompt_resolved":
-            self.prompt = None
+            self._clear_matching_prompt(data)
         elif kind == "context_status" and self.terminal is not None:
             self.terminal.set_context_status(ContextStatus(
                 int(data.get("context_tokens", 0)),
@@ -678,15 +686,17 @@ class LiveTerminal:
             self._send(message)
         except LiveError:
             # The reader reports the disconnect and stops the loop.
-            self.prompt = None
-            return
-        if answer is None:
-            self.prompt = None
-            return
-        if self.prompt is data or (
-            self.prompt is not None and self.prompt.get("id") == data.get("id")
-        ):
-            self.prompt = None
+            pass
+        self._clear_matching_prompt(data)
+
+    def _clear_matching_prompt(self, data: dict[str, Any]) -> None:
+        # The reader may already have opened the next prompt while we were sending.
+        with self._prompt_lock:
+            current = self.prompt
+            if current is data or (
+                current is not None and data.get("id") is not None and current.get("id") == data["id"]
+            ):
+                self.prompt = None
 
     def _render(self, kind: str, data: dict[str, Any], at: float | None = None) -> None:
         with self.render_lock:

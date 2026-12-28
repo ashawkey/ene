@@ -16,12 +16,14 @@ from typing import AsyncGenerator, Callable, Iterable
 
 from filelock import FileLock
 from prompt_toolkit import PromptSession
-from prompt_toolkit.application import run_in_terminal
-from prompt_toolkit.completion import Completer, Completion, merge_completers
-from prompt_toolkit.filters import is_searching
+from prompt_toolkit.application import get_app, run_in_terminal
+from prompt_toolkit.buffer import CompletionState
+from prompt_toolkit.completion import CompleteEvent, Completer, Completion, merge_completers
+from prompt_toolkit.filters import Condition, is_searching
 from prompt_toolkit.formatted_text.utils import fragment_list_width
 from prompt_toolkit.utils import get_cwidth
 from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.keys import Keys
 from prompt_toolkit.key_binding.bindings.search import accept_search
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.lexers import PygmentsLexer
@@ -63,6 +65,122 @@ class SlashCommandCompleter(Completer):
                 display=f"/{name}",
                 display_meta=self._commands[name],
             )
+
+
+def _reference_query(text: str, marker: str) -> str | None:
+    """Return the query after a word-start marker, including an empty query."""
+    pos = text.rfind(marker)
+    if pos < 0 or (pos and not text[pos - 1].isspace()):
+        return None
+    partial = text[pos + 1:]
+    return None if any(c.isspace() for c in partial) else partial
+
+
+_RUNTIME_ID = re.compile(r"[0-9a-f]{32}")
+_TAIL_PART = re.compile(r"[^\s\w]*\w+")
+
+
+def _reference_suffix(query: str, tail: str, fields: tuple[str, ...]) -> int:
+    """Only consume whole word parts confirmed by the selected name, ID or path.
+
+    Internal punctuation can belong to a path (le.txt); trailing punctuation
+    and unrecognized prose belong to the draft. Keep in sync with the composer.
+    """
+    end = 0
+    if query and tail and not tail[0].isspace():
+        folded = tuple(field.casefold() for field in fields)
+        while part := _TAIL_PART.match(tail, end):
+            if not any((query + tail[:part.end()]).casefold() in field for field in folded):
+                break
+            end = part.end()
+        if tail[end:end + 1] == "/" and any(
+            field.endswith((query + tail[:end + 1]).casefold()) for field in folded
+        ):
+            end += 1
+    return end
+
+
+class _PeerCompletion(Completion):
+    def __init__(self, peer_id: str, name: str, cwd: str, state: str, partial: str):
+        super().__init__(
+            text=f"#{peer_id}", start_position=-len(partial) - 1, display=f"#{name}",
+            display_meta=f"{peer_id[:8]} · {state} · {cwd}",
+        )
+        self.fields = (name, cwd, peer_id) if peer_id.startswith(partial.lower()) else (name, cwd)
+
+    def suffix(self, query: str, tail: str) -> int:
+        # A complete address at the original caret need not belong to this row.
+        address = re.match(r"[a-fA-F0-9]{32}\b", query + tail)
+        if address and len(query) < address.end():
+            return address.end() - len(query)
+        return _reference_suffix(query, tail, self.fields)
+
+
+class HashPeerCompleter(Completer):
+    """Display names are searchable; only a full live address enters the draft."""
+
+    _TTL = 5.0
+    MAX_COMPLETIONS = 30
+
+    def __init__(self, runtime_id: str):
+        self._runtime_id = runtime_id
+        self._choices: list[dict[str, str]] | None = None
+        self._expires = 0.0
+        self._lock = threading.Lock()
+
+    def _refresh(self) -> None:
+        from ene.peers import peer_choices
+
+        # Prompt cancellation can leave the previous worker thread finishing.
+        with self._lock:
+            if time.monotonic() < self._expires:
+                return
+            try:
+                self._choices = peer_choices(self._runtime_id)
+            except OSError:
+                self._choices = None  # Unavailable, not an answered empty directory.
+            self._expires = time.monotonic() + self._TTL
+
+    @staticmethod
+    def query(document) -> str | None:
+        query = _reference_query(document.text_before_cursor, "#")
+        if query is None or _RUNTIME_ID.fullmatch(query.lower()):
+            return None  # A selected address is complete. Let Enter submit.
+        return query
+
+    def answered(self) -> bool:
+        return self._choices is not None and time.monotonic() < self._expires
+
+    async def get_completions_async(self, document, complete_event):
+        if self.query(document) is None:
+            return
+        if time.monotonic() >= self._expires:
+            await asyncio.to_thread(self._refresh)
+        for completion in self.get_completions(document, complete_event):
+            yield completion
+
+    def get_completions(self, document, complete_event):
+        # Synchronous prompt_toolkit bindings must never access the registry.
+        partial = self.query(document)
+        if partial is None:
+            return
+        query = partial.casefold()
+        count = 0
+        for peer in self._choices or ():
+            peer_id = peer.get("peer_id")
+            if (
+                not isinstance(peer_id, str) or not _RUNTIME_ID.fullmatch(peer_id)
+                or peer_id == self._runtime_id
+            ):
+                continue
+            cwd = peer["cwd"]
+            name = peer["name"].strip() or Path(cwd).name or "Unnamed session"
+            if query not in name.casefold() and not peer_id.startswith(query) and query not in cwd.casefold():
+                continue
+            yield _PeerCompletion(peer_id, name, cwd, peer["state"], partial)
+            count += 1
+            if count >= self.MAX_COMPLETIONS:
+                return
 
 
 class AtFileCompleter(Completer):
@@ -114,7 +232,9 @@ class AtFileCompleter(Completer):
         ".ene",  # our own cache dir
     })
 
-    def __init__(self, work_dir: str | Path | None = None, *, confine: bool = False) -> None:
+    def __init__(
+        self, work_dir: str | Path | None = None, *, confine: bool = False,
+    ) -> None:
         self._work_dir = Path(work_dir or os.getcwd()).resolve()
         # When set (the web hub), directory listing never leaves work_dir.
         self._confine = confine
@@ -135,29 +255,8 @@ class AtFileCompleter(Completer):
     # ------------------------------------------------------------------
 
     def get_completions(self, document, complete_event):
-        text = document.text_before_cursor
-        at_pos = text.rfind("@")
-        if at_pos == -1:
-            return
-
-        # @ must start a word (preceded by whitespace / BOL / newline)
-        if at_pos > 0 and text[at_pos - 1] not in (" ", "\n", "\t", "\r"):
-            return
-
-        partial = text[at_pos + 1:]
-
-        # Bail out if the very next character is whitespace — the user
-        # hasn't started typing a path yet (e.g. "@ ").  A bare "@"
-        # (empty *partial*) is allowed and shows the top-level listing.
-        if partial and partial[0] in (" ", "\t"):
-            return
-
-        # Bail out if there is any whitespace in *partial* — means the
-        # cursor has moved past the @ token and the user is typing
-        # additional text.  This avoids expensive re-scans once the file
-        # path is confirmed.  (The backend's _AT_PATH_RE also rejects
-        # whitespace inside @ references, so this is consistent.)
-        if " " in partial or "\t" in partial:
+        partial = _reference_query(document.text_before_cursor, "@")
+        if partial is None:
             return
 
         # Use classic prefix listing when the directory portion is exact.
@@ -595,6 +694,7 @@ class TerminalInput:
         persistent: bool = False,
         title_name: str = "",
         session_label: str = "",
+        peer_runtime_id: str = "",
     ):
         self._prompt_label = prompt_label
         self._system_message = system_message
@@ -640,6 +740,11 @@ class TerminalInput:
             "": "ansiyellow",
         })
 
+        completers: list[Completer] = [SlashCommandCompleter(commands)] if commands else []
+        completers.append(AtFileCompleter(work_dir))
+        self._peers = HashPeerCompleter(peer_runtime_id) if _RUNTIME_ID.fullmatch(peer_runtime_id) else None
+        if self._peers:
+            completers.append(self._peers)
         self.history = SharedFileHistory(str(history_path)) if history_path else None
         self._session = PromptSession(
             multiline=True,
@@ -654,10 +759,7 @@ class TerminalInput:
                 self._has_pending, self._allows_submission_while_pending
             ),
             validate_while_typing=False,
-            completer=merge_completers(
-                ([SlashCommandCompleter(commands)] if commands else [])
-                + [AtFileCompleter(work_dir)]
-            ),
+            completer=merge_completers(completers),
             erase_when_done=True,
         )
         self._title_thread: threading.Thread | None = None
@@ -808,20 +910,81 @@ class TerminalInput:
     def _create_keybindings(self) -> KeyBindings:
         kb = KeyBindings()
 
+        peers = getattr(self, "_peers", None)
+
+        def after_escape(event):
+            return [key.key for key in event.previous_key_sequence] == [Keys.Escape]
+
+        def original(buf):
+            return buf.complete_state.original_document if buf.complete_state else buf.document
+
+        def apply(buf, completion):
+            # A browsed PTK row is a preview; match the tail at the original caret.
+            doc = original(buf)
+            suffix = 0
+            if completion.text.startswith(("@", "#")):
+                query = doc.text_before_cursor[completion.start_position:][1:]
+                if isinstance(completion, _PeerCompletion):
+                    suffix = completion.suffix(query, doc.text_after_cursor)
+                else:
+                    suffix = _reference_suffix(query.replace("\\", "/"), doc.text_after_cursor.replace("\\", "/"), (completion.text[1:],))
+            buf.apply_completion(completion)
+            if suffix:
+                buf.delete(count=suffix)
+
         @kb.add("enter", filter=~is_searching)
         def _(event):
             buf = event.current_buffer
-            if buf.complete_state is not None:
-                state = buf.complete_state
-                completion = state.current_completion
-                if completion is None and state.completions:
-                    completion = state.completions[0]
-                if completion is not None:
-                    buf.apply_completion(completion)
-                else:
-                    buf.complete_state = None
-            else:
-                buf.validate_and_handle()
+            state = buf.complete_state
+            doc = original(buf)
+            if state and state.completions:
+                row = state.current_completion or state.completions[0]
+                if state.current_completion or not (row.text.startswith(("#", "@")) and row.start_position == -1):
+                    apply(buf, row)
+                    return
+            elif peers and peers.query(doc) and not after_escape(event):
+                # A fast Enter may precede even PTK's empty loading state.
+                # Never send a partial address while discovery is outstanding.
+                if not peers.answered():
+                    if not state:
+                        buf.start_completion()
+                    return
+                row = next(peers.get_completions(doc, None), None)
+                if row:
+                    apply(buf, row)
+                    return
+            buf.cancel_completion()
+            buf.validate_and_handle()
+
+        @Condition
+        def reference_tab():
+            doc = original(get_app().current_buffer)
+            return bool(peers and peers.query(doc) is not None) or (
+                bool(doc.text_after_cursor[:1].strip()) and _reference_query(doc.text_before_cursor, "@") is not None
+            )
+
+        @kb.add("tab", filter=reference_tab & ~is_searching)
+        def _(event):
+            buf = event.current_buffer
+            state = buf.complete_state
+            if state and state.completions:
+                apply(buf, state.current_completion or state.completions[0])
+                return
+            # With a closed menu PTK's default Tab inserts the common suffix
+            # directly, bypassing apply_completion and duplicating the tail.
+            # This state also cancels our deferred pick on edit, move or Esc.
+            doc = buf.document
+            pending = buf.complete_state = CompletionState(doc)
+
+            async def pick_first():
+                async for row in buf.completer.get_completions_async(doc, CompleteEvent(completion_requested=True)):
+                    if buf.complete_state is pending:
+                        apply(buf, row)
+                    break
+                if buf.complete_state is pending:
+                    buf.cancel_completion()
+
+            event.app.create_background_task(pick_first())
 
         @kb.add("escape", "enter", filter=~is_searching)
         def _(event):
@@ -859,7 +1022,10 @@ class TerminalInput:
 
         @kb.add("escape", filter=~is_searching)
         def _(event):
-            if self._busy and self._cancel is not None:
+            buf = event.current_buffer
+            if buf.complete_state or (peers and peers.query(buf.document) and not peers.answered() and not after_escape(event)):
+                buf.cancel_completion()
+            elif self._busy and self._cancel is not None:
                 self._cancel()
 
         if getattr(self, "_persistent", False):

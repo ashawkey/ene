@@ -4,6 +4,8 @@ import base64
 import os
 import shutil
 from pathlib import Path
+from stat import S_ISREG
+from threading import Lock
 from typing import Any
 
 import pathspec
@@ -202,30 +204,137 @@ def _count_lines(f, max_bytes: int = MAX_LINE_COUNT_BYTES) -> tuple[int, bool]:
     return count, True
 
 
+# Cheap enough for windowed reads: no extra content scan. This is a change
+# detector, not a content hash or a filesystem compare-and-swap.
+_FileVersion = tuple[int, int, int, int, int | None]
+
+
+def _file_version(stat: os.stat_result) -> _FileVersion:
+    # POSIX ctime also changes for same-size edits that restore mtime (and
+    # for metadata-only changes). On Windows it may instead be creation time.
+    ctime = stat.st_ctime_ns if os.name == "posix" else None
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, ctime
+
+
+def _version_at(path: Path) -> _FileVersion | None:
+    try:
+        return _file_version(path.stat())
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def _open_for_write(target: Path, expected: _FileVersion | None, binary: bool):
+    """Open for a tracked write, returning None if the target changed."""
+    encoding = None if binary else "utf-8"
+    if expected is None:
+        try:
+            # Exclusive create must act on the target of a dangling symlink,
+            # not reject the link itself as an already existing file.
+            return open(target, "xb" if binary else "x", encoding=encoding)
+        except FileExistsError:
+            return None
+
+    # Do not resurrect a deleted file or truncate a replacement on open. Use
+    # the usual write-only access (write_file doesn't require read permission).
+    def existing_only(name, flags):
+        return os.open(name, flags & ~(os.O_CREAT | os.O_TRUNC))
+
+    try:
+        f = open(target, "wb" if binary else "w", encoding=encoding, opener=existing_only)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    try:
+        st = os.fstat(f.fileno())
+        if _file_version(st) == expected:
+            if S_ISREG(st.st_mode):
+                f.truncate(0)
+            return f
+    except BaseException:
+        f.close()
+        raise
+    f.close()
+    return None
+
+
+def _stale_file(path: Path) -> dict[str, Any]:
+    return {
+        "error": f"File changed: {path}. Re-read it with read_file (read_image for images) before retrying.",
+        "stale_file": True,
+        "success": False,
+    }
+
+
 class FileToolsMixin:
+    # Maps are per executor, allocated on first observation. Concurrent read
+    # tools hold the lock only to publish their observations, never during I/O.
+    _observations_lock = Lock()
+    _file_observations: dict[Path, tuple[Path, _FileVersion | None]] | None = None
+
+    def clear_file_observations(self) -> None:
+        """Forget in-memory versions when replacing this executor's session."""
+        with self._observations_lock:
+            self._file_observations = None
+
+    def _observe_file(self, path: Path, target: Path, version: _FileVersion | None) -> None:
+        with self._observations_lock:
+            if self._file_observations is None:
+                self._file_observations = {}
+            self._file_observations[path] = self._file_observations[target] = (target, version)
+
+    def _missing_read(self, path: Path, file: str) -> dict[str, Any]:
+        # An explicit missing read observes absence; it does not forget the
+        # path. A subsequent create is safe only while the target stays absent.
+        self._observe_file(path, path.resolve(), None)
+        return {"error": f"File not found: {file}", "success": False}
+
+    def _observed_file_changed(self, path: Path, target: Path, version: _FileVersion | None) -> bool:
+        with self._observations_lock:
+            observations = self._file_observations
+            if not observations:
+                return False
+            # A known spelling that now follows a different symlink is stale.
+            # Otherwise consult the shared target stamp, so our own edits via
+            # another spelling don't make the earlier spelling falsely stale.
+            binding = observations.get(path)
+            return (binding is not None and binding[0] != target) or (
+                target in observations and observations[target] != (target, version)
+            )
+
     def _track(self, method: str, *args: Any) -> Any:
         """Record a change with the tracker, returning its record (or None)."""
         if self._change_tracker and self._get_round_id:
             return getattr(self._change_tracker, method)(self._get_round_id(), *args)
         return None
 
-    def _write_tracked(self, file_path: Path, data: str | bytes, record: Any) -> None:
-        """Write *data*, dropping *record* if the file could not be opened.
+    def _write_tracked(
+        self, file_path: Path, target: Path, data: str | bytes, record: Any, expected: _FileVersion | None,
+    ) -> dict[str, Any] | None:
+        """Write *data*, dropping *record* if we refuse or cannot open it.
 
-        Once open succeeds the file is truncated, so the record (and its
-        before-snapshot) must stay for rewind even if the write then fails.
+        Once creation or truncation succeeds the record (and its before-
+        snapshot) must stay for rewind even if the subsequent write fails.
         """
         try:
-            if isinstance(data, bytes):
-                f = open(file_path, "wb")
-            else:
-                f = open(file_path, "w", encoding="utf-8")
+            # The tracker snapshotted `target`. If the caller's spelling now
+            # resolves elsewhere, do not create or overwrite either file.
+            # Otherwise open that same target, not the mutable alias again.
+            f = None
+            if file_path.resolve() == target:
+                f = _open_for_write(target, expected, isinstance(data, bytes))
+            if f is None:
+                if record is not None:
+                    self._change_tracker.discard(record)
+                return _stale_file(file_path)
         except BaseException:
             if record is not None:
                 self._change_tracker.discard(record)
             raise
         with f:
             f.write(data)
+            f.flush()
+            version = _file_version(os.fstat(f.fileno()))
+        self._observe_file(file_path, target, version)
+        return None
 
     def _resolve_path(self, path: str | os.PathLike[str]) -> Path:
         """Resolve a caller path lexically against the executor's work directory."""
@@ -239,8 +348,8 @@ class FileToolsMixin:
         start = max(1, offset or 1)
         effective_limit = limit if limit is not None else MAX_READ_LINES
         file_path = self._resolve_path(file)
-        if not file_path.exists():
-            return {"error": f"File not found: {file}", "success": False}
+        if _version_at(file_path) is None:
+            return self._missing_read(file_path, file)
         if not file_path.is_file():
             return {"error": f"Path is not a file: {file}", "success": False}
 
@@ -256,7 +365,11 @@ class FileToolsMixin:
         # Lines are split and counted as bytes and only the window is decoded,
         # so content outside it can neither fail the read nor be decoded.
         try:
+            target = file_path.resolve()
             with open(file_path, "rb") as f:
+                # Use the opened descriptor *before* reading, not a later stat
+                # of the name (it may have been replaced during a long read).
+                version = _file_version(os.fstat(f.fileno()))
                 for index, line in enumerate(f):
                     lines_seen = index + 1
                     if index < skip:
@@ -269,6 +382,8 @@ class FileToolsMixin:
                     lines.pop()
                     remaining_lines, count_exact = _count_lines(f)
                     remaining_lines += 1
+        except (FileNotFoundError, NotADirectoryError):
+            return self._missing_read(file_path, file)
         except UnicodeDecodeError:
             return {"error": f"Cannot read binary file: {file}", "success": False}
 
@@ -311,33 +426,38 @@ class FileToolsMixin:
         }
         if truncated:
             result["truncation_reason"] = "character cap" if truncated_by_chars else "line cap"
+        self._observe_file(file_path, target, version)
         return result
 
     def _read_image(self, file: str) -> dict[str, Any]:
         """Read an image into an OpenAI-compatible data URL."""
         file_path = self._resolve_path(file)
-        if not file_path.exists():
-            return {"error": f"File not found: {file}", "success": False}
+        if _version_at(file_path) is None:
+            return self._missing_read(file_path, file)
         if not file_path.is_file():
             return {"error": f"Path is not a file: {file}", "success": False}
 
         # Reject oversized files before reading: a mistyped path (a video, a
         # binary dump) would otherwise be read whole and base64-expanded into
         # the provider payload with no bound.
+        target = file_path.resolve()
         try:
-            size = file_path.stat().st_size
+            with file_path.open("rb") as f:
+                stat = os.fstat(f.fileno())
+                version = _file_version(stat)
+                if stat.st_size > MAX_IMAGE_BYTES:
+                    return {
+                        "error": (
+                            f"Image too large: {file} ({_human_size(stat.st_size)} exceeds the "
+                            f"{_human_size(MAX_IMAGE_BYTES)} limit)."
+                        ),
+                        "success": False,
+                    }
+                data = f.read(stat.st_size)
+        except (FileNotFoundError, NotADirectoryError):
+            return self._missing_read(file_path, file)
         except OSError as e:
             return {"error": f"Cannot read image: {file}: {e}", "success": False}
-        if size > MAX_IMAGE_BYTES:
-            return {
-                "error": (
-                    f"Image too large: {file} ({_human_size(size)} exceeds the "
-                    f"{_human_size(MAX_IMAGE_BYTES)} limit)."
-                ),
-                "success": False,
-            }
-
-        data = file_path.read_bytes()
         mime_type = _image_mime_type(data)
         if mime_type is None:
             return {
@@ -346,6 +466,7 @@ class FileToolsMixin:
             }
 
         encoded = base64.b64encode(data).decode("ascii")
+        self._observe_file(file_path, target, version)
         return {
             "message": f"Image loaded: {file} ({mime_type}, {_human_size(len(data))})",
             "image_url": f"data:{mime_type};base64,{encoded}",
@@ -358,9 +479,14 @@ class FileToolsMixin:
     def _write_file(self, file: str, content: str) -> dict[str, Any]:
         """Write content to file, creating parent directories."""
         file_path = self._resolve_path(file)
+        target = file_path.resolve()
+        expected = _version_at(target)
+        if self._observed_file_changed(file_path, target, expected):
+            return _stale_file(file_path)
         file_path.parent.mkdir(parents=True, exist_ok=True)
-        record = self._track("track_write", str(file_path), content)
-        self._write_tracked(file_path, content, record)
+        record = self._track("track_write", str(target), content)
+        if error := self._write_tracked(file_path, target, content, record, expected):
+            return error
 
         return {
             "message": f"Successfully wrote {len(content)} characters to {file}",
@@ -377,13 +503,17 @@ class FileToolsMixin:
     def _edit_file(self, file: str, old_text: str, new_text: str, replace_all: bool = False) -> dict[str, Any]:
         """Make a surgical edit to a file (whitespace-tolerant matching)."""
         file_path = self._resolve_path(file)
-        if not file_path.exists():
+        target = file_path.resolve()
+        expected = _version_at(target)
+        if expected is None:
             return {"error": f"File not found: {file}", "success": False}
-        if not file_path.is_file():
+        if self._observed_file_changed(file_path, target, expected):
+            return _stale_file(file_path)
+        if not target.is_file():
             return {"error": f"Path is not a file: {file}", "success": False}
 
         try:
-            raw, content, newline = _read_text_file(file_path)
+            raw, content, newline = _read_text_file(target)
         except UnicodeDecodeError:
             return {"error": f"Cannot edit binary file: {file}", "success": False}
 
@@ -392,8 +522,9 @@ class FileToolsMixin:
             return {"error": f"{error} (in {file})", "success": False}
 
         data = _encode_text(new_content, newline)
-        record = self._track("track_edit_result", str(file_path), raw, data)
-        self._write_tracked(file_path, data, record)
+        record = self._track("track_edit_result", str(target), raw, data)
+        if write_error := self._write_tracked(file_path, target, data, record, expected):
+            return write_error
 
         diff_msg = (
             f"Replaced {count} occurrence(s):\n- {old_text}\n+ {new_text}"
@@ -418,13 +549,17 @@ class FileToolsMixin:
             return {"error": "No edits provided.", "success": False}
 
         file_path = self._resolve_path(file)
-        if not file_path.exists():
+        target = file_path.resolve()
+        expected = _version_at(target)
+        if expected is None:
             return {"error": f"File not found: {file}", "success": False}
-        if not file_path.is_file():
+        if self._observed_file_changed(file_path, target, expected):
+            return _stale_file(file_path)
+        if not target.is_file():
             return {"error": f"Path is not a file: {file}", "success": False}
 
         try:
-            raw, content, newline = _read_text_file(file_path)
+            raw, content, newline = _read_text_file(target)
         except UnicodeDecodeError:
             return {"error": f"Cannot edit binary file: {file}", "success": False}
 
@@ -462,8 +597,9 @@ class FileToolsMixin:
             })
 
         data = _encode_text(working, newline)
-        record = self._track("track_edit_result", str(file_path), raw, data)
-        self._write_tracked(file_path, data, record)
+        record = self._track("track_edit_result", str(target), raw, data)
+        if write_error := self._write_tracked(file_path, target, data, record, expected):
+            return write_error
 
         return {
             "message": (
@@ -554,6 +690,7 @@ class FileToolsMixin:
                 "success": False,
             }
 
+        entry = target.parent.resolve() / target.name
         self._track("track_remove", str(target))
 
         # Remove a symlink itself, never the directory it points to.
@@ -562,4 +699,13 @@ class FileToolsMixin:
         else:
             target.unlink()
 
+        # Forget removed entries and descendants (not the target of a removed
+        # symlink). An unrelated file later created here starts unobserved.
+        with self._observations_lock:
+            if self._file_observations:
+                self._file_observations = {
+                    path: binding for path, binding in self._file_observations.items()
+                    if not path.is_relative_to(target) and not path.is_relative_to(entry)
+                    and not binding[0].is_relative_to(entry)
+                }
         return {"message": f"Removed {file}", "success": True}

@@ -9,6 +9,13 @@ from ene.backend.sessions import _session_choice_labels
 from ene.cli import Args, get_agent
 
 
+@pytest.fixture(autouse=True)
+def private_live_registry(tmp_path, monkeypatch):
+    # Even bare resume can check the live registry before consulting saved data.
+    monkeypatch.setattr("ene.live.LIVE_DIR", tmp_path / "live")
+    monkeypatch.setattr("ene.live.REGISTRY_LOCK", tmp_path / "live" / ".lock")
+
+
 def test_output_tables_use_a_borderless_header_rule():
     table = cli._output_table("Live sessions")
 
@@ -281,9 +288,91 @@ def test_attach_shows_all_ambiguous_matches(monkeypatch):
 
     assert errors == [
         "Ambiguous live session: te\n"
-        "Use an exact name or ID from these matches:\n  test\n  team"
+        "Use a full runtime ID from these matches:\n  first-id\n  second-id"
     ]
     assert attached == []
+
+
+@pytest.mark.parametrize("fuzzy", [False, True])
+def test_live_duplicate_names_cannot_fall_through_to_a_unique_id_prefix(monkeypatch, fuzzy):
+    from ene import live
+
+    left = {"runtime_id": "c" * 32, "name": "abc"}
+    right = {"runtime_id": "d" * 32, "name": "abc"}
+    third = {"runtime_id": "abc" + "0" * 29, "name": left["runtime_id"]}
+    monkeypatch.setattr(live, "list_records", lambda: [left, right, third])
+    with pytest.raises(live.LiveError, match="Ambiguous") as exc:
+        live.resolve("abc", fuzzy_name=fuzzy)
+    assert all(r["runtime_id"] in str(exc.value) for r in (left, right))
+    assert live.resolve(left["runtime_id"].upper(), fuzzy_name=fuzzy) is left
+    assert live.resolve(third["runtime_id"][:8], fuzzy_name=fuzzy) is third
+    monkeypatch.setattr(live, "list_records", lambda: [third])
+    with pytest.raises(live.LiveError, match="not found"):
+        live.resolve(left["runtime_id"], fuzzy_name=fuzzy)
+
+
+def test_same_name_picker_rows_select_exact_record(monkeypatch):
+    records = [{"runtime_id": c * 32, "name": "same", "status": "ready", "workspace": "/w"}
+               for c in "ab"]
+    monkeypatch.setattr("ene.live.list_records", lambda: records)
+
+    def choose_second(_message, choices):
+        assert records[0]["runtime_id"] in choices[0]
+        assert records[1]["runtime_id"] in choices[1]
+        return choices[1]
+
+    console = cli.AgentConsole()
+    monkeypatch.setattr(console, "select_terminal", choose_second)
+    monkeypatch.setattr(console, "checkbox_terminal", lambda msg, choices: [choose_second(msg, choices)])
+    assert cli._pick_live_record(console) is records[1]
+    assert cli._pick_live_records_to_kill(console) == records[1:]
+
+
+def test_star_does_not_fall_back_to_saved_session_on_ambiguous_live_name(monkeypatch):
+    monkeypatch.setattr("ene.live.list_records", lambda: [
+        {"runtime_id": c * 32, "name": "same"} for c in "ab"
+    ])
+    monkeypatch.setattr("ene.session_store.saved_session_summaries", lambda: pytest.fail("wrong namespace"))
+    errors = []
+    monkeypatch.setattr(cli.AgentConsole, "error", lambda self, message: errors.append(message))
+    cli.cmd_star("same")
+    assert errors and "Ambiguous" in errors[0]
+
+
+def test_star_unstar_reserve_runtime_ids_and_keep_historical_ids(tmp_path, monkeypatch):
+    from ene import starred
+
+    stale_id = "AB" * 16
+    conversation = "20261227_113045"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(starred, "STARRED_PATH", tmp_path / "starred.json")
+    monkeypatch.setattr("ene.session_store.saved_session_summaries", lambda: [
+        {"id": conversation, "name": stale_id},
+    ])
+    errors = []
+    monkeypatch.setattr(cli.AgentConsole, "error", lambda self, message: errors.append(message))
+
+    cli.cmd_star(stale_id)
+    assert not starred.is_starred(tmp_path, conversation)
+    cli.cmd_star(conversation)
+    assert starred.is_starred(tmp_path, conversation)
+    cli.cmd_unstar(stale_id)
+    assert starred.is_starred(tmp_path, conversation)
+    cli.cmd_unstar(conversation)
+    assert not starred.is_starred(tmp_path, conversation)
+    assert len(errors) == 2 and all("Live session not found" in msg for msg in errors)
+
+
+def test_unstar_full_live_id_cannot_match_another_starred_name(monkeypatch):
+    record = {"runtime_id": "a" * 32, "name": "worker", "workspace": "/w", "conversation_id": "one"}
+    monkeypatch.setattr("ene.live.list_records", lambda: [record])
+    monkeypatch.setattr("ene.starred.describe_starred", lambda **_: [
+        {"name": record["runtime_id"], "workspace": "/w", "conversation_id": "two"},
+    ])
+    removed = []
+    monkeypatch.setattr("ene.starred.unstar_session", lambda w, c: removed.append((w, c)) or True)
+    cli.cmd_unstar(record["runtime_id"])
+    assert removed == [("/w", "one")]
 
 
 def test_attach_switches_to_record_selected_before_detach(monkeypatch):

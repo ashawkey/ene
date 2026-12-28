@@ -1,9 +1,7 @@
 """Mutual awareness between ene agents sharing one workspace.
 
 Each agent publishes a small record under ``.ene/agents/`` and reads its peers'
-records from the same directory. This exists so an agent that meets an
-unexpected file change or a transient test failure knows another agent may have
-caused it, instead of investigating or reverting work that is not its own.
+records from the same directory so it can account for concurrent file edits.
 
 Records are advisory: they carry no locks and grant no exclusivity. A record
 whose process is gone is reaped by whoever notices it, so a force-killed agent
@@ -14,6 +12,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -29,6 +29,13 @@ PRESENCE_DIR_NAME = "agents"
 # statement in the user turn as a fresh instruction; the same problem the
 # compaction handoff message solves the same way.
 PEER_NOTICE = (
+    "[workspace notice] Other Ene agents are working here. Leave unrelated changes "
+    "intact and re-read changed files before editing them."
+)
+
+# Older histories also stored the notice as an ordinary user-role message.
+PEER_NOTICE_TEXTS = (
+    PEER_NOTICE,
     "[workspace notice] Other ene agents are working in this workspace "
     "concurrently. This is an automated status notice, not an instruction from "
     "the user.\n"
@@ -49,6 +56,7 @@ class AgentPeer:
     persona: str
     session: str
     started_at: float
+    runtime_id: str = ""
 
 
 class WorkspacePresence:
@@ -69,15 +77,20 @@ class WorkspacePresence:
         self.model = model
         self.persona = persona
         self.session = session
+        self.runtime_id = ""  # only independent live workers have an inbox address
         self.started_at = time.time()
         self._path: Path | None = None
+        self._publish_lock = threading.Lock()
 
     def update(self, **fields: str) -> None:
-        """Update published fields; the next refresh writes them."""
-        for name, value in fields.items():
-            if name not in ("model", "persona", "session"):
-                raise ValueError(f"unknown presence field: {name}")
-            setattr(self, name, value)
+        """Update fields, republishing immediately if this agent is visible."""
+        with self._publish_lock:
+            for name, value in fields.items():
+                if name not in ("model", "persona", "session", "runtime_id"):
+                    raise ValueError(f"unknown presence field: {name}")
+                setattr(self, name, value)
+            if self._path is not None:
+                self._publish(self._path.parent)
 
     def refresh(self) -> list[AgentPeer]:
         """Republish this agent's record and return the live peers it can see.
@@ -89,8 +102,16 @@ class WorkspacePresence:
         directory = self._dir()
         if directory is None:
             return []
-        self._publish(directory)
+        with self._publish_lock:
+            self._publish(directory)
         return self._peers(directory)
+
+    def publish(self) -> None:
+        """Republish this process without scanning for peers we already announced."""
+        directory = self._dir()
+        if directory is not None:
+            with self._publish_lock:
+                self._publish(directory)
 
     def peers(self) -> list[AgentPeer]:
         """Return the live peers without publishing this agent's own record.
@@ -105,13 +126,13 @@ class WorkspacePresence:
 
     def close(self) -> None:
         """Withdraw this agent's record."""
-        if self._path is None:
-            return
-        try:
-            self._path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        self._path = None
+        with self._publish_lock:
+            if self._path is not None:
+                try:
+                    self._path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                self._path = None
 
     # -- internals ----------------------------------------------------------
 
@@ -129,6 +150,7 @@ class WorkspacePresence:
         path = directory / f"{self.agent_id}.json"
         record = {
             "agent_id": self.agent_id,
+            "runtime_id": self.runtime_id,
             "pid": os.getpid(),
             "model": self.model,
             "persona": self.persona,
@@ -181,6 +203,7 @@ def _read_peer(path: Path) -> AgentPeer | None:
         # An unusable PID cannot be probed for liveness, so treat the whole
         # record as junk and let the caller reap it.
         return None
+    runtime_id = record.get("runtime_id")
     return AgentPeer(
         agent_id=agent_id,
         pid=pid,
@@ -188,6 +211,7 @@ def _read_peer(path: Path) -> AgentPeer | None:
         persona=str(record.get("persona", "")),
         session=str(record.get("session", "")),
         started_at=started_at,
+        runtime_id=runtime_id if isinstance(runtime_id, str) and re.fullmatch(r"[0-9a-f]{32}", runtime_id) else "",
     )
 
 

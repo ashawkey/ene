@@ -79,6 +79,28 @@ afterEach(() => {
 })
 
 describe('App', () => {
+  it('gets peer choices for the active composer without attaching to or sending to a peer', async () => {
+    const peer = { peer_id: '7'.repeat(32), name: 'Notes', cwd: '/other', state: 'ready' }
+    const fetch = vi.fn(async (path: string, _init?: RequestInit) => Response.json(
+      path.endsWith('/peers') ? { peers: [peer] } : { choices: [] },
+    ))
+    vi.stubGlobal('fetch', fetch)
+    const sent = vi.spyOn(FakeSocket.prototype, 'send')
+    signIn('idle')
+    const pane = FakeSocket.all.find((socket) => socket.url.includes('session=s1'))!
+    await act(async () => { pane.open(); pane.push({ type: 'pong' }) })
+    expect(fetch.mock.calls.some(([url]) => url.endsWith('/peers'))).toBe(false)
+    fetch.mockClear()
+    const field = screen.getByRole('textbox', { name: 'Message' })
+    fireEvent.change(field, { target: { value: 'Ask #n' } })
+    const row = await screen.findByRole('option', { name: /Notes/ })
+    expect(fetch).toHaveBeenCalledExactlyOnceWith('/api/sessions/s1/peers', expect.objectContaining({ credentials: 'same-origin' }))
+    fireEvent.click(row)
+    expect(field).toHaveValue(`Ask #${peer.peer_id}`)
+    expect(sent).not.toHaveBeenCalled()
+    expect(FakeSocket.all.some((socket) => socket.url.includes(peer.peer_id))).toBe(false)
+  })
+
   it.each([false, true])('forks from a busy composer choice (child listed before response: %s)', async (listedFirst) => {
     const fetch = vi.fn(async (path: string, _init?: RequestInit) => Response.json(
       path.endsWith('/fork-choices') ? { choices: [{ created_at: 12.5, label: 'First reply' }] }

@@ -110,7 +110,8 @@ The sidebar groups every live session on the machine:
 ### Composer
 
 - Enter sends; Shift+Enter adds a line. On touch devices, use the send button.
-- `/` at the start: commands and skills. `@`: workspace files; lookup starts after a 50 ms typing pause. Up/Down select, Tab/Enter complete.
+- `/` at the start lists commands and skills. `@` lists workspace files; `#` lists [live peers](tools.md#working-alongside-other-sessions). Up/Down select a row; Tab or Enter completes it.
+- With a bare `#` and no row selected, Enter sends the literal `#`; Tab picks the first peer. Picking a peer inserts `#` and its full runtime UUID without sending. To send a literal search such as `#review`, press Escape before Enter.
 - Up/Down without suggestions: move between lines; on the first (or last) line, recall earlier (or later) input.
 - Home/End: start or end of the current line; press again for the start or end of the message.
 - `!` at the start runs the rest as a one-off shell command in the workspace, shown in the conversation. For an interactive shell, use the [Terminal](#terminal) panel.

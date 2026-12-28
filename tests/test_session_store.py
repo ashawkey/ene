@@ -5,11 +5,14 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+from filelock import Timeout
 
-from ene.messages import Message
+from ene.context import SUMMARY_MARKER
+from ene.messages import ImagePart, Message, RawPart, TextPart, ToolCall
 from ene.session_store import MAX_BACKUP_FILE_SIZE, SessionStore
 from ene.tools import ToolExecutor
 from ene.ui import AgentConsole
+from ene.utils.presence import PEER_NOTICE_TEXTS
 from ene.utils.rewind import ChangeTracker
 
 
@@ -182,6 +185,309 @@ def test_legacy_round_forks_only_its_own_reply(tmp_path):
     assert store.fork_snapshot(10.)["revision_id"] == legacy
     with pytest.raises(ValueError):
         store.fork_snapshot(11.)
+
+
+def _peer_commit(store, round_id, messages, *, reason="round", **stats):
+    revision, _, _ = store.commit(
+        {"round_id": round_id, "messages": messages, "last_round": {
+            "index": round_id, "kind": "user", "outcome": "completed", **stats,
+        }},
+        parent_id=store.head_id, code_parent_id=None, changes=[], reason=reason,
+    )
+    return revision
+
+
+def test_recent_peer_turns_follow_checked_out_branch_and_bound_count(tmp_path):
+    store = SessionStore(tmp_path, "session")
+    assert not store.recent_peer_turns()
+    messages = []
+    for i in range(1, 7):
+        reply = Message.assistant(f"answer {i}")
+        reply.created_at = float(10 - i)  # chronology is branch order, not clock order
+        messages.extend([Message.user(f"request {i}"), reply])
+        revision = _peer_commit(store, i, messages)
+        if i == 5:
+            old_head = revision
+    assert [r["user"] for r in store.recent_peer_turns(5)] == [f"request {i}" for i in range(2, 7)]
+    assert [r["created_at"] for r in store.recent_peer_turns(1)] == [4.0]
+    for invalid in (0, 6, True, 2.5):
+        with pytest.raises(ValueError):
+            store.recent_peer_turns(invalid)
+
+    reader = SessionStore(tmp_path, "session")
+    pinned = reader.head_id
+    store.checkout(old_head)
+    _peer_commit(store, 6, messages[:-2] + [Message.user("new branch"), Message.assistant("new answer")])
+    assert [r["user"] for r in reader.recent_peer_turns(revision_id=pinned)] == ["request 5", "request 6"]
+    assert reader.recent_peer_turns(revision_id=None) == []
+    with pytest.raises(ValueError, match="Unknown session revision"):
+        reader.recent_peer_turns(revision_id="missing")
+    assert [r["user"] for r in reader.recent_peer_turns()] == ["request 5", "new branch"]
+    assert reader.head_id == pinned
+
+
+def test_recent_peer_turns_abandon_busy_writer_lock(tmp_path):
+    store = SessionStore(tmp_path, "session")
+    rid = _peer_commit(store, 1, [Message.user("one"), Message.assistant("done")])
+    with ThreadPoolExecutor(1) as pool:
+        with store.lock:
+            reading = pool.submit(store.recent_peer_turns, revision_id=rid)
+            with pytest.raises(Timeout):
+                reading.result(timeout=3)
+
+
+def test_recent_peer_turns_scan_sparse_history_during_store_reload(tmp_path, monkeypatch):
+    store = SessionStore(tmp_path, "session")
+    messages = [Message.user("one"), Message.assistant("done")]
+    _peer_commit(store, 1, messages)
+    for index in range(2, 102):
+        _peer_commit(store, index, messages, outcome="failed")
+    rid = _peer_commit(store, 102, messages + [Message.user("latest"), Message.assistant("ok")])
+    SessionStore(tmp_path, "session").rename("external edit")  # next local write must reload
+    scanning, reloading = threading.Event(), threading.Event()
+    project, load = store._peer_turn, store._load
+
+    def paused_projection(*args):
+        scanning.set()
+        assert reloading.wait(timeout=3)
+        return project(*args)
+
+    def reload():
+        # The writer has reset its indexes but not yet repopulated them.
+        reloading.set()
+        assert [r["user"] for r in reading.result(timeout=3)] == ["one", "latest"]
+        load()
+
+    monkeypatch.setattr(store, "_peer_turn", paused_projection)
+    monkeypatch.setattr(store, "_load", reload)
+    with ThreadPoolExecutor(1) as pool:
+        reading = pool.submit(store.recent_peer_turns, revision_id=rid)
+        assert scanning.wait(timeout=3)
+        store.rename("local edit")
+
+
+def test_recent_peer_turns_extract_only_displayed_input_and_final_text(tmp_path):
+    store = SessionStore(tmp_path, "session")
+    final = Message.assistant("final text", reasoning_content="private thought", provider_state={"raw": "secret"})
+    final.created_at = 10.
+    messages = [
+        Message.system("system prompt"), Message.user(SUMMARY_MARKER + " summary"),
+        *(Message.user(notice) for notice in PEER_NOTICE_TEXTS),
+        Message.user("expanded skill instructions", display_content="/skill actual input"),
+        Message.assistant("progress", tool_calls=[ToolCall("id", "tool", "arguments")]),
+        Message.tool("id", "file contents"),
+        Message.user([TextPart("caption"), ImagePart("image bytes")], display_content=""),
+        Message.inbox("notification payload"), Message.user("mid-round steer"), final,
+    ]
+    _peer_commit(store, 1, messages, prompt="stats preview, not the real input")
+    assert SessionStore(tmp_path, "session").recent_peer_turns() == [{
+        "user": "/skill actual input", "assistant": "final text", "created_at": 10.,
+        "user_truncated": False, "assistant_truncated": False,
+    }]
+
+
+def _responses_reply(state_key, items):
+    from ene.providers.responses import response_result
+
+    return response_result({"output": items, "status": "completed"}, "test", state_key).message
+
+
+def _output_message(text, phase, **overrides):
+    return {"type": "message", "role": "assistant", "status": "completed", "phase": phase,
+            "content": [{"type": "output_text", "text": text}], **overrides}
+
+
+@pytest.mark.parametrize("state_key", ["openai-codex", "openai-responses"])
+@pytest.mark.parametrize("size", [5, 1201])
+def test_recent_peer_turns_responses_uses_only_final_answer(tmp_path, state_key, size):
+    store = SessionStore(tmp_path, "session")
+    answer = "a" * size
+    reply = _responses_reply(state_key, [
+        {"type": "reasoning", "summary": [{"text": "private summary"}]},
+        _output_message("progress" * 200, "commentary"),
+        _output_message("unphased progress", None),
+        _output_message("", "final_answer", content=[
+            {"type": "output_text", "text": answer[:2], "annotations": ["not shared"]},
+            {"type": "refusal", "refusal": answer[2:]},
+        ]),
+    ])
+    assert reply.content.startswith("progress")  # the adapter flattened all phases
+    reply.created_at = 2.
+    _peer_commit(store, 1, [Message.user("prompt"), reply])
+    assert SessionStore(tmp_path, "session").recent_peer_turns() == [{
+        "user": "prompt", "assistant": answer[:1200], "created_at": 2.,
+        "user_truncated": False, "assistant_truncated": size > 1200,
+    }]
+
+
+@pytest.mark.parametrize("extra", [
+    [], [_output_message("no phase", None)], [_output_message("unknown phase", "other")],
+    [_output_message("not finished", "final_answer", status="in_progress")],
+    [_output_message("wrong role", "final_answer", role="user")],
+])
+def test_recent_peer_turns_responses_omit_nonfinal_output(tmp_path, extra):
+    store = SessionStore(tmp_path, "session")
+    reply = _responses_reply("openai-responses", [_output_message("progress", "commentary"), *extra])
+    _peer_commit(store, 1, [Message.user("prompt"), reply])
+    assert store.recent_peer_turns() == []
+
+
+def test_recent_peer_turns_responses_accept_completed_unphased_text(tmp_path):
+    store = SessionStore(tmp_path, "session")
+    reply = _responses_reply("openai-responses", [_output_message("plain answer", None)])
+    _peer_commit(store, 1, [Message.user("prompt"), reply])
+    assert [r["assistant"] for r in store.recent_peer_turns()] == ["plain answer"]
+
+
+def _skill_call(call_id):
+    return Message.assistant(tool_calls=[ToolCall(call_id, "load_skill", json.dumps({"name": "example"}))])
+
+
+def test_recent_peer_turns_slash_skill_shares_typed_invocation_not_preamble(tmp_path):
+    store = SessionStore(tmp_path, "session")
+    call_id = "call_ene_skill_" + "a" * 32
+    _peer_commit(store, 1, [
+        _skill_call(call_id), Message.tool(call_id, "loaded skill body"),
+        Message.user(PEER_NOTICE_TEXTS[0]), Message.user("expanded input", display_content="/Example task"),
+        Message.assistant("skill answer"),
+    ])
+    [row] = store.recent_peer_turns()
+    assert (row["user"], row["assistant"]) == ("/Example task", "skill answer")
+
+
+@pytest.mark.parametrize("prompt", ["ordinary question", "/tmp/input is this right?"])
+def test_recent_peer_turns_after_manual_skill_loads(tmp_path, prompt):
+    store = SessionStore(tmp_path, "session")
+    messages = []
+    for digit in "ab":
+        call_id = "call_ene_skill_" + digit * 32
+        messages.extend([_skill_call(call_id), Message.tool(call_id, "private skill instructions")])
+    messages.extend([Message.user("private payload", display_content=""), Message.user(prompt),
+                     Message.assistant("answer")])
+    _peer_commit(store, 1, messages)
+    [row] = SessionStore(tmp_path, "session").recent_peer_turns()
+    assert (row["user"], row["assistant"]) == (prompt, "answer")
+
+
+@pytest.mark.parametrize("call_id, matched, prompt", [
+    ("model_call", True, Message.user("/example")),
+    ("model_call", True, Message.user("ordinary question")),
+    ("call_ene_skill_" + "a" * 32, True, Message.user("secret", display_content="")),
+    ("call_ene_skill_" + "a" * 32, False, Message.user("/example")),
+    ("call_ene_skill_" + "a" * 32, True, Message.user("/another")),
+    ("call_ene_skill_" + "a" * 32, True, Message.inbox("/example")),
+    ("call_ene_skill_" + "a" * 32, True, None),
+])
+def test_recent_peer_turns_skill_pair_is_not_itself_an_opener(tmp_path, call_id, matched, prompt):
+    store = SessionStore(tmp_path, "session")
+    messages = [_skill_call(call_id), Message.tool(call_id if matched else "different", "skill body")]
+    if prompt:
+        messages.append(prompt)
+    _peer_commit(store, 1, [*messages, Message.assistant("orphan")])
+    assert store.recent_peer_turns() == []
+
+
+@pytest.mark.parametrize("stats", [
+    {"outcome": "failed"}, {"cancelled": True}, {"kind": "notification"},
+    {"kind": "continue"}, {"index": 2}, {"outcome": ""}, {"ended_at": None},
+])
+def test_recent_peer_turns_require_completed_user_outcome(tmp_path, stats):
+    store = SessionStore(tmp_path, "session")
+    _peer_commit(store, 1, [Message.user("prompt"), Message.assistant("partial")], **stats)
+    assert store.recent_peer_turns() == []
+
+
+@pytest.mark.parametrize("opener", [
+    Message.inbox("delivery"), Message.user("hidden", display_content=""),
+    Message.user(SUMMARY_MARKER + " handoff"), Message.user(PEER_NOTICE_TEXTS[0]),
+    Message.user([TextPart("file contents"), ImagePart("data:image/png;base64,test")]),
+    Message.user([RawPart({"type": "file", "data": "attachment"})]),
+    Message.user("Attached: @.ene/uploads/session/token/name"),
+])
+def test_recent_peer_turns_omit_non_user_and_payload_only_inputs(tmp_path, opener):
+    store = SessionStore(tmp_path, "session")
+    _peer_commit(store, 1, [opener, Message.assistant("orphan")], prompt="don't use preview")
+    assert store.recent_peer_turns() == []
+
+
+@pytest.mark.parametrize("tail", [
+    Message.assistant("progress", tool_calls=[ToolCall("id", "tool", "arguments")]),
+    Message.tool("id", "tool result"), Message.assistant(reasoning_content="reasoning only"),
+    Message(role="assistant", content="hidden", display_content=""),
+])
+def test_recent_peer_turns_never_substitute_progress_for_missing_final(tmp_path, tail):
+    store = SessionStore(tmp_path, "session")
+    _peer_commit(store, 1, [Message.user("prompt"), Message.assistant("progress"), tail])
+    assert store.recent_peer_turns() == []
+
+
+def test_recent_peer_turns_pair_across_compaction_but_not_across_rounds(tmp_path):
+    store = SessionStore(tmp_path, "session")
+    messages = [Message.user("first"), Message.assistant("answer")]
+    _peer_commit(store, 1, messages)
+    messages += [Message.user("second"), Message.assistant("partial")]
+    _peer_commit(store, 2, messages, reason="pre-compaction", outcome="")
+    assert [r["user"] for r in store.recent_peer_turns()] == ["first"]
+
+    compacted = [Message.user(SUMMARY_MARKER + " handoff"), Message.assistant("complete")]
+    _peer_commit(store, 2, compacted)
+    # A brand new reply is still not shareable without a new opener.
+    _peer_commit(store, 3, compacted + [Message.assistant("unpaired")])
+    assert [(r["user"], r["assistant"]) for r in store.recent_peer_turns()] == [
+        ("first", "answer"), ("second", "complete"),
+    ]
+
+
+def test_recent_peer_turns_require_new_reply_and_verified_outcome(tmp_path):
+    store = SessionStore(tmp_path, "session")
+    messages = [Message.user("ambiguous"), Message.assistant("possibly partial")]
+    messages[-1].created_at = 12.5
+    store.commit({"round_id": 1, "messages": messages}, parent_id=None,
+                 code_parent_id=None, changes=[], reason="round")
+    assert store.recent_peer_turns() == []
+    # Committing statistics alone cannot turn the inherited reply into a new one.
+    _peer_commit(store, 2, messages)
+    assert store.recent_peer_turns() == []
+    # If a save was missed, two rounds can arrive in one suffix. Don't match
+    # the first one's user to the final one's answer.
+    messages += [Message.user("missed"), Message.assistant("missed answer"),
+                 Message.user("next"), Message.assistant("next answer")]
+    _peer_commit(store, 4, messages)
+    assert store.recent_peer_turns() == []
+
+
+def test_recent_peer_turns_clip_each_display_field_after_excluding_uploads(tmp_path):
+    store = SessionStore(tmp_path, "session")
+    user, answer = "😀" * 1200, "文" * 1200
+    messages = [Message.user(user + "\n\nAttached: .ene/uploads/session/token/name"), Message.assistant(answer + "!")]
+    _peer_commit(store, 1, messages)
+    messages += [Message.user([TextPart("raw payload")], display_content=user + "!"), Message.assistant(answer)]
+    _peer_commit(store, 2, messages)
+    first, second = store.recent_peer_turns()
+    assert first["user"] == second["user"] == user
+    assert first["assistant"] == second["assistant"] == answer
+    assert not first["user_truncated"] and first["assistant_truncated"]
+    assert second["user_truncated"] and not second["assistant_truncated"]
+
+
+@pytest.mark.parametrize(("submissions", "visible"), [
+    (["initial\n\nAttached: .ene/uploads/s/t/a @.ene/uploads/s/t/b", "follow-up"], "initial\n\nfollow-up"),
+    (["Attached: @.ene/uploads/s/t/a", "Attached: .ene/uploads/s/t/b", "follow-up"], "follow-up"),
+    (["x" * 1198 + "\n\nAttached: .ene/uploads/s/t/a", "more"], "x" * 1198 + "\n\nmore"),
+    (["initial\n\nAttached: .ene/uploads/s/t/a", "more\n\nAttached: @.ene/uploads/s/t/b"], "initial\n\nmore"),
+    (["Attached: .ene/uploads/s/t/a is only an example"], "Attached: .ene/uploads/s/t/a is only an example"),
+])
+def test_recent_peer_turns_preserve_text_after_merged_attachments(tmp_path, submissions, visible):
+    from ene.utils.io import EventHub, InputBroker
+
+    inputs = InputBroker(EventHub())
+    for submission in submissions:
+        inputs.submit(submission, "web")
+    store = SessionStore(tmp_path, "session")
+    _peer_commit(store, 1, [Message.user(inputs.get_nowait().text), Message.assistant("done")])
+    [row] = store.recent_peer_turns()
+    assert row["user"] == visible[:1200]
+    assert row["user_truncated"] == (len(visible) > 1200)
 
 
 def test_fork_snapshot_serializes_with_end_of_round_commit(tmp_path, monkeypatch):
@@ -798,6 +1104,21 @@ def test_candidates_are_pre_prompt_checkpoints_plus_current(tmp_path: Path):
     assert before_second["files"] == 2 and not before_second["current"]
     assert current["id"] == tip and current["round_id"] == 2
     assert current["prompt"] == "" and current["files"] == 0 and current["current"]
+
+
+@pytest.mark.parametrize("notice", PEER_NOTICE_TEXTS, ids=["current", "legacy"])
+def test_rewind_candidate_uses_user_prompt_after_peer_notice(tmp_path, notice):
+    store = SessionStore(tmp_path, "session")
+    initial, _, _ = store.commit(
+        {"round_id": 0, "messages": []}, parent_id=None, code_parent_id=None,
+        changes=[], reason="initial",
+    )
+    store.commit(
+        {"round_id": 1, "messages": [Message.user(notice), Message.user("edit the parser")]},
+        parent_id=initial, code_parent_id=None, changes=[], reason="round",
+    )
+    candidate, _ = store.candidates()
+    assert candidate["text"] == "edit the parser"
 
 
 def test_candidates_skip_same_round_snapshots(tmp_path: Path):

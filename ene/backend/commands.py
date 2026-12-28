@@ -582,7 +582,7 @@ class AgentCommandsMixin:
             result = self.tool_executor.stop_subagent(process_id)
             noun = "subagent"
         else:
-            result = self.tool_executor.execute("stop_process", {"process_id": process_id})
+            result = self.tool_executor.execute("stop_process", {"process_id": process_id}, user_command=True)
             noun = "process"
         if not result["success"]:
             self.console.warn(result["error"])
@@ -721,16 +721,19 @@ class AgentCommandsMixin:
             parts = [item for item in (model, persona, session) if item]
             return " · ".join(escape(part) for part in parts) or "—"
 
+        def display_id(runtime_id: str, presence_id: str) -> str:
+            return f"#{escape(runtime_id)}" if runtime_id else f"presence:{escape(presence_id[:8])}"
+
         presence = self.presence
         lines = [
-            f"  [cyan]{presence.agent_id[:8]}[/cyan] "
+            f"  [cyan]{display_id(presence.runtime_id, presence.agent_id)}[/cyan] "
             f"[bold]this session[/bold] "
             f"{_format_elapsed(now - presence.started_at)}  "
             f"{describe(presence.model, presence.persona, presence.session)}"
         ]
         for peer in peers:
             lines.append(
-                f"  [cyan]{peer.agent_id[:8]}[/cyan] "
+                f"  [cyan]{display_id(peer.runtime_id, peer.agent_id)}[/cyan] "
                 f"[bold]pid {peer.pid}[/bold] "
                 f"{_format_elapsed(now - peer.started_at)}  "
                 f"{describe(peer.model, peer.persona, peer.session)}"
@@ -845,27 +848,23 @@ class AgentCommandsMixin:
         self.personas = personas
         current = personas[previous.name]
         if current.digest != previous.digest:
-            self._switch_persona(current)
-            self.console.system(f"Reloaded personas; active persona '{current.name}' changed.")
+            if self._switch_persona(current):
+                self.console.system(f"Reloaded personas; active persona '{current.name}' changed.")
         else:
             self.persona = current
             self.console.system(f"Reloaded personas ({len(personas)} available).")
 
-    def _switch_persona(self, persona: PersonaInfo):
+    def _switch_persona(self, persona: PersonaInfo) -> bool:
         """Apply a new persona (prompt + tool surface) and restart the conversation.
 
         A persona switch is a full restart: the new prompt and tool whitelist
         would otherwise conflict with the existing history (old tool calls the
         new persona no longer offers, context sections it no longer shows).
         """
-        # Save and clear while the old persona still owns the conversation.
-        self._restart_session()
-        self.persona = persona
-        self.presence.update(persona=persona.name)
-        # self.tools follows the new persona automatically (live registry view).
-        self.system_prompt = self._build_system_prompt()
-        self.context.system_prompt.content = self.system_prompt
+        if not self._restart_session(persona):
+            return False
         self.console.system(f"Switched to persona: {persona.name}")
+        return True
 
 
     def _cmd_system_prompt(self):

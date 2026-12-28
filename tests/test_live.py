@@ -1,4 +1,5 @@
 import contextlib
+import queue
 import socket
 import threading
 import time
@@ -328,9 +329,9 @@ def test_resolve_fuzzy_name_accepts_unique_prefix(monkeypatch):
 
 def test_resolve_fuzzy_name_rejects_ambiguous_prefix(monkeypatch):
     records = [
-        {"runtime_id": "first-id", "name": "test", "status": "ready"},
-        {"runtime_id": "second-id", "name": "team", "status": "ready"},
-        {"runtime_id": "third-id", "name": "other", "status": "ready"},
+        {"runtime_id": "a" * 32, "name": "test", "status": "ready"},
+        {"runtime_id": "b" * 32, "name": "team", "status": "ready"},
+        {"runtime_id": "c" * 32, "name": "other", "status": "ready"},
     ]
     monkeypatch.setattr(live, "list_records", lambda: records)
 
@@ -339,18 +340,18 @@ def test_resolve_fuzzy_name_rejects_ambiguous_prefix(monkeypatch):
 
     assert str(exc.value) == (
         "Ambiguous live session: te\n"
-        "Use an exact name or ID from these matches:\n  test\n  team"
+        f"Use a full runtime ID from these matches:\n  {records[0]['runtime_id']}\n  {records[1]['runtime_id']}"
     )
     for record in records[:2]:
         assert live.resolve(record["name"], fuzzy_name=True) is record
 
 
 @pytest.mark.parametrize("fuzzy_name", [False, True])
-def test_resolve_ambiguous_id_prefix_lists_names_and_unnamed_ids(monkeypatch, fuzzy_name):
+def test_resolve_ambiguous_id_prefix_lists_ids_not_uuid_shaped_names(monkeypatch, fuzzy_name):
     records = [
-        {"runtime_id": "abc123", "name": "a full session name"},
-        {"runtime_id": "abc456", "name": ""},
-        {"runtime_id": "xyz789", "name": "unrelated"},
+        {"runtime_id": "abc" + "1" * 29, "name": "e" * 32},
+        {"runtime_id": "abc" + "2" * 29, "name": ""},
+        {"runtime_id": "e" * 32, "name": "unrelated"},
     ]
     monkeypatch.setattr(live, "list_records", lambda: records)
 
@@ -359,7 +360,7 @@ def test_resolve_ambiguous_id_prefix_lists_names_and_unnamed_ids(monkeypatch, fu
 
     assert str(exc.value) == (
         "Ambiguous live session: abc\n"
-        "Use an exact name or ID from these matches:\n  a full session name\n  abc456"
+        f"Use a full runtime ID from these matches:\n  {records[0]['runtime_id']}\n  {records[1]['runtime_id']}"
     )
 
 
@@ -383,13 +384,14 @@ def test_resolve_rejects_worker_that_is_still_starting(monkeypatch, tmp_path):
         live.resolve(record["runtime_id"])
 
 
-def test_create_record_enforces_unique_live_name(monkeypatch, tmp_path):
+def test_duplicate_display_names_keep_distinct_runtime_addresses(monkeypatch, tmp_path):
     monkeypatch.setattr(live, "LIVE_DIR", tmp_path / "live")
     monkeypatch.setattr(live, "REGISTRY_LOCK", tmp_path / "live" / ".lock")
     first = live.create_record(name="same", workspace=str(tmp_path), options={})
-    with pytest.raises(live.LiveError, match="already exists"):
-        live.create_record(name="same", workspace=str(tmp_path), options={})
-    live.record_path(first["runtime_id"]).unlink()
+    second = live.create_record(name="same", workspace=str(tmp_path), options={})
+    assert first["runtime_id"] != second["runtime_id"]
+    with pytest.raises(live.LiveError, match="Ambiguous"):
+        live.resolve("same")
 
 
 class _Buffer:
@@ -466,6 +468,67 @@ def test_live_worker_status_includes_prompt_opened_before_attach():
     assert status["active_prompt"]["message"] == "Detached question"
     worker.prompts.cancel(status["active_prompt"]["id"])
     prompt_thread.join(timeout=1)
+
+
+def test_prompt_cancelled_during_open_publishes_in_order(tmp_path, monkeypatch):
+    worker = Worker({"runtime_id": "runtime", "token": "test", "workspace": str(tmp_path)})
+    publish = worker.events.publish
+
+    def cancel_before_open(event_type, **data):
+        if event_type == "prompt_open":
+            assert worker.prompts.cancel(data["id"], source="shutdown")
+        return publish(event_type, **data)
+
+    monkeypatch.setattr(worker.events, "publish", cancel_before_open)
+    assert worker.prompts.ask("text", "question") is None
+    assert [e.type for e in worker.events.snapshot()] == ["prompt_open", "prompt_resolved"]
+    assert worker.events.snapshot()[-1].data["source"] == "shutdown"
+    assert worker.prompts.active is None and worker._state == "done"
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_next_prompt_cannot_overtake_previous_resolution(tmp_path, monkeypatch, cancel):
+    worker = Worker({"runtime_id": "runtime", "token": "test", "workspace": str(tmp_path)})
+    broker = worker.prompts
+    opened = queue.Queue()
+    attempted = threading.Event()
+    wait = broker._cond.wait
+    publish = worker.events.publish
+
+    def wait_for_slot(*args, **kwargs):
+        attempted.set()
+        return wait(*args, **kwargs)
+
+    def publish_event(event_type, **data):
+        if event_type == "prompt_resolved" and data["id"] == first_id:
+            # Start a new question after the first answer wins but before
+            # its resolution reaches the worker, terminal or Web observers.
+            second.start()
+            assert attempted.wait(3)
+        event = publish(event_type, **data)
+        if event_type == "prompt_open":
+            opened.put(data["id"])
+            if data["message"] == "second":
+                attempted.set()
+        return event
+
+    monkeypatch.setattr(broker._cond, "wait", wait_for_slot)
+    monkeypatch.setattr(worker.events, "publish", publish_event)
+    first, second = (threading.Thread(target=broker.ask, args=("text", msg), daemon=True)
+                     for msg in ("first", "second"))
+    first.start()
+    first_id = opened.get(timeout=3)
+    assert broker.cancel(first_id) if cancel else broker.resolve(first_id, "answer")
+    second_id = opened.get(timeout=3)
+    try:
+        assert worker._state == "input"
+        assert [(e.type, e.data["id"]) for e in worker.events.snapshot()] == [
+            ("prompt_open", first_id), ("prompt_resolved", first_id), ("prompt_open", second_id),
+        ]
+    finally:
+        broker.cancel(second_id)
+        first.join(timeout=3)
+        second.join(timeout=3)
 
 
 def test_live_worker_status_includes_current_active_indicator():
@@ -960,7 +1023,8 @@ def test_live_terminal_answers_prompt_replayed_before_editor_starts():
 
 
 @pytest.mark.parametrize("name", ["my session", ""])
-def test_live_terminal_hydrates_pending_and_operation_from_attach(monkeypatch, name):
+@pytest.mark.parametrize("peer_inbox", [True, False])
+def test_live_terminal_hydrates_pending_and_operation_from_attach(monkeypatch, name, peer_inbox):
     class FakeSocket:
         def settimeout(self, _timeout):
             pass
@@ -998,7 +1062,7 @@ def test_live_terminal_hydrates_pending_and_operation_from_attach(monkeypatch, n
     attached = {
         "type": "attached",
         "session": {
-            "runtime_id": "runtime",
+            "runtime_id": "a" * 32,
             "name": name,
             "conversation_id": "conversation-123",
             "workspace": "/tmp",
@@ -1028,7 +1092,7 @@ def test_live_terminal_hydrates_pending_and_operation_from_attach(monkeypatch, n
         "ene.live_terminal.TerminalInput",
         lambda **kwargs: terminal_options.update(kwargs) or terminal,
     )
-    client = LiveTerminal({})
+    client = LiveTerminal({"runtime_id": "a" * 32, "peer_inbox": True, "peer_api": 2 if peer_inbox else None})
     client.console = SimpleNamespace(
         interactive_input=False,
         status_sink=None,
@@ -1040,6 +1104,7 @@ def test_live_terminal_hydrates_pending_and_operation_from_attach(monkeypatch, n
 
     assert result == ("disconnect", "")
     assert terminal_options["session_label"] == (name or "conversation-123")
+    assert terminal_options["peer_runtime_id"] == ("a" * 32 if peer_inbox else "")
     assert client.operation_id == "operation-1"
     assert client.pending == {"id": "pending-1", "text": "follow up"}
     assert terminal.busy == [True]
@@ -2071,6 +2136,74 @@ def test_live_worker_restores_saved_name_when_resuming(monkeypatch):
     assert worker.record["name"] == "saved name"
 
 
+@pytest.mark.parametrize("fresh_worker", [True, False], ids=["slash-resume", "launch-resume"])
+def test_resume_reaps_only_the_dead_conversation_owner(monkeypatch, tmp_path, fresh_worker):
+    monkeypatch.setattr(live, "LIVE_DIR", tmp_path / "live")
+    monkeypatch.setattr(live, "REGISTRY_LOCK", live.LIVE_DIR / ".lock")
+
+    def dead_owner(workspace, conversation, pid):
+        record = live.create_record(name="", workspace=str(workspace), options={})
+        live.update_record(record["runtime_id"], status="ready", conversation_id=conversation, pid=pid)
+        return live.record_path(record["runtime_id"])
+
+    dead = dead_owner(tmp_path, "saved", 123)
+    dead.with_suffix(".log").touch()
+    other_tree = dead_owner(tmp_path / "other", "saved", 456)
+    other_conversation = dead_owner(tmp_path, "other", 789)
+    lock = live.FileLock(str(live.REGISTRY_LOCK))
+    monkeypatch.setattr(live, "FileLock", lambda _: lock)
+    monkeypatch.setattr(live, "probe", lambda _: pytest.fail("reservation made a network probe"))
+
+    def exited(pid):
+        assert lock.is_locked and pid == 123
+        return True
+
+    unlink = live.unlink_record
+
+    def reap(path):
+        assert lock.is_locked and path == dead
+        unlink(path)
+
+    monkeypatch.setattr(live, "process_exited", exited)
+    monkeypatch.setattr(live, "unlink_record", reap)
+    if fresh_worker:
+        own = live.create_record(name="", workspace=str(tmp_path), options={})
+        assert dead.exists()  # A fresh launch doesn't inspect or clean other conversations.
+        result = live.update_identity(own["runtime_id"], name="", workspace=str(tmp_path), conversation_id="saved")
+    else:
+        monkeypatch.setattr(live, "launch_worker", lambda record, **_: record)
+        result = live.start_session(name="", workspace=str(tmp_path), options={"resume": "saved"})
+
+    assert live.read_record(live.record_path(result["runtime_id"]))["conversation_id"] == "saved"
+    assert not dead.exists() and not dead.with_suffix(".log").exists()
+    assert other_tree.exists() and other_conversation.exists()
+
+
+@pytest.mark.parametrize(("status", "recent", "running", "reserved"), [
+    ("ready", False, True, True),
+    ("starting", True, False, True), ("stopping", True, False, True),
+    ("starting", False, True, True), ("stopping", False, True, True),
+    ("starting", False, False, False), ("stopping", False, False, False),
+])
+def test_resume_respects_worker_liveness_and_transition_grace(
+    monkeypatch, tmp_path, status, recent, running, reserved,
+):
+    monkeypatch.setattr(live, "LIVE_DIR", tmp_path / "live")
+    monkeypatch.setattr(live, "REGISTRY_LOCK", live.LIVE_DIR / ".lock")
+    owner = live.create_record(name="", workspace=str(tmp_path), options={"resume": "saved"})
+    at = time.time() if recent else 0
+    live.update_record(owner["runtime_id"], status=status, pid=123 if running else 0,
+                       created_at=at, stopping_at=at)
+    monkeypatch.setattr(live, "probe", lambda _: pytest.fail("reservation made a network probe"))
+    monkeypatch.setattr(live, "process_exited", lambda _: not running)
+    if reserved:
+        with pytest.raises(live.LiveError, match="already live"):
+            live.create_record(name="", workspace=str(tmp_path), options={"resume": "saved"})
+    else:
+        live.create_record(name="", workspace=str(tmp_path), options={"resume": "saved"})
+    assert live.record_path(owner["runtime_id"]).exists() == reserved
+
+
 def test_update_identity_renames_and_rejects_live_conflicts(monkeypatch, tmp_path):
     monkeypatch.setattr(live, "LIVE_DIR", tmp_path / "live")
     monkeypatch.setattr(live, "REGISTRY_LOCK", tmp_path / "live" / ".lock")
@@ -2081,10 +2214,10 @@ def test_update_identity_renames_and_rejects_live_conflicts(monkeypatch, tmp_pat
         first["runtime_id"], name="renamed", workspace=str(tmp_path), conversation_id="one"
     )
     assert updated["name"] == "renamed"
-    with pytest.raises(live.LiveError, match="already exists"):
-        live.update_identity(
-            second["runtime_id"], name="renamed", workspace=str(tmp_path), conversation_id="two"
-        )
+    second = live.update_identity(
+        second["runtime_id"], name="renamed", workspace=str(tmp_path), conversation_id="two"
+    )
+    assert second["name"] == updated["name"] and second["runtime_id"] != updated["runtime_id"]
     with pytest.raises(live.LiveError, match="already live"):
         live.update_identity(
             second["runtime_id"], name="other", workspace=str(tmp_path), conversation_id="one"
@@ -2320,12 +2453,8 @@ def test_atomic_write_creates_record_owner_only(monkeypatch, tmp_path):
 
 
 def _notify_worker():
-    worker = Worker.__new__(Worker)
-    worker.token = "secret"
-    worker.connections = set()
-    worker.connections_lock = threading.Lock()
-    worker.events = EventHub()
-    worker.inputs = InputBroker(worker.events)
+    worker = Worker({"runtime_id": "a" * 32, "token": "secret", "conversation_id": "test"})
+    worker.agent = SimpleNamespace(_session_id="test", _session_store=None)
     return worker
 
 
@@ -2443,20 +2572,24 @@ def test_live_terminal_stamps_relayed_messages_with_their_own_time():
 def test_forked_worker_places_its_draft_in_the_first_attached_editor():
     def attach() -> list[dict]:
         left, right = socket.socketpair()
-        serving = threading.Thread(target=worker._serve_terminal, args=(right,))
-        serving.start()
-        frames = [live.recv_frame(left)]
-        live.send_frame(left, {"type": "detach"})
-        serving.join(timeout=1)
-        try:
-            while True:
-                left.settimeout(0.2)
-                frames.append(live.recv_frame(left))
-        except (OSError, EOFError, ValueError):
-            pass
-        left.close()
-        right.close()
-        return [frame["event"] for frame in frames if frame.get("type") == "event"]
+        with left, right:
+            left.settimeout(2)
+            serving = threading.Thread(target=worker._serve_terminal, args=(right,))
+            serving.start()
+            try:
+                assert live.recv_frame(left)["type"] == "attached"
+                # A live event follows all replay frames. Detaching earlier can
+                # cancel replay before the editor receives its draft.
+                marker = worker.events.publish("system", text="after replay")
+                events = []
+                while True:
+                    event = live.recv_frame(left)["event"]
+                    if event["seq"] == marker.seq:
+                        return events
+                    events.append(event)
+            finally:
+                live.send_frame(left, {"type": "detach"})
+                serving.join(timeout=2)
 
     worker = Worker.__new__(Worker)
     worker.events = EventHub(keep_transcript=True)
@@ -2489,7 +2622,7 @@ def test_fork_launch_inherits_session_options(monkeypatch):
     worker.agent = SimpleNamespace(model_alias="smart", reasoning_effort="low")
 
     assert worker._launch_fork("forked", "", "prompt") == "r2"
-    assert worker._launch_fork("forked2", "alt", "") == "alt"
+    assert worker._launch_fork("forked2", "alt", "") == "r2"
 
     _, workspace, options = started[0]
     assert workspace == "/work"

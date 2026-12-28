@@ -1,9 +1,26 @@
-"""Agent-specific skill tools."""
+"""Session-specific skill and peer tools."""
 
 from pathlib import Path
 from typing import Any
 
+
 class SessionToolsMixin:
+    def _list_peers(self, scope: str = "worktree") -> dict[str, Any]:
+        from ene.peers import list_peers
+
+        return {"success": True, "peers": list_peers(self._work_dir, self.peer_runtime_id, scope=scope)}
+
+    def _peer_recent(self, peer_id: str, turns: int = 2) -> dict[str, Any]:
+        from ene.peers import peer_recent
+
+        return {"success": True, "rounds": peer_recent(self._work_dir, self.peer_runtime_id, peer_id, turns)}
+
+    def _notify_peer(self, peer_id: str, message: str) -> dict[str, Any]:
+        from ene.peers import notify_peer
+
+        address = notify_peer(self._work_dir, self.peer_runtime_id, peer_id, message)
+        return {"success": True, "peer_id": address, "status": "queued"}
+
     def _load_skill(self, name: str) -> dict[str, Any]:
         """Load a skill's full prompt instructions into the conversation context."""
         if not self._skills:

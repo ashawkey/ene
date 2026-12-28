@@ -90,7 +90,9 @@ export function PromptSheet({
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null
       // An open select (model, effort) keeps its own keys.
-      if (inTerminal(target) || modalOpen() || target?.getAttribute('aria-expanded') === 'true') return
+      if (event.isComposing || event.keyCode === 229 || inTerminal(target) || modalOpen() || target?.getAttribute('aria-expanded') === 'true') return
+      // The composer dismisses its own picker (including loading/empty notes) first.
+      if (event.key === 'Escape' && target?.closest('.composer')?.querySelector('.suggestions')) return
       const field = isField(target)
       if (field && !target!.closest('.composer, .prompt-sheet')) return
       if (event.key === 'Escape') {

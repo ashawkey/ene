@@ -426,7 +426,8 @@ def test_image_result_event_carries_preview_path_not_bytes(tmp_path):
     agent.console.events = NS(publish=lambda kind, **data: events.append((kind, data)))
     _read_batch(agent)
 
-    results = [data for kind, data in events if kind == 'tool_result']
-    assert results[0]['image'] == {'path': str(tmp_path / 'image.png'), 'mime': 'image/png'}
-    assert 'image' not in results[1]
-    assert all('base64' not in json.dumps(data) for data in results)
+    # Parallel read results are emitted in completion order, not call order.
+    results = {data['call_id']: data for kind, data in events if kind == 'tool_result'}
+    assert results['image']['image'] == {'path': str(tmp_path / 'image.png'), 'mime': 'image/png'}
+    assert 'image' not in results['missing']
+    assert all('base64' not in json.dumps(data) for data in results.values())

@@ -16,6 +16,7 @@ import type {
   NewSessionRequest,
   ProcessOutput,
   SessionOptions,
+  SessionPeer,
   SessionSummary,
   StarredSession,
   TerminalInfo,
@@ -222,6 +223,8 @@ export const fileDiff = (id: string, path: string, commit?: string) =>
 export const fileLog = (id: string, path: string) => get<GitLog>(`${sid(id)}/log`, { path })
 export const gitBranch = (id: string) => get<GitBranch>(`${sid(id)}/branch`)
 export const listChanges = (id: string) => get<GitChanges>(`${sid(id)}/changes`, {}, CHANGES_TIMEOUT)
+export const sessionPeers = (id: string) =>
+  get<{ peers: SessionPeer[] }>(`${sid(id)}/peers`).then((data) => data.peers)
 export const pathCompletions = (id: string, query: string) =>
   get<{ completions: string[] }>(`${sid(id)}/path-completions`, { query }).then((data) => data.completions)
 

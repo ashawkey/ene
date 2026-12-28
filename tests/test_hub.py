@@ -1081,6 +1081,36 @@ def test_fs_mkdir_endpoint_creates_one_folder(tmp_path):
     assert sorted(path.name for path in tmp_path.iterdir()) == ["fresh", "taken"]
 
 
+def test_peer_picker_requires_login_and_excludes_the_attached_session(tmp_path, monkeypatch):
+    hub = make_hub()
+    add_session(hub, "s1", cwd=str(tmp_path), peer_api=2)
+    add_session(hub, "legacy", cwd=str(tmp_path))
+    called = []
+    peers = [
+        {"peer_id": digit * 32, "name": "review", "cwd": str(tmp_path / digit), "state": "ready"}
+        for digit in "ab"
+    ]
+
+    def choices(exclude_runtime_id):
+        called.append(exclude_runtime_id)
+        return peers
+
+    monkeypatch.setattr("ene.peers.peer_choices", choices)
+    with TestClient(hub.app) as client:
+        assert client.get("/api/sessions/s1/peers").status_code == 403
+        login(client)
+        assert client.get("/api/sessions/missing/peers").status_code == 404
+        assert client.get("/api/sessions/legacy/peers").status_code == 409
+        assert client.get("/api/sessions/s1/peers").json() == {"peers": peers}
+
+        def unavailable(_):
+            raise OSError("unavailable")
+
+        monkeypatch.setattr("ene.peers.peer_choices", unavailable)
+        assert client.get("/api/sessions/s1/peers").status_code == 503
+    assert called == ["s1"]
+
+
 def test_path_completion_endpoint_uses_session_workspace(tmp_path):
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "widget.py").write_text("x", encoding="utf-8")
@@ -1103,6 +1133,18 @@ def test_path_completion_endpoint_uses_session_workspace(tmp_path):
         assert client.get(
             "/api/sessions/s1/path-completions", params={"query": "two words"}
         ).status_code == 400
+
+
+@pytest.mark.skipif(os.name == "nt", reason="colon is not valid in Windows file names")
+def test_web_path_completion_keeps_literal_root_peer_filename(tmp_path):
+    name = "peer:" + "a" * 32
+    (tmp_path / name).touch()
+    hub = make_hub()
+    add_session(hub, "s1", cwd=str(tmp_path))
+    with TestClient(hub.app) as client:
+        login(client)
+        files = client.get("/api/sessions/s1/path-completions", params={"query": "peer:"}).json()
+        assert files["completions"] == [f"@{name}"]
 
 
 def test_conversations_endpoint_marks_live_conversations(tmp_path):

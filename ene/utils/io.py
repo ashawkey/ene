@@ -681,6 +681,8 @@ class InputBroker:
             self._inbox_counts.clear()
             self._inbox_dropped = {}
             self._reset_inbox_window_locked()
+            listeners = tuple(self._listeners) if count else ()
+        self._notify(listeners)
         return count
 
     @property
@@ -716,6 +718,7 @@ class ActivePrompt:
     options: list[dict[str, str]] = field(default_factory=list)
     multiple: bool = False
     allow_other: bool = False
+    resolved_by: str = ""
 
     def event_data(self) -> dict[str, Any]:
         """Wire form shared by ``prompt_open`` and worker status snapshots."""
@@ -810,6 +813,7 @@ class PromptBroker:
         self.events = events
         self._cond = threading.Condition()
         self._active: ActivePrompt | None = None
+        self._opening = False
         self._terminal_asker: (
             Callable[[ActivePrompt], Awaitable[str | None]] | None
         ) = None
@@ -824,7 +828,8 @@ class PromptBroker:
     @property
     def active(self) -> ActivePrompt | None:
         with self._cond:
-            return self._active
+            prompt = self._active
+            return prompt if prompt is not None and not prompt.done.is_set() else None
 
     def ask(
         self,
@@ -855,7 +860,16 @@ class PromptBroker:
             if self.cancellation is not None and self.cancellation.cancelled:
                 return None
             self._active = prompt
+            self._opening = True
         self.events.publish("prompt_open", **prompt.event_data())
+        with self._cond:
+            self._opening = False
+            resolved_during_open = prompt.done.is_set()
+        if resolved_during_open:
+            # An answer from a status snapshot (or cancellation) can arrive
+            # even before all listeners have seen prompt_open.
+            self._publish_resolution(prompt)
+            return prompt.answer
 
         if self._terminal_asker is not None:
             async def ask_both() -> None:
@@ -893,40 +907,41 @@ class PromptBroker:
         return prompt.answer
 
     def resolve(self, prompt_id: str, answer: str, source: str = "web") -> bool:
-        answer = sanitize_unicode(answer)
+        return self._finish(prompt_id, sanitize_unicode(answer), source)
+
+    def cancel(self, prompt_id: str, source: str = "terminal") -> bool:
+        return self._finish(prompt_id, None, source)
+
+    def _finish(self, prompt_id: str, answer: str | None, source: str) -> bool:
         with self._cond:
             prompt = self._active
             if prompt is None or prompt.id != prompt_id or prompt.done.is_set():
                 return False
-            if prompt.kind == "select" and answer not in prompt.choices:
+            if answer is not None and prompt.kind == "select" and answer not in prompt.choices:
                 return False
-            if prompt.kind == "choice":
+            if answer is not None and prompt.kind == "choice":
                 decoded = decode_choice_answer(prompt, answer)
                 if decoded is None:
                     return False
                 answer = encode_choice_answer(decoded["selected"], decoded["other"])
             prompt.answer = answer
+            prompt.resolved_by = source
             prompt.done.set()
-            self._active = None
-            self._cond.notify_all()
-        self.events.publish(
-            "prompt_resolved", id=prompt_id, answer=answer, source=source
-        )
+            if self._opening:
+                return True  # ask() publishes the resolution just after the open.
+        self._publish_resolution(prompt)
         return True
 
-    def cancel(self, prompt_id: str, source: str = "terminal") -> bool:
-        with self._cond:
-            prompt = self._active
-            if prompt is None or prompt.id != prompt_id or prompt.done.is_set():
-                return False
-            prompt.answer = None
-            prompt.done.set()
-            self._active = None
-            self._cond.notify_all()
-        self.events.publish(
-            "prompt_resolved", id=prompt_id, answer=None, source=source
-        )
-        return True
+    def _publish_resolution(self, prompt: ActivePrompt) -> None:
+        # Reserve the slot until observers see this resolution. Otherwise the
+        # next waiter can publish prompt_open first and be cleared as stale.
+        # Never hold the broker condition while running event listeners.
+        try:
+            self.events.publish("prompt_resolved", id=prompt.id, answer=prompt.answer, source=prompt.resolved_by)
+        finally:
+            with self._cond:
+                self._active = None
+                self._cond.notify_all()
 
 
 class CancellationToken:

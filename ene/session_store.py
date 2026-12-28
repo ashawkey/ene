@@ -14,13 +14,15 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+from types import EllipsisType
 from typing import Any
 
 from filelock import FileLock
 
 from ene.context import SUMMARY_MARKER
 from ene.messages import Message
-from ene.utils.presence import PEER_NOTICE
+from ene.utils.io import is_slash_command
+from ene.utils.presence import PEER_NOTICE_TEXTS
 from ene.utils.persistence import (
     append_jsonl,
     atomic_write_json,
@@ -154,6 +156,86 @@ MAX_BACKUP_TREE_BYTES = 64 * 1024 * 1024
 
 # Above this many lines, line-by-line matching costs more than the stat is worth.
 DIFF_LINE_LIMIT = 20000
+
+_PEER_TEXT_LIMIT = 1200
+# Each Web submission can end with its own paragraph of space-separated
+# references. The input broker joins pending submissions with a blank line.
+_UPLOAD_FOOTER = re.compile(r"Attached:(?: @?\.ene/uploads/\S+)+")
+
+
+def _peer_reply_prefix(reply: Message) -> str:
+    """Visible final text, retaining one extra character to detect truncation."""
+    limit = _PEER_TEXT_LIMIT + 1
+    if (not reply.is_assistant or reply.tool_calls or reply.display_content == ""
+            or not isinstance(reply.content, str)):
+        return ""
+    state = reply.provider_state or {}
+    for key in ("openai-responses", "openai-codex"):
+        if key not in state:
+            continue
+        # Responses flattens commentary and final messages into reply.content.
+        # Select only visible text parts, never reasoning, annotations or raw items.
+        response = state[key]
+        output = response.get("output") if isinstance(response, dict) else None
+        if not isinstance(output, list):
+            return ""
+        phased = any(isinstance(item, dict) and item.get("phase") is not None for item in output)
+        parts = []
+        remaining = limit
+        for item in output:
+            if (not isinstance(item, dict) or item.get("type") != "message"
+                    or item.get("role", "assistant") != "assistant"
+                    or item.get("status", "completed") != "completed"
+                    or (phased and item.get("phase") != "final_answer")
+                    or not isinstance(item.get("content"), list)):
+                continue
+            for part in item["content"]:
+                if not isinstance(part, dict):
+                    continue
+                if part.get("type") == "output_text":
+                    text = part.get("text")
+                elif part.get("type") == "refusal":
+                    text = part.get("refusal")
+                else:
+                    continue
+                if isinstance(text, str) and text:
+                    parts.append(text[:remaining])
+                    remaining -= len(parts[-1])
+                    if not remaining:
+                        return "".join(parts)
+        return "".join(parts)
+    return reply.content[:limit]
+
+
+def _synthetic_skill_load(call_message: Message, result: Message | None) -> str | None:
+    """Recognize the adjacent synthetic pair recorded by _record_skill_load."""
+    calls = call_message.tool_calls
+    if (not call_message.is_assistant or call_message.content is not None
+            or call_message.created_at is not None or call_message.provider_state is not None
+            or call_message.reasoning_content is not None or not calls or len(calls) != 1):
+        return None
+    call = calls[0]
+    if (call.name != "load_skill" or not re.fullmatch(r"call_ene_skill_[0-9a-f]{32}", call.id)
+            or result is None or not result.is_tool or result.tool_call_id != call.id):
+        return None
+    try:
+        args = call.parse_arguments()
+    except (ValueError, RecursionError):
+        return None
+    name = args.get("name")
+    return name if len(args) == 1 and isinstance(name, str) and name else None
+
+
+def _completed_round_stats(state: dict[str, Any]) -> dict[str, Any] | None:
+    stats = state.get("last_round")
+    if (
+        isinstance(stats, dict) and type(stats.get("index")) is int
+        and stats["index"] == state.get("round_id")
+        and stats.get("outcome") == "completed" and not stats.get("cancelled")
+        and ("ended_at" not in stats or stats["ended_at"] is not None)
+    ):
+        return stats
+    return None
 
 
 @dataclass(frozen=True)
@@ -812,7 +894,7 @@ class SessionStore:
             opener = next((
                 message for message in added
                 if (message.is_user_input or message.is_inbox)
-                and message.text != PEER_NOTICE
+                and message.text not in PEER_NOTICE_TEXTS
                 and not message.text.startswith(SUMMARY_MARKER)
             ), None)
             # A /continue round adds no input. Only a compaction that folded
@@ -826,6 +908,129 @@ class SessionStore:
             if message is not None and (message.is_user_input or message.is_inbox):
                 return message
         return None
+
+    @staticmethod
+    def _new_tail_start(revision: dict[str, Any], parent: dict[str, Any] | None) -> int:
+        """Start of the suffix after the parent's messages, even after compaction."""
+        if parent is None:
+            return 0
+        ids = revision["messageIds"]
+        before = parent["messageIds"]
+        if ids[:len(before)] == before:
+            return len(before)
+        # Rewrites may retain only part of the old context. Never pick an
+        # opener or reply from before the last surviving inherited message.
+        inherited = set(before)
+        return next((i + 1 for i in reversed(range(len(ids))) if ids[i] in inherited), 0)
+
+    def _peer_turn(
+        self, revision: dict[str, Any], revisions: dict[str, dict[str, Any]], messages: dict[str, Message],
+    ) -> dict[str, Any] | None:
+        stats = _completed_round_stats(revision["state"])
+        if revision["reason"] != "round" or stats is None or stats.get("kind") != "user":
+            return None
+        parent = revisions.get(revision["parentId"])
+        if parent and parent["state"].get("last_round") == stats:
+            return None  # snapshot carrying an earlier round's outcome
+        ids = revision["messageIds"]
+        start = self._new_tail_start(revision, parent)
+        if start == len(ids):
+            return None
+        reply = messages[ids[-1]]
+        prefix = _peer_reply_prefix(reply)
+        assistant = prefix[:_PEER_TEXT_LIMIT]
+        if not assistant.strip():
+            return None
+
+        # The opener may already be gone at round end. Read its actual message
+        # from the first same-round checkpoint, never from a summary/stats preview.
+        first = revision
+        while (
+            parent and parent["reason"] not in ("round", "initial")
+            and parent["state"].get("round_id") == stats["index"]
+        ):
+            first, parent = parent, revisions.get(parent["parentId"])
+        previous_index = parent["state"].get("round_id") if parent else 0
+        if isinstance(previous_index, int) and stats["index"] > previous_index + 1:
+            # A missed save can batch multiple turns in this suffix. Don't pair
+            # an earlier uncommitted prompt with the one recorded final reply.
+            return None
+        if first is not revision:
+            ids = first["messageIds"]
+            start = self._new_tail_start(first, parent)
+        tail = (messages[ids[i]] for i in range(start, len(ids)))
+        skill = None
+        for msg in tail:
+            if msg.is_system or msg.display_content == "":
+                continue
+            if msg.is_assistant:
+                skill = _synthetic_skill_load(msg, next(tail, None))
+                if skill is not None:
+                    continue
+            if not msg.is_user_input:
+                return None  # inbox, or an orphan step before any genuine opener
+            if isinstance(msg.content, str) and (
+                msg.content in PEER_NOTICE_TEXTS or msg.content.startswith(SUMMARY_MARKER)
+            ):
+                continue
+            # Multipart text can be an image caption or file payload. Only an
+            # explicit display form is safe there. For skills the display form
+            # is also the typed invocation, not the expanded model prompt.
+            if msg.display_content is None and not isinstance(msg.content, str):
+                return None
+            user = msg.display
+            # /skills may load one or more skills before an ordinary prompt.
+            # Only a slash invocation must match the last synthetic load.
+            if skill is not None and is_slash_command(user) and user.split(maxsplit=1)[0][1:].lower() != skill:
+                return None
+            # A footer can be followed by another queued message. Remove only
+            # complete attachment paragraphs, before computing the visible length.
+            if "Attached:" in user[:_PEER_TEXT_LIMIT + len("\n\nAttached:")]:
+                user = "\n\n".join(p for p in user.split("\n\n") if not _UPLOAD_FOOTER.fullmatch(p))
+            excerpt = user[:_PEER_TEXT_LIMIT]
+            if not excerpt.strip():
+                return None
+            return {
+                "user": excerpt,
+                "assistant": assistant,
+                "created_at": reply.created_at if reply.created_at is not None else revision["createdAt"],
+                "user_truncated": len(user) > _PEER_TEXT_LIMIT,
+                "assistant_truncated": len(prefix) > _PEER_TEXT_LIMIT,
+            }
+        return None
+
+    def recent_peer_turns(
+        self, turns: int = 2, *, revision_id: str | None | EllipsisType = ...,
+    ) -> list[dict[str, Any]]:
+        """Last 1–5 verified user rounds, oldest first. Omit revision_id for disk HEAD.
+
+        An explicit None means no active revision. Pre-stats rounds lack proof
+        of completion and aren't shared.
+        """
+        if type(turns) is not int or not 1 <= turns <= 5:
+            raise ValueError("turns must be an integer from 1 to 5")
+        if revision_id is None:
+            return []
+        with self.lock.acquire(timeout=0.25):
+            # Capture append-only indexes together. Neither the ancestry walk
+            # nor parsing a stale disk view should hold up a writer.
+            revisions, messages = self.revisions, self.messages
+            rid = self.head_id if revision_id is ... else revision_id
+            stale = (revision_id is ... or rid not in revisions) and self._stat_history() != self._history_stat
+        if stale:
+            disk = SessionStore(self.path.parent, self.session_id)
+            revisions, messages = disk.revisions, disk.messages
+            rid = disk.head_id if revision_id is ... else revision_id
+        if rid is not None and rid not in revisions:
+            raise ValueError(f"Unknown session revision: {rid}")
+        rows = []
+        while rid is not None and len(rows) < turns:
+            revision = revisions[rid]
+            row = self._peer_turn(revision, revisions, messages)
+            if row is not None:
+                rows.append(row)
+            rid = revision["parentId"]
+        return rows[::-1]
 
     def _completed_reply_targets(self) -> dict[float, tuple[str, str]]:
         """Verified final replies on the committed branch, newest round first.
@@ -844,12 +1049,9 @@ class SessionStore:
             if revision["reason"] != "round" or not revision["messageIds"]:
                 continue
             state = revision["state"]
-            stats = state.get("last_round")
+            stats = _completed_round_stats(state)
             index = state.get("round_id")
-            if "last_round" in state and (
-                not isinstance(stats, dict) or stats.get("index") != index
-                or stats.get("outcome") != "completed" or stats.get("cancelled")
-            ):
+            if "last_round" in state and stats is None:
                 continue
             mid = revision["messageIds"][-1]
             reply = self.messages[mid]
@@ -1005,8 +1207,9 @@ class SessionStore:
         return result
 
     def _load_fresh(self) -> None:
-        self.messages.clear()
-        self.revisions.clear()
+        # Peer readers may still be walking the previous indexes outside the lock.
+        self.messages = {}
+        self.revisions = {}
         self.code_revisions.clear()
         self.revision_order.clear()
         self.head_id = None

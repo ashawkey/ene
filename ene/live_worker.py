@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 import traceback
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -27,13 +28,16 @@ from ene.live import (
     read_record,
     recv_frame,
     record_path,
+    reserve_switch,
     send_frame,
     start_session,
     unlink_record,
     update_identity,
     update_record,
+    validate_name,
 )
 from ene.model_config import resolve_session_model
+from ene.peers import accepts_peer, validate_message, validate_turns
 from ene.replay import HiddenMessages, compact_replay, hidden_message
 from ene.starred import sync_starred_metadata
 from ene.tools.process_manager import format_process_status, process_status_snapshot
@@ -144,6 +148,10 @@ class Worker:
         self.inputs = InputBroker(self.events)
         self.prompts = PromptBroker(self.events)
         self.cancellation = CancellationToken(self.events, self.prompts)
+        self._peer_lock = threading.Lock()
+        # An admitted hello binds to this generation; None closes admission.
+        self._peer_generation: object | None = object()
+        self._track_inbox_lock = threading.Lock()
         self._state_lock = threading.Lock()
         self._state = "done"
         created_at = record.get("created_at")
@@ -294,11 +302,14 @@ class Worker:
 
     def _track_inbox(self) -> None:
         """Queued notifications keep an idle session waiting until delivered."""
-        queued = self.inputs.inbox_size > 0
-        with self._state_lock:
-            if queued != self._state_inbox:
-                self._state_inbox = queued
-                self._update_state_locked(time.time())
+        # Broker callbacks run after releasing its lock. Serialize sampling and
+        # publication so a late producer callback cannot undo a concurrent clear.
+        with self._track_inbox_lock:
+            queued = self.inputs.inbox_size > 0
+            with self._state_lock:
+                if queued != self._state_inbox:
+                    self._state_inbox = queued
+                    self._update_state_locked(time.time())
 
     @staticmethod
     def _derive_state(
@@ -331,19 +342,6 @@ class Worker:
             self._state = state
             self._state_changed_at = timestamp
 
-    def _state_timestamp(self, state: str) -> float:
-        """Return the tracked transition time, with a fallback for test workers."""
-        lock = getattr(self, "_state_lock", None)
-        if lock is None:
-            return float(self.record.get("created_at", 0))
-        with lock:
-            if state != self._state:
-                # This is only a defensive fallback for state changed outside the
-                # brokers' normal event path.
-                self._state = state
-                self._state_changed_at = time.time()
-            return self._state_changed_at
-
     def _status(self) -> dict[str, Any]:
         agent = self.agent
         operation_id = self.cancellation.operation_id
@@ -352,24 +350,23 @@ class Worker:
         watchers = background = 0
         if lock is None:
             active_indicator = None
+            state = self._derive_state(
+                operation_id is not None, submission is not None,
+                bool(getattr(self.inputs, "inbox_size", 0)), 0,
+                prompt=self.prompts.active is not None,
+            )
+            changed_at = float(self.record.get("created_at", 0))
         else:
             with lock:
+                state, changed_at = self._state, self._state_changed_at
                 watchers = self._state_watchers
                 background = self._state_background
                 indicator = getattr(self, "_active_indicator", None)
                 active_indicator = dict(indicator) if indicator is not None else None
-        state = self._derive_state(
-            operation_id is not None,
-            submission is not None,
-            bool(getattr(self.inputs, "inbox_size", 0)),
-            watchers,
-            background,
-            prompt=self.prompts.active is not None,
-        )
         status = {
             "runtime_id": self.runtime_id,
             "name": self.record.get("name", ""),
-            "conversation_id": getattr(agent, "_session_id", self.record.get("conversation_id", "")),
+            "conversation_id": self.record.get("conversation_id", getattr(agent, "_session_id", "")),
             "workspace": self.record["workspace"],
             "model": self.record.get("model", ""),
             "attached": self.terminal_attached,
@@ -380,7 +377,7 @@ class Worker:
             "needs_attention": state in ("done", "input"),
             "watchers": watchers,
             "background": background,
-            "state_changed_at": self._state_timestamp(state),
+            "state_changed_at": changed_at,
             "created_at": self.record.get("created_at", 0),
         }
         if operation_id is not None and active_indicator is not None:
@@ -458,6 +455,7 @@ class Worker:
         # Progress markers let a launcher that times out say where startup stalled.
         update_record(self.runtime_id, startup_stage="creating the agent")
         self.agent = self._make_agent()
+        self.agent._validate_session_name = validate_name
         update_record(self.runtime_id, startup_stage="initializing the session")
         resume = self.record.get("options", {}).get("resume")
         if resume:
@@ -466,7 +464,7 @@ class Worker:
         self.agent._initialize_chat_session(resume)
         self.agent._refresh_slash_commands()
         self._seed_last_user_message()
-        self.agent._session_changed = self._session_changed
+        self.agent._session_switch_guard = self._session_switch_guard
         self.agent._session_name_changed = self._session_name_changed
         self.agent._model_changed = self._model_changed
         self.agent._fork_launcher = self._launch_fork
@@ -491,8 +489,14 @@ class Worker:
         server.settimeout(0.5)
         self.server = server
         self.record = update_record(
-            self.runtime_id, status="ready", port=server.getsockname()[1], pid=os.getpid()
+            self.runtime_id, status="ready", port=server.getsockname()[1], pid=os.getpid(),
+            peer_inbox=True, peer_api=2,
         )
+        # One worker hosts one addressable inbox. In-process subagents have
+        # independent executors and must never inherit this identity by PID.
+        self.agent.tool_executor.peer_runtime_id = self.runtime_id
+        self.agent.presence.update(runtime_id=self.runtime_id)
+        self.agent.presence.publish()  # Visible to /agents before the first (or resumed) round.
         agent_thread = threading.Thread(
             target=self.agent.run_headless_loop,
             args=(self.stop_event,),
@@ -532,6 +536,40 @@ class Worker:
         finally:
             self.agent.close()
 
+    @contextmanager
+    def _session_switch_guard(self, target: str):
+        # The agent owns the identity mutation. Keep the peer mutex free so
+        # notifications fail promptly throughout cleanup and possible rollback.
+        outgoing = self.agent._session_id
+        with self._peer_lock:
+            was_ready = self._peer_generation is not None
+            self._peer_generation = None
+        ready = was_ready
+        try:
+            try:
+                reserve_switch(self.runtime_id, outgoing, target)
+            except LiveError as exc:
+                self.agent.console.error(str(exc))
+                yield False
+                return
+            ready = completed = False
+            try:
+                yield True
+                completed = True
+            finally:
+                # Even if cleanup failed *after* adoption, the installed store
+                # determines which ID must stay reserved for subsequent saves.
+                self._session_changed(self.agent._session_id, self.agent.session_name)
+                ready = was_ready if self.agent._session_id == outgoing else completed
+        finally:
+            # Failed finalization keeps admission closed and both claims held.
+            with self._peer_lock:
+                store = self.agent._session_store
+                if (ready and store is not None
+                        and store.session_id == self.agent._session_id == self.record.get("conversation_id")
+                        and self.agent.session_name == self.record.get("name", "")):
+                    self._peer_generation = object()
+
     def _session_changed(self, conversation_id: str, name: str) -> None:
         assert self.agent is not None
         self.record = update_identity(
@@ -539,6 +577,7 @@ class Worker:
             name=name,
             workspace=self.record["workspace"],
             conversation_id=conversation_id,
+            finish_switch=True,
         )
         self._publish_session_name(name)
 
@@ -592,7 +631,8 @@ class Worker:
             name=name,
             conversation_id=conversation_id,
         )
-        return name or runtime_id
+        # The attachment hint must remain unambiguous even when names repeat.
+        return runtime_id
 
     def _model_changed(self, model: str) -> None:
         """Record a `/model` switch so session listings show the new model."""
@@ -654,18 +694,21 @@ class Worker:
                 send_frame(sock, {"type": "stopping"})
                 self._request_stop()
                 return
+            if kind == "peer":
+                self._handle_peer(sock, hello)
+                return
             if kind == "notify":
                 text, source = hello.get("text"), hello.get("source")
                 label = source.strip() if isinstance(source, str) else ""
                 try:
-                    self.inputs.post_event(
-                        text if isinstance(text, str) else "",
-                        f"notify:{label}" if label else "notify",
+                    accepted = self._enqueue_notification(
+                        text if isinstance(text, str) else "", f"notify:{label}" if label else "notify",
+                        self._peer_generation, self.record,
                     )
                 except ValueError as exc:
                     send_frame(sock, {"ok": False, "error": str(exc)})
                     return
-                send_frame(sock, {"ok": True})
+                send_frame(sock, {"ok": True} if accepted else {"ok": False, "error": "Session unavailable"})
                 return
             if kind != "attach":
                 send_frame(sock, {"ok": False, "error": "Unknown request"})
@@ -706,6 +749,96 @@ class Worker:
                 sock.close()
             except OSError:
                 pass
+
+    def _handle_peer(self, sock: socket.socket, hello: dict[str, Any]) -> None:
+        with self._peer_lock:
+            generation, record = self._peer_generation, self.record
+        if generation is None or self.stop_event.is_set() or not accepts_peer(record, hello):
+            send_frame(sock, {"ok": False, "error": "Peer unavailable"})
+            return
+        # New requests confirm both address and action. Legacy callers only
+        # have the worktree-scoped deliver/probe protocol, never history.
+        action = hello.get("action", "notify" if hello.get("deliver") else "state")
+        send_frame(sock, {"ok": True, "peer_id": self.runtime_id, "action": action})
+        expected_name = hello.get("expected_name")  # Only legacy name-addressed clients set this.
+        if action == "recent":
+            send_frame(sock, self._peer_recent(
+                hello.get("turns"), record, generation=generation, expected_name=expected_name,
+            ))
+            return
+        if action == "state":
+            # Expose only the activity label, never prompts, plans or history.
+            with self._state_lock:
+                state = self._state
+            send_frame(sock, {"state": state})
+            return
+        sock.settimeout(REQUEST_TIMEOUT)
+        message = recv_frame(sock)
+        if message.get("type") != "peer_message":
+            send_frame(sock, {"ok": False, "error": "Peer unavailable"})
+            return
+        try:
+            text = validate_message(message.get("text"))
+            # The registry and connection authenticate within one OS account;
+            # they do not attest which worker owns the sending end of this socket.
+            source = f"peer (self-reported):#{hello['sender_id']}"
+            current = self._enqueue_notification(text, source, generation, record, expected_name)
+        except (LiveError, ValueError):
+            send_frame(sock, {"ok": False, "error": "Invalid peer message"})
+            return
+        send_frame(sock, {"ok": True} if current else {"ok": False, "error": "Peer unavailable"})
+
+    def _enqueue_notification(
+        self, text: str, source: str, generation: object | None, record: dict[str, Any],
+        expected_name: str | None = None,
+    ) -> bool:
+        with self._peer_lock:
+            if not self._peer_session_current(generation, record, expected_name):
+                return False
+            self.inputs.post_event(text, source)
+            return True
+
+    def _peer_session_current(
+        self, generation: object | None, record: dict[str, Any], expected_name: str | None,
+    ) -> bool:
+        """Called under _peer_lock. A rename alone doesn't change a UUID address."""
+        session_id = getattr(self.agent, "_session_id", None)
+        store = getattr(self.agent, "_session_store", None)
+        return (
+            generation is not None and generation is self._peer_generation
+            and not self.stop_event.is_set()
+            and (expected_name is None or expected_name == self.record.get("name"))
+            and bool(session_id) and record.get("conversation_id", session_id) == session_id
+            and self.record.get("conversation_id", session_id) == session_id
+            and (store is None or store.session_id == session_id)
+        )
+
+    def _peer_recent(
+        self, turns: object, record: dict[str, Any], *, generation: object | None = None,
+        expected_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Read only the active store's bounded projection, never attach or post an event."""
+        try:
+            count = validate_turns(turns)
+            with self._peer_lock:
+                if generation is None:
+                    generation = self._peer_generation
+                if not self._peer_session_current(generation, record, expected_name):
+                    raise LiveError("Session switching")
+                agent = self.agent
+                store = agent._session_store
+                revision = agent._session_revision_id
+                if store is None or revision is None:
+                    return {"ok": True, "rounds": []}
+            rounds = store.recent_peer_turns(count, revision_id=revision)
+            with self._peer_lock:
+                if (not self._peer_session_current(generation, record, expected_name) or self.agent is not agent
+                        or agent._session_store is not store or agent._session_revision_id != revision):
+                    raise LiveError("Session switching")
+            return {"ok": True, "rounds": rounds}
+        except Exception:
+            # Do not quote file errors or conversation data on the wire.
+            return {"ok": False, "error": "Peer history unavailable"}
 
     def _fork_action(self, action: dict[str, Any]) -> dict[str, Any]:
         agent = self.agent

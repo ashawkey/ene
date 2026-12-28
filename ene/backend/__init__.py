@@ -202,7 +202,7 @@ def _is_fatal_api_error(exc: Exception) -> bool:
     return 400 <= status < 500 and status not in _RETRYABLE_STATUS_CODES
 
 
-_AT_PATH_RE = re.compile(r"(?<!\S)@([\w./\\~+-]+)")
+_AT_PATH_RE = re.compile(r"(?<!\S)@([#\w./\\~+-]+)")
 
 
 def _strip_at_marks(query: str) -> str:
@@ -212,7 +212,8 @@ def _strip_at_marks(query: str) -> str:
     start-of-string) so email addresses like ``user@host.com`` are left
     untouched.
     """
-    return _AT_PATH_RE.sub(r"\1", query)
+    # A root file named #<uuid> must remain a path, not become a peer mention.
+    return _AT_PATH_RE.sub(lambda m: "./" + m[1] if m[1].startswith("#") else m[1], query)
 
 
 def _note_call_timing(agent: Any, started: float, result: Any) -> None:
@@ -455,6 +456,7 @@ class LLMAgent(
             self.prompt_broker.cancellation = self.cancellation
         self.console = console or AgentConsole(events=events)
         self.session_name = session_name
+        self._identity_lock = threading.Lock()
         self._session_changed = None
         self._session_name_changed = None
         self._model_changed = None
@@ -516,6 +518,7 @@ class LLMAgent(
             batch_completion=self.run_batch_completion,
             cancel_batch_completions=self.cancel_batch_completions,
             supports_image_input=self.profile.supports_image_input,
+            get_persona_tools=lambda: self.persona.tools,
             model_alias=self.model_alias or None,
             reasoning_effort=self.reasoning_effort,
         )
@@ -593,6 +596,7 @@ class LLMAgent(
             supports_image=self.profile.supports_image_input,
             interactive=not self.exec_mode,
             delegation=self.allow_delegation,
+            peers=self.tool_executor.peer_runtime_id is not None,
         )
 
     def _build_system_prompt(self) -> str:
@@ -615,6 +619,9 @@ class LLMAgent(
         history with identical notices.
         """
         if self._peers_announced:
+            # The notice belongs to the conversation; presence belongs to this
+            # process and may be missing after a restore or workspace cleanup.
+            self.presence.publish()
             return
         if not self.presence.refresh():
             return
@@ -2091,7 +2098,7 @@ class LLMAgent(
         with AgentCommandsMixin._round_timer(self, record=False):
             with self._operation("shell command"):
                 with self.console.thinking(label="Executing", status_suffix="exec_command"):
-                    result = self.tool_executor.execute("exec_command", arguments)
+                    result = self.tool_executor.execute("exec_command", arguments, user_command=True)
         success = result.get("success", False)
         registry = getattr(self.tool_executor, "registry", None)
         spec = registry.get("exec_command") if registry is not None else None
@@ -2107,23 +2114,50 @@ class LLMAgent(
         if cleanup_error:
             self.console.warn(f"Could not remove temporary tool output: {cleanup_error}")
 
-    def _restart_session(self):
+    def _restart_session(self, persona: PersonaInfo | None = None) -> bool:
         """Save the current session and start a fresh one for a persona change."""
-        if self._session_id and self.context.messages:
-            try:
-                self.save_session(self._session_id)
-                self.console.system(f"Session '{self._session_id}' saved.")
-            except Exception as e:
-                self.console.warn(f"Could not save session before clear: {e}")
+        with self._identity_change() as acquired:
+            if not acquired:
+                return False
+            if self._session_id and self.context.messages:
+                try:
+                    self.save_session(self._session_id)
+                    self.console.system(f"Session '{self._session_id}' saved.")
+                except Exception as e:
+                    self.console.warn(f"Could not save session before clear: {e}")
 
-        # Reserve the directory so concurrent agents cannot choose the same ID.
-        session_id = self._reserve_session_id()
+            # Reserve the directory so concurrent agents cannot choose the same ID.
+            session_id = self._reserve_session_id()
+            with self._session_switch_guard(session_id) as reserved:
+                if not reserved:
+                    return False
+                self._start_fresh_session(session_id, persona)
+                return True
+
+    def _start_fresh_session(self, session_id: str, persona: PersonaInfo | None) -> None:
+        store = self._session_store_for(session_id)
+        # Claim the destination before stopping any outgoing work. A failed
+        # claim or shutdown must not drop messages acknowledged for that session.
         if self._session_changed is not None:
             self._session_changed(session_id, self.session_name)
+        try:
+            self.tool_executor.shutdown_processes(clear=True)
+            self.context.replace_messages([])
+        except BaseException:
+            self._restore_identity(self._session_id, self.session_name)
+            raise
         self._session_id = session_id
-        self._session_store = self._session_store_for(session_id)
+        self._session_store = store
         self._session_revision_id = None
-        self.context.replace_messages([])
+        if self.input_broker is not None:
+            self.input_broker.clear_events()
+        if persona is not None:
+            self.persona = persona
+            self.presence.update(persona=persona.name)
+            self.system_prompt = self._build_system_prompt()
+            self.context.system_prompt.content = self.system_prompt
+        self._peers_announced = False
+        self.tool_executor.clear_file_observations()
         self.context.compaction_state = CompactionState()
         self.round_id = 0
         self.token_totals = {key: 0 for key in self.token_totals}
@@ -2133,7 +2167,6 @@ class LLMAgent(
         if reset_rounds is not None:
             reset_rounds()
         self._compaction_floor_tokens = None
-        self._discard_background_work()
         self.tool_executor.reset_skill_tools()
         self.tool_executor._loaded_skills.clear()
         self._sync_plan()

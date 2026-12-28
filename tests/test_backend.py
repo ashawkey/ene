@@ -1319,14 +1319,14 @@ def test_ps_stop_dispatches_stop_process_tool():
     agent.console = Console()
     agent.tool_executor = NS(
         process_activity=lambda: [process],
-        execute=lambda name, arguments: (
-            calls.append((name, arguments)) or {"success": True}
+        execute=lambda name, arguments, *, user_command: (
+            calls.append((name, arguments, user_command)) or {"success": True}
         ),
     )
 
     agent._cmd_ps("/ps stop review parser")
 
-    assert calls == [("stop_process", {"process_id": "1"})]
+    assert calls == [("stop_process", {"process_id": "1"}, True)]
     assert output == ["Stopped process 1 (review parser)."]
 
 
@@ -1420,17 +1420,18 @@ def test_agents_command_lists_this_session_and_its_peers(tmp_path):
     agent.presence = WorkspacePresence(tmp_path, model="mine", persona="coder")
 
     agent._cmd_agents()
-    assert agent.presence.agent_id[:8] in printed[0]
+    assert f"presence:{agent.presence.agent_id[:8]}" in printed[0]
     assert "this session" in printed[0]
     assert "No other ene agent" in printed[1]
 
     peer = WorkspacePresence(tmp_path, model="theirs", persona="reviewer")
+    peer.update(runtime_id="b" * 32)
     peer.refresh()
     printed.clear()
 
     agent._cmd_agents()
 
-    assert peer.agent_id[:8] in printed[0]
+    assert f"#{'b' * 32}" in printed[0]
     assert "theirs" in printed[0] and "reviewer" in printed[0]
     assert len(printed) == 1
 
@@ -1718,6 +1719,13 @@ def test_path_like_slash_input_is_sent_to_the_model(tmp_path):
     assert warnings == []
     assert dispatched == []
     assert [message.text for message in agent.context.messages] == [query]
+
+
+def test_selected_peer_address_survives_file_mention_processing(tmp_path):
+    agent, _ = _skill_invocation_agent(tmp_path)
+    address = "#" + "a" * 32
+    agent._process_query(UserSubmission(f"Ask {address} to review @src/file.py @peer:notes @{address}", "terminal", "s1"))
+    assert agent.context.messages[-1].text == f"Ask {address} to review src/file.py peer:notes ./{address}"
 
 
 def test_peer_notice_is_injected_once_before_the_user_prompt(tmp_path):
@@ -2182,6 +2190,32 @@ def test_idle_agent_runs_a_round_for_inbox_notifications(monkeypatch, tmp_path):
         agent.close()
 
 
+def test_real_completed_user_turn_is_available_without_waking_the_peer(monkeypatch, tmp_path):
+    from ene.live_worker import Worker
+
+    monkeypatch.setattr("ene.utils.io.INBOX_BATCH_SECONDS", 0)
+    call = ToolCall("ls-1", "ls", "{}")
+    agent, requests = _inbox_agent(monkeypatch, tmp_path, [
+        Message.assistant(tool_calls=[call]), Message.assistant("The directory is ready."),
+        Message.assistant("Noted the job report."),
+    ])
+    try:
+        agent.input_broker.submit("Check the directory.", source="terminal")
+        agent._process_next_submission()
+        agent.input_broker.post_event("Synthetic job report", "process:1")
+        agent._process_next_submission()
+        worker = Worker({"runtime_id": "a" * 32, "token": "test", "workspace": str(tmp_path)})
+        worker.agent = agent
+        result = worker._peer_recent(2, worker.record)
+        assert result["ok"]
+        assert [(r["user"], r["assistant"]) for r in result["rounds"]] == [
+            ("Check the directory.", "The directory is ready."),
+        ]
+        assert not agent.input_broker.has_work and len(requests) == 3
+    finally:
+        agent.close()
+
+
 def test_user_submission_runs_before_queued_notifications(monkeypatch, tmp_path):
     agent, requests = _inbox_agent(
         monkeypatch, tmp_path, [Message.assistant("one"), Message.assistant("two")]
@@ -2228,6 +2262,33 @@ def test_new_session_discards_stale_notifications(monkeypatch, tmp_path):
         agent.input_broker.post_event("old job finished", "process:1")
         agent._restart_session()
         assert agent.input_broker.inbox_size == 0
+    finally:
+        agent.close()
+
+
+def test_peer_notice_follows_the_conversation_on_clear_and_restore(monkeypatch, tmp_path):
+    agent, _ = _inbox_agent(monkeypatch, tmp_path, [])
+    try:
+        WorkspacePresence(tmp_path).refresh()
+        agent._maybe_announce_peers()
+        saved = agent._session_data()
+        assert len(saved["messages"]) == 1 and saved["peers_announced"]
+        agent._restart_session()
+        assert not agent._peers_announced
+        agent._maybe_announce_peers()
+        assert len(agent.context.messages) == 1
+        saved.pop("peers_announced")  # an older revision with the notice in history
+        agent._restore_session_data(saved)
+        agent._maybe_announce_peers()
+        assert len(agent.context.messages) == 1
+        # A fresh process can resume an already-announced conversation: it
+        # must publish its own record without adding a duplicate notice.
+        agent.presence.close()
+        observer = WorkspacePresence(tmp_path)
+        assert agent.presence.agent_id not in {p.agent_id for p in observer.peers()}
+        agent._maybe_announce_peers()
+        assert agent.presence.agent_id in {p.agent_id for p in observer.peers()}
+        assert len(agent.context.messages) == 1
     finally:
         agent.close()
 
@@ -2993,6 +3054,38 @@ def test_ask_user_is_offered_only_when_a_user_can_answer(monkeypatch, tmp_path):
             assert "update_plan" in names
         finally:
             agent.close()
+
+
+def test_peer_tools_only_available_to_addressable_live_sessions(monkeypatch, tmp_path):
+    agent, _ = _interactive_agent(monkeypatch, tmp_path)
+    names = {"list_peers", "notify_peer", "peer_recent"}
+    executor = agent.tool_executor
+    try:
+        assert not names.intersection(s["function"]["name"] for s in agent.tools)
+        for name in names:
+            assert executor.execute(name, {}) == {"error": f"Unknown tool: {name}", "success": False}
+        executor.peer_runtime_id = "a" * 32
+        assert names.issubset(s["function"]["name"] for s in agent.tools)
+        assert executor.is_concurrency_safe("list_peers")
+        assert executor.is_concurrency_safe("peer_recent")
+        assert not executor.is_concurrency_safe("notify_peer")
+    finally:
+        agent.close()
+
+
+def test_peer_tools_enforce_current_persona_at_dispatch(monkeypatch, tmp_path):
+    agent, _ = _interactive_agent(monkeypatch, tmp_path, persona="chat")
+    try:
+        agent.tool_executor.peer_runtime_id = "a" * 32
+        for name in ("list_peers", "peer_recent", "notify_peer"):
+            assert name not in {s["function"]["name"] for s in agent.tools}
+            assert agent.tool_executor.execute(name, {}) == {"error": f"Unknown tool: {name}", "success": False}
+        # Switching persona must not leave a stale whitelist in the executor.
+        agent.persona = agent.personas["coder"]
+        monkeypatch.setattr(agent.tool_executor, "_list_peers", lambda: {"success": True, "peers": []})
+        assert agent.tool_executor.execute("list_peers", {})["success"]
+    finally:
+        agent.close()
 
 
 def test_dismissed_question_ends_the_turn_without_a_spinner(monkeypatch, tmp_path):

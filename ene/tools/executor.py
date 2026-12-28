@@ -7,6 +7,7 @@ registry and dispatches through it, so there is no separate built-in/skill
 branch to keep in sync.
 """
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,7 @@ from .files import FileToolsMixin
 from .formatting import log_tool_call
 from .interaction import InteractionToolsMixin
 from .process_manager import ProcessManagerMixin
-from .registry import GATE_DELEGATION, GATE_INTERACTIVE, ToolRegistry
+from .registry import GATE_DELEGATION, GATE_INTERACTIVE, GATE_PEERS, ToolRegistry
 from .search import SearchToolsMixin
 from .session import SessionToolsMixin
 from .web import WebToolsMixin
@@ -48,6 +49,7 @@ class ToolExecutor(
         supports_image_input: bool = False,
         model_alias: str | None = None,
         reasoning_effort: str | None = None,
+        get_persona_tools: Callable[[], frozenset[str] | None] | None = None,
     ):
         self.console = console or AgentConsole()
         self.cancellation = cancellation
@@ -74,6 +76,7 @@ class ToolExecutor(
         # Single source of truth for all tools (built-ins seeded; skill tools
         # added/removed as skills load and unload).
         self.registry = ToolRegistry()
+        self._get_persona_tools = get_persona_tools
         self._tool_resource_cleanups: dict[str, Any] = {}
         # Live task plan from update_plan; a cache of the conversation's last
         # successful call (see ene.plan), rebuilt when a session is restored.
@@ -85,6 +88,8 @@ class ToolExecutor(
         # advertised nor executable past MAX_DELEGATION_DEPTH.
         self.allow_delegation = True
         self.subagents = None
+        # Set only on the root executor of an addressable live worker.
+        self.peer_runtime_id: str | None = None
         self._init_process_registry()
 
     def is_concurrency_safe(self, function_name: str) -> bool:
@@ -98,8 +103,9 @@ class ToolExecutor(
         arguments: dict[str, Any],
         *,
         log_call: bool = True,
+        user_command: bool = False,
     ) -> dict[str, Any]:
-        """Dispatch and execute a tool call. Returns dict with success key."""
+        """Dispatch a model call, or an explicit user command such as ``!cmd``."""
         if self.cancellation is not None and self.cancellation.cancelled:
             return {
                 "error": "Tool call skipped: the user interrupted the turn.",
@@ -109,8 +115,11 @@ class ToolExecutor(
         spec = self.registry.get(function_name)
         if (
             spec is None
+            or (not user_command and self._get_persona_tools is not None
+                and not spec.allowed_for(self._get_persona_tools()))
             or (spec.gate == GATE_INTERACTIVE and not self.interactive)
             or (spec.gate == GATE_DELEGATION and not self.allow_delegation)
+            or (spec.gate == GATE_PEERS and self.peer_runtime_id is None)
         ):
             return {"error": f"Unknown tool: {function_name}", "success": False}
         if not isinstance(arguments, dict):

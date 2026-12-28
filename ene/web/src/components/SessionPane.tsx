@@ -400,6 +400,7 @@ export function SessionPane({
           ) : null}
           <Composer
             sessionId={summary.id}
+            active={active}
             draft={session.draft}
             onDraft={session.setDraft}
             onSubmit={submit}

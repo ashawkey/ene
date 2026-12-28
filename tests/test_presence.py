@@ -39,8 +39,9 @@ def test_agents_in_one_workspace_see_each_other(tmp_path):
     assert first.refresh() == []
 
 
-def test_construction_does_not_touch_the_workspace(tmp_path):
-    WorkspacePresence(tmp_path)
+def test_construction_and_updates_before_first_publish_do_not_touch_the_workspace(tmp_path):
+    presence = WorkspacePresence(tmp_path)
+    presence.update(session="restored")
 
     assert not (tmp_path / ".ene").exists()
 
@@ -85,10 +86,20 @@ def test_update_republishes_changed_fields(tmp_path):
     presence.refresh()
 
     presence.update(model="new", session="named")
-    presence.refresh()
 
-    peer = observer.refresh()[0]
+    peer, = observer.peers()
     assert (peer.model, peer.session) == ("new", "named")
+
+
+def test_invalid_runtime_id_is_presence_only(tmp_path):
+    presence = WorkspacePresence(tmp_path)
+    presence.publish()
+    path = _presence_dir(tmp_path) / f"{presence.agent_id}.json"
+    record = json.loads(path.read_text())
+    for invalid in ("deadbeef", {"id": "a" * 32}, "z" * 32):
+        path.write_text(json.dumps({**record, "runtime_id": invalid}))
+        peer, = WorkspacePresence(tmp_path).peers()
+        assert peer.agent_id == presence.agent_id and peer.runtime_id == ""
 
 
 def test_dead_agent_record_is_reaped(tmp_path):

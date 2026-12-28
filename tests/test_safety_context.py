@@ -70,7 +70,7 @@ def test_direct_bash_routes_to_the_exec_tool(tmp_path):
     agent = NS(
         console=console,
         tool_executor=NS(
-            execute=lambda name, args: executed.append((name, args))
+            execute=lambda name, args, *, user_command: executed.append((name, args, user_command))
             or {"stdout": "", "exit_code": 0, "success": True, "streamed": True}
         ),
         _operation=lambda label: nullcontext(),
@@ -78,7 +78,7 @@ def test_direct_bash_routes_to_the_exec_tool(tmp_path):
 
     LLMAgent._run_bash_command(agent, "echo hello")
 
-    assert executed == [("exec_command", {"command": "echo hello"})]
+    assert executed == [("exec_command", {"command": "echo hello"}, True)]
     # The executor announces the call; the shortcut must not add a second one.
     assert console.calls == []
     assert console.results and console.results[-1][1] is True
@@ -962,6 +962,7 @@ def test_compaction_is_skipped_while_the_floor_holds():
         context=context,
         _discover_model_limits=lambda: None,
         context_length=1_000,  # far below usage: compaction would normally fire
+        compaction_ratio=None,
         token_estimator=TokenEstimator(),
         _compaction_floor_tokens=10**9,
         _run_compaction=lambda reason: compactions.append(reason) or True,

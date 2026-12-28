@@ -4,6 +4,7 @@ import os
 import shutil
 import time
 import uuid
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from ene.personas import get_persona
 from ene.plan import plan_from_history
 from ene.session_store import SessionStore
 from ene.utils.io import UserSubmission
+from ene.utils.presence import PEER_NOTICE_TEXTS
 from ene.utils.rewind import CheckoutPlan
 
 _OP_STYLES = {"create": "green", "modify": "yellow", "delete": "red"}
@@ -93,6 +95,37 @@ class SessionMixin:
     REWIND_MAX_FILES = 12
     REWIND_MAX_DROPPED = 6
 
+    def _session_switch_guard(self, target: str):
+        """A live worker holds both IDs and suspends peer admission through cleanup."""
+        return nullcontext(True)
+
+    @contextmanager
+    def _identity_change(self, *, switch_to: str | None = None):
+        """Exclude instant /name from switches, including their snapshot and rollback.
+
+        Don't wait: an attachment must stay responsive, and a delayed rename
+        could silently apply to a different conversation. Pickers run outside.
+        """
+        lock = getattr(self, "_identity_lock", None)
+        if lock is not None and not lock.acquire(blocking=False):
+            self.console.warn("Session identity is changing; retry the command when it finishes.")
+            yield False
+            return
+        try:
+            guard = self._session_switch_guard(switch_to) if switch_to is not None else nullcontext(True)
+            with guard as acquired:
+                yield acquired
+        finally:
+            if lock is not None:
+                lock.release()
+
+    def _restore_identity(self, session_id: str, name: str) -> None:
+        if self._session_changed is not None:
+            try:
+                self._session_changed(session_id, name)
+            except Exception as exc:
+                self.console.error(f"Could not restore session identity: {exc}")
+
     def _session_store_for(self, name: str) -> SessionStore:
         return SessionStore(self._sessions_dir(), name)
 
@@ -138,54 +171,57 @@ class SessionMixin:
         if target is None:
             self.console.system("Resume cancelled.")
             return
-        try:
-            target_store = self._session_store_for(target)
-        except ValueError as e:
-            self.console.error(str(e))
-            return
-        if not target_store.exists:
-            self.console.error(f"Session not found: {target}")
-            return
         if target == self._session_id:
             self.console.system(f"Already in session '{target}'.")
             return
 
-        if self._session_id and self.context.messages:
+        with self._identity_change(switch_to=target) as acquired:
+            if not acquired:
+                return
+            # SessionStore caches its revision indexes on construction. Only
+            # open it once the previous owner can no longer append a final save.
             try:
-                self.save_session(self._session_id, reason="resume")
-            except Exception as e:
-                self.console.warn(f"Could not save current session: {e}")
+                target_store = self._session_store_for(target)
+            except ValueError as e:
+                self.console.error(str(e))
+                return
+            if not target_store.exists:
+                self.console.error(f"Session not found: {target}")
+                return
+            old_id = self._session_id
+            old_name = self.session_name
+            if old_id and self.context.messages:
+                try:
+                    self.save_session(old_id, reason="resume")
+                except Exception as e:
+                    self.console.warn(f"Could not save current session: {e}")
 
-        old_id = self._session_id
-        old_name = getattr(self, "session_name", "")
-        try:
-            target_name = target_store.summary().get("session_name", "")
-        except (OSError, ValueError):
-            target_name = ""
-        callback = getattr(self, "_session_changed", None)
-        try:
-            if callback is not None:
-                callback(target, target_name)
-        except Exception as exc:
-            self.console.error(str(exc))
-            return
-        self.session_name = ""
-        # Reuse the already parsed store; re-reading would parse the whole
-        # history a second time.
-        if not self.load_session(target, store=target_store):
-            self._session_id = old_id
-            self.session_name = old_name
+            callback = self._session_changed  # Non-worker, single-phase identity callback.
             if callback is not None:
                 try:
-                    callback(old_id, old_name)
-                except Exception:
-                    pass
-            return
-        self._session_id = target
-        self._discard_background_work()
-        self._install_change_tracker()
+                    callback(target, target_store.session_name)
+                except Exception as exc:
+                    self.console.error(str(exc))
+                    return
+            self.session_name = ""
+            try:
+                self.load_session(target, store=target_store)
+            finally:
+                if self._session_id == old_id:
+                    self.session_name = old_name
+                    self._restore_identity(old_id, old_name)
+                else:
+                    try:
+                        self._discard_background_work()
+                    finally:
+                        self._install_change_tracker()
 
     def _cmd_name(self, raw: str):
+        with self._identity_change() as acquired:
+            if acquired:
+                self._show_or_set_name(raw)
+
+    def _show_or_set_name(self, raw: str):
         parts = raw.split(maxsplit=1)
         if len(parts) == 1:
             current = getattr(self, "session_name", "")
@@ -498,7 +534,6 @@ class SessionMixin:
             return
         source_store = self._session_store
         source_id = self._session_id
-        source_name = getattr(self, "session_name", "")
         if not self._checkpoint("pre-fork"):
             return
 
@@ -547,37 +582,38 @@ class SessionMixin:
             return
 
         callback = getattr(self, "_session_changed", None)
-        try:
-            if callback is not None:
-                callback(session_id, requested_name)
-        except Exception as exc:
-            shutil.rmtree(target_store.path, ignore_errors=True)
-            self.console.error(str(exc))
-            return
-
-        self.session_name = requested_name
-        try:
-            self._restore_session_data(target)
-        except Exception as exc:
-            self.session_name = source_name
+        with self._identity_change(switch_to=session_id) as acquired:
+            if not acquired:
+                shutil.rmtree(target_store.path, ignore_errors=True)
+                return
+            source_name = self.session_name
             try:
-                self._restore_session_data(source_data)
-            except Exception:
-                pass
-            if callback is not None:
+                if callback is not None:
+                    callback(session_id, requested_name)
+            except Exception as exc:
+                shutil.rmtree(target_store.path, ignore_errors=True)
+                self.console.error(str(exc))
+                return
+
+            self.session_name = requested_name
+            try:
+                self._restore_session_data(target)
+            except Exception as exc:
+                self.session_name = source_name
                 try:
-                    callback(source_id, source_name)
+                    self._restore_session_data(source_data)
                 except Exception:
                     pass
-            shutil.rmtree(target_store.path, ignore_errors=True)
-            self.console.error(f"Could not restore fork: {exc}")
-            return
+                self._restore_identity(source_id, source_name)
+                shutil.rmtree(target_store.path, ignore_errors=True)
+                self.console.error(f"Could not restore fork: {exc}")
+                return
 
-        self._session_id = session_id
-        self._session_store = target_store
-        self._session_revision_id = target_store.head_id
-        self._discard_background_work()
-        self._install_change_tracker()
+            self._session_id = session_id
+            self._session_store = target_store
+            self._session_revision_id = target_store.head_id
+            self._discard_background_work()
+            self._install_change_tracker()
         if draft:
             self._set_rewind_draft(draft)
         self.console.reset_timeline()
@@ -635,9 +671,11 @@ class SessionMixin:
         and anything it reported no longer belong to the active conversation.
         Stopping comes first, so nothing it produced can arrive after the clear.
         """
-        self.tool_executor.shutdown_processes(clear=True)
-        if self.input_broker is not None:
-            self.input_broker.clear_events()
+        try:
+            self.tool_executor.shutdown_processes(clear=True)
+        finally:
+            if self.input_broker is not None:
+                self.input_broker.clear_events()
 
     def _set_rewind_draft(self, prompt: str) -> None:
         """Put the selected, now-removed prompt back in terminal and web editors."""
@@ -786,6 +824,7 @@ class SessionMixin:
             "persona": self.persona.name,
             "persona_digest": self.persona.digest,
             "session_name": getattr(self, "session_name", ""),
+            "peers_announced": self._peers_announced,
             "loaded_skills": sorted(self.tool_executor._loaded_skills),
             "skill_loads": self.tool_executor._skill_loads,
             "messages": self.context.messages,
@@ -824,21 +863,31 @@ class SessionMixin:
             if not store.exists:
                 self.console.error(f"Session not found: {name}")
                 return False
-            data = store.materialize()
+            data = store.materialize(store.head_id)
             data["session_name"] = store.summary().get("session_name", "")
         except (OSError, ValueError) as e:
             self.console.error(f"Failed to read session: {e}")
             return False
 
+        # Older/non-live histories may carry a name the registry cannot
+        # publish. Reject it while we can still roll back without adopting it.
+        validate = getattr(self, "_validate_session_name", None)
+        if validate and data["session_name"] and not self.session_name:
+            try:
+                data["session_name"] = validate(data["session_name"])
+            except Exception as exc:
+                self.console.error(f"Invalid saved session name: {exc}")
+                return False
+
         try:
-            self._restore_session_data(data)
+            self._restore_session_data(data, store=store)
         except ValueError as e:
+            if self._session_store is store:
+                # Its messages have been adopted; do not roll back just its identity.
+                raise
             self.console.error(f"Failed to restore session: {e}")
             return False
 
-        self._session_store = store
-        self._session_revision_id = store.head_id
-        self._session_id = name
         self.console.system(
             f"Loaded session '{name}' ({len(self.context.messages)} messages, round {self.round_id}, "
             f"revision {self._session_revision_id[:10]})"
@@ -846,7 +895,7 @@ class SessionMixin:
         self._replay_context()
         return True
 
-    def _restore_session_data(self, data: dict) -> None:
+    def _restore_session_data(self, data: dict, *, store: SessionStore | None = None) -> None:
         saved_model = data.get("model", "")
         saved_provider = data.get("provider", "openai")
         if saved_model != self.model or saved_provider != self.provider_name:
@@ -855,6 +904,7 @@ class SessionMixin:
                 f"current model is '{self.provider_name}/{self.model}'"
             )
 
+        persona = self.persona
         saved_persona = data.get("persona")
         if saved_persona:
             persona = get_persona(saved_persona, personas=self.personas, allow_prefix=False)
@@ -863,16 +913,10 @@ class SessionMixin:
                 self.console.warn(
                     f"Persona '{saved_persona}' changed since this session was saved."
                 )
-            if persona != self.persona:
-                self.persona = persona
-                self.system_prompt = self._build_system_prompt()
-                self.context.system_prompt.content = self.system_prompt
-
-        self.context.replace_messages(data["messages"])
         # Sessions saved before compaction state was carried structurally simply
         # start empty; the next pass rebuilds it from whatever history remains.
         carried = data.get("compaction_state") or {}
-        self.context.compaction_state = CompactionState(
+        compaction_state = CompactionState(
             original_request=carried.get("original_request", ""),
             user_messages=tuple(carried.get("user_messages", ())),
             omitted_user_messages=carried.get("omitted_user_messages", 0),
@@ -887,9 +931,33 @@ class SessionMixin:
             ),
             transcripts=tuple(carried.get("transcripts", ())),
         )
+        messages = data["messages"]
+        revision_id = data["revision_id"] if store is not None else None
+        # Resource teardown can raise. Leave the outgoing conversation intact
+        # until it succeeds, then adopt the messages and their owner together.
+        self.tool_executor.reset_skill_tools()
+        self.tool_executor.clear_file_observations()
+        self.context.replace_messages(messages)
+        if store is not None:
+            self._session_store = store
+            self._session_revision_id = revision_id
+            self._session_id = store.session_id
+        self.context.compaction_state = compaction_state
         self.round_id = data.get("round_id", 0)
         if not getattr(self, "session_name", ""):
             self.session_name = data.get("session_name", "")
+        persona_changed = persona != self.persona
+        self.persona = persona
+        self.presence.update(session=self.session_name, persona=persona.name)
+        if persona_changed:
+            self.system_prompt = self._build_system_prompt()
+            self.context.system_prompt.content = self.system_prompt
+        if "peers_announced" in data:
+            self._peers_announced = bool(data["peers_announced"])
+        else:  # Histories saved before the flag was persisted.
+            self._peers_announced = any(
+                m.is_user and m.text in PEER_NOTICE_TEXTS for m in messages
+            )
         self.token_totals.update(data.get("token_totals") or {})
         self.tool_compaction_totals.update(data.get("tool_compaction_totals") or {})
         self.compaction_totals.update(data.get("compaction_totals") or {})
@@ -901,7 +969,6 @@ class SessionMixin:
         self.tool_executor._loaded_skills = {
             name for name in data.get("loaded_skills", []) if name in available
         }
-        self.tool_executor.reset_skill_tools()
         for name in list(self.tool_executor._loaded_skills):
             error = self.tool_executor._register_skill_tools(name, self.skills[name].get("dir"))
             if error is not None:
@@ -932,7 +999,7 @@ class SessionMixin:
             self.changes.close()
         code_revision_id = None
         if self._session_store and self._session_store.exists:
-            code_revision_id = self._session_store.materialize().get("code_revision_id")
+            code_revision_id = self._session_store.materialize(self._session_revision_id).get("code_revision_id")
         self.changes = self._create_change_tracker(
             self._session_id, work_dir, self._session_store, code_revision_id
         )

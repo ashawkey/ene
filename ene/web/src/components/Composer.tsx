@@ -8,18 +8,20 @@ import {
   Cpu,
   FileText,
   Folder,
+  Hash,
   ListEnd,
   ListPlus,
   Paperclip,
   SquareSlash,
   Square,
   Undo2,
+  Users,
   X,
 } from 'lucide-react'
 import type { ClipboardEvent, DragEvent, KeyboardEvent } from 'react'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
-import { pathCompletions, sessionOptions } from '../lib/api'
+import { sessionOptions } from '../lib/api'
 import { compactNumber, duration, latency, tokenRate } from '../lib/format'
 import type { LiveIndicator } from '../lib/session'
 import type { PendingMessage } from '../lib/protocol'
@@ -27,7 +29,6 @@ import type { OutboxEntry } from '../lib/useSession'
 import { IconButton, LoadingHint, Spinner, useNow } from './ui'
 import { NO_AUTOFILL } from '../lib/noAutofill'
 import { caretRows, lineBounds } from '../lib/caret'
-import { QueryCache, narrowMatches } from '../lib/search'
 import { toast } from '../lib/toast'
 import {
   MAX_ATTACHMENTS,
@@ -42,17 +43,14 @@ import {
 } from '../lib/transfers'
 import { Select } from './Select'
 import { ProgressBar, transferDetail } from './Transfers'
-
-type Suggestion = { value: string; label: string; detail: string; kind: 'command' | 'path' }
+import { referenceSuffix, useComposerSuggestions, type Suggestion } from './useComposerSuggestions'
 
 const coarsePointer = () =>
   typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
 
-// Completions per session and query, shared across remounts.
-const pathCache = new QueryCache<string[]>()
-
 export function Composer({
   sessionId,
+  active,
   draft,
   onDraft,
   onSubmit,
@@ -81,6 +79,7 @@ export function Composer({
   onEffort,
 }: {
   sessionId: string
+  active: boolean
   draft: string
   onDraft: (text: string) => void
   onSubmit: (text: string) => boolean
@@ -119,9 +118,10 @@ export function Composer({
 }) {
   const field = useRef<HTMLTextAreaElement>(null)
   const [cursor, setCursor] = useState(draft.length)
-  const [index, setIndex] = useState(0)
-  const [dismissed, setDismissed] = useState<string | null>(null)
-  const [paths, setPaths] = useState<{ session: string; query: string; items: string[] }>({ session: '', query: '', items: [] })
+  const [editing, setEditing] = useState(false)
+  const [selected, setSelected] = useState<string | null>(null)
+  const selectedOption = useRef<HTMLButtonElement>(null)
+  const [dismissed, setDismissed] = useState<number | null>(null)
   const historyIndex = useRef<number | null>(null)
   const stash = useRef('')
   const composing = useRef(false)
@@ -171,71 +171,27 @@ export function Composer({
     return () => observer.disconnect()
   }, [fitHeight])
 
-  const commandQuery = /^\/[\w:-]*$/.test(draft) ? draft.slice(1).toLowerCase() : null
-  const before = draft.slice(0, cursor)
-  const pathMatch = before.match(/(?:^|\s)@([^\s@]*)$/)
-  const pathQuery = pathMatch ? pathMatch[1] : null
-
+  const open = active && editing && dismissed !== cursor
+  const pendingTab = useRef(false)
+  const { query, suggestions, loading, note, peerUnanswered } = useComposerSuggestions(
+    sessionId, draft, cursor, commands, open, connected,
+  )
+  const popup = suggestions.length > 0 || loading !== null || note !== null
+  const listId = `suggest-${sessionId}`
+  // Like PTK, the peer menu starts with no explicit selection: ↓ picks row 1.
+  const initialIndex = query === '' || suggestions[0]?.kind === 'peer' ? -1 : 0
+  const index = Math.max(initialIndex, suggestions.findIndex((s) => s.value === selected))
   useEffect(() => {
-    if (pathQuery === null || dismissed === draft) return
-    const key = `${sessionId}\u0000${pathQuery}`
-    const cached = pathCache.get(key)
-    if (cached) {
-      setPaths({ session: sessionId, query: pathQuery, items: cached })
-      return
-    }
-    let cancelled = false
-    const timer = window.setTimeout(() => {
-      pathCompletions(sessionId, pathQuery)
-        .then((items) => {
-          pathCache.set(key, items)
-          if (!cancelled) setPaths({ session: sessionId, query: pathQuery, items })
-        })
-        .catch(() => !cancelled && setPaths({ session: sessionId, query: pathQuery, items: [] }))
-    }, 50)
-    return () => {
-      cancelled = true
-      window.clearTimeout(timer)
-    }
-  }, [pathQuery, sessionId, dismissed, draft])
-
-  const suggestions = useMemo<Suggestion[]>(() => {
-    if (dismissed === draft) return []
-    if (commandQuery !== null) {
-      const list = Object.entries(commands)
-        .filter(([name]) => name.toLowerCase().includes(commandQuery))
-        .sort(([a], [b]) => Number(!a.toLowerCase().startsWith(commandQuery)) - Number(!b.toLowerCase().startsWith(commandQuery)) || a.localeCompare(b))
-        .map(([name, detail]) => ({ value: `/${name}`, label: `/${name}`, detail, kind: 'command' as const }))
-      return list.length === 1 && list[0].value === draft ? [] : list.slice(0, 50)
-    }
-    // Until this query's answer arrives, narrow the previous one locally.
-    const items = pathQuery !== null && paths.session === sessionId
-      ? narrowMatches(paths.items, (item) => item.replace(/^@/, ''), paths.query, pathQuery)
-      : null
-    if (pathQuery !== null && items) {
-      const list = items.map((item) => {
-        const value = item.startsWith('@') ? item : `@${item}`
-        return { value, label: value.slice(1), detail: value.endsWith('/') ? 'folder' : 'file', kind: 'path' as const }
-      })
-      return list.length === 1 && list[0].value === `@${pathQuery}` ? [] : list.slice(0, 50)
-    }
-    return []
-  }, [commandQuery, commands, dismissed, draft, pathQuery, paths, sessionId])
-
-  useEffect(() => setIndex(0), [suggestions.length, commandQuery, pathQuery])
-
-  // While an @ query is in flight, or after it found nothing, keep the popup
-  // open with a note instead of showing it only once results arrive.
-  const pathOpen = pathQuery !== null && commandQuery === null && dismissed !== draft
-  const pathAnswered = paths.session === sessionId && paths.query === pathQuery
-  const pathNote = !pathOpen ? null : !pathAnswered ? 'searching' : paths.items.length ? null : 'none'
-  const popup = suggestions.length > 0 || pathNote !== null
+    pendingTab.current = false
+    setSelected(null)
+  }, [sessionId, draft, cursor, open, connected])
+  useEffect(() => { selectedOption.current?.scrollIntoView({ block: 'nearest' }) }, [selected, index])
 
   const setText = useCallback((text: string, caret = text.length) => {
     onDraft(text)
     setCursor(caret)
     requestAnimationFrame(() => {
-      field.current?.setSelectionRange(caret, caret)
+      if (field.current?.value === text) field.current.setSelectionRange(caret, caret)
     })
   }, [onDraft])
 
@@ -244,11 +200,25 @@ export function Composer({
       setText(`${suggestion.value} `)
       return
     }
-    const start = cursor - (pathQuery?.length ?? 0) - 1
-    const tail = draft.slice(cursor)
-    const insert = suggestion.value.endsWith('/') ? suggestion.value : `${suggestion.value} `
-    setText(draft.slice(0, start) + insert + tail, start + insert.length)
+    const start = cursor - (query?.length ?? 0) - 1
+    const after = draft.slice(cursor)
+    const tail = after.slice(referenceSuffix(query ?? '', after, suggestion))
+    const folder = suggestion.kind === 'path' && suggestion.value.endsWith('/')
+    const needsSpace = suggestion.kind === 'path' && !folder && (!tail || /^[\p{L}\p{M}\p{N}_]/u.test(tail))
+    const insert = suggestion.value + (needsSpace ? ' ' : '')
+    // Stay inside a directory path for the next lookup. For a finished
+    // reference, reuse an existing space instead of inserting another.
+    const caret = start + insert.length + Number(!folder && tail.startsWith(' '))
+    setText(draft.slice(0, start) + insert + tail, caret)
   }
+
+  // A fast Tab belongs to this lookup, not the browser's focus traversal.
+  // Edits, moves and closing the picker clear the intent before a late reply.
+  useEffect(() => {
+    if (!pendingTab.current || loading) return
+    pendingTab.current = false
+    if (suggestions.length) apply(suggestions[0])
+  })
 
   const send = () => {
     if (!connected) return
@@ -372,18 +342,29 @@ export function Composer({
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault()
         const step = event.key === 'ArrowDown' ? 1 : -1
-        setIndex((current) => (current + step + suggestions.length) % suggestions.length)
+        const from = index < 0 && step < 0 ? 0 : index
+        setSelected(suggestions[(from + step + suggestions.length) % suggestions.length].value)
         return
       }
-      if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey)) {
+      if (!event.shiftKey && (event.key === 'Tab' || (event.key === 'Enter' && (index >= 0 || query !== '')))) {
         event.preventDefault()
-        apply(suggestions[Math.min(index, suggestions.length - 1)])
+        apply(suggestions[Math.max(index, 0)])
         return
       }
     }
+    if (loading && event.key === 'Tab' && !event.shiftKey) {
+      event.preventDefault()
+      pendingTab.current = true
+      return
+    }
+    if ((peerUnanswered || (loading && query !== '')) && event.key === 'Enter' && !event.shiftKey && !coarsePointer()) {
+      event.preventDefault()
+      return
+    }
     if (popup && event.key === 'Escape') {
       event.preventDefault()
-      setDismissed(draft)
+      event.stopPropagation()
+      setDismissed(cursor)
       return
     }
     if (event.key === 'Escape' && busy) {
@@ -414,7 +395,8 @@ export function Composer({
     if (token === '/' && draft.trim() === '') {
       setText('/')
     } else {
-      const next = `${head}${spacer}${token}${draft.slice(caret)}`
+      const tail = draft.slice(element?.selectionEnd ?? caret)
+      const next = `${head}${spacer}${token}${/^\S/.test(tail) ? ' ' : ''}${tail}`
       setText(next, caret + spacer.length + token.length)
     }
     setDismissed(null)
@@ -454,28 +436,39 @@ export function Composer({
       ) : null}
       <div className={`composer glass ${connected ? '' : 'offline'} ${dragging ? 'drop-target' : ''}`} {...dropProps}>
         {popup ? (
-          <div className="suggestions" role="listbox" id={`suggest-${sessionId}`}>
-            {suggestions.map((item, position) => (
-              <button
-                type="button"
-                role="option"
-                aria-selected={position === index}
-                className={position === index ? 'selected' : ''}
-                key={item.value}
-                onMouseDown={(event) => {
-                  event.preventDefault()
-                  apply(item)
-                }}
-                onMouseEnter={() => setIndex(position)}
-              >
-                {item.kind === 'command' ? <SquareSlash size={14} /> : item.detail === 'folder' ? <Folder size={14} /> : <FileText size={14} />}
-                <span className="s-label">{item.label}</span>
-                {item.kind === 'command' ? <span className="s-detail">{item.detail}</span> : null}
-                {position === index ? <CornerDownLeft size={12} className="s-enter" /> : null}
-              </button>
-            ))}
-            {pathNote === 'searching' ? <LoadingHint>Searching files…</LoadingHint> : null}
-            {pathNote === 'none' ? <div className="s-none">No matching files.</div> : null}
+          <div className="suggestions">
+            {suggestions.length > 0 && <div role="listbox" aria-label="Prompt completions" id={listId}>
+              {suggestions.map((item, position) => (
+                <button
+                  type="button"
+                  role="option"
+                  id={`${listId}-${position}`}
+                  tabIndex={-1}
+                  ref={position === index ? selectedOption : undefined}
+                  aria-selected={position === index}
+                  className={position === index ? 'selected' : ''}
+                  key={`${item.kind}:${item.value}`}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => apply(item)}
+                  onMouseMove={() => setSelected(item.value)}
+                >
+                  {item.kind === 'peer' ? <>
+                    <Users size={14} />
+                    <span className="s-peer">
+                      <span className="s-label clamp">{`#${item.label}`}</span>
+                      <span className="s-detail clamp" title={item.peer.cwd}>{item.peer.cwd}</span>
+                    </span>
+                    <span className="s-meta">{item.peer.peer_id.slice(0, 8)} · {item.peer.state}</span>
+                  </> : <>
+                    {item.kind === 'command' ? <SquareSlash size={14} /> : item.detail === 'folder' ? <Folder size={14} /> : <FileText size={14} />}
+                    <span className="s-label">{item.label}</span>
+                    {item.kind === 'command' ? <span className="s-detail">{item.detail}</span> : null}
+                  </>}
+                  {position === index ? <CornerDownLeft size={12} className="s-enter" /> : null}
+                </button>
+              ))}
+            </div>}
+            {loading ? <LoadingHint>{loading}</LoadingHint> : note ? <div className="s-none" role="status">{note}</div> : null}
           </div>
         ) : null}
         {attached.length ? (
@@ -502,18 +495,24 @@ export function Composer({
               ? 'Reconnecting… your draft is kept'
               : answering
                 ? 'Answer the question…'
-                : (busy ? 'Queue a follow-up…' : 'Message ene  ·  / commands  ·  @ files  ·  ! shell')
+                : (busy ? 'Queue a follow-up…' : 'Message ene  ·  / commands  ·  @ files  ·  # peers  ·  ! shell')
           }
           aria-label="Message"
-          aria-controls={popup ? `suggest-${sessionId}` : undefined}
-          aria-expanded={popup}
+          aria-autocomplete="list"
+          aria-haspopup="listbox"
+          aria-controls={suggestions.length ? listId : undefined}
+          aria-activedescendant={suggestions.length && index >= 0 ? `${listId}-${index}` : undefined}
+          onFocus={() => setEditing(true)}
+          onBlur={() => setEditing(false)}
           onChange={(event) => {
+            setEditing(true)
+            setDismissed(null)
             onDraft(event.target.value)
             setCursor(event.target.selectionStart ?? event.target.value.length)
             historyIndex.current = null
           }}
           onSelect={(event) => setCursor(event.currentTarget.selectionStart ?? 0)}
-          onCompositionStart={() => { composing.current = true }}
+          onCompositionStart={() => { composing.current = true; pendingTab.current = false }}
           onCompositionEnd={() => { composing.current = false }}
           onKeyDown={onKeyDown}
           onPaste={onPaste}
@@ -533,7 +532,8 @@ export function Composer({
         />
         <div className="composer-bar">
           <IconButton icon={SquareSlash} label="Commands" size="sm" onClick={() => insertToken('/')} />
-          <IconButton icon={AtSign} label="Mention a file" size="sm" onClick={() => insertToken('@')} />
+          <IconButton icon={AtSign} label="Mention a file (@)" size="sm" onClick={() => insertToken('@')} />
+          <IconButton icon={Hash} label="Mention a peer (#)" size="sm" onClick={() => insertToken('#')} />
           <IconButton icon={Paperclip} label="Attach files (or drop or paste them)" size="sm" disabled={!connected} onClick={() => filePicker.current?.click()} />
           <span className="grow" />
           <ModelPicker

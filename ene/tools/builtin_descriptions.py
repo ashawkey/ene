@@ -213,6 +213,9 @@ BUILTIN_CALL_DESCRIBERS: dict[str, Callable[[dict[str, Any]], ToolCallDescriptio
     "web_fetch": lambda a: _description("web_fetch", str(a["url"])),
     "update_plan": _describe_update_plan,
     "ask_user": _describe_ask_user,
+    "list_peers": lambda a: _description("list_peers", str(a.get("scope", "worktree"))),
+    "peer_recent": lambda a: _description("peer_recent", str(a["peer_id"]), f"{a.get('turns', 2)} turns"),
+    "notify_peer": lambda a: _description("notify_peer", str(a["peer_id"])),
     "subagent": _describe_subagent,
     "stop_subagent": lambda a: _description("stop_subagent", str(a["agent_id"])),
 }
@@ -241,6 +244,9 @@ BUILTIN_OUTPUT_DESCRIBERS: dict[str, Callable[[dict[str, Any]], str]] = {
     "load_skill": lambda r: f"Skill {r['name']} loaded.",
     "update_plan": lambda r: str(r["plan_summary"]),
     "ask_user": _describe_ask_output,
+    "list_peers": lambda r: f"{len(r['peers'])} live peers",
+    "notify_peer": lambda r: "Queued in peer inbox",
+    "peer_recent": lambda r: f"{len(r['rounds'])} completed turns",
     "subagent": _describe_subagent_output,
     "stop_subagent": _describe_stop_subagent_output,
 }

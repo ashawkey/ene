@@ -412,16 +412,20 @@ def _live_picker_sort_key(record: dict) -> tuple[int, float]:
     )
 
 
-def _live_choice_labels(rows: list[tuple[str, str, str]]) -> list[str]:
+def _live_choice_labels(rows: list[tuple[str, str, str]], identifiers: list[str]) -> list[str]:
     """Format live-session choices as aligned, borderless rows."""
     name_width = max(cell_len(name) for name, _, _ in rows)
     state_width = max(cell_len(state) for _, state, _ in rows)
-    return [
+    labels = [
         f"{name}{' ' * (name_width - cell_len(name))}  "
         f"{state}"
         f"{' ' * (state_width - cell_len(state)) + '  ' + workspace if workspace else ''}"
         for name, state, workspace in rows
     ]
+    # The selector returns the rendered string, not the row index.
+    if len(set(labels)) != len(labels):
+        return [f"{label}  [{key}]" if key else label for label, key in zip(labels, identifiers, strict=True)]
+    return labels
 
 
 def _pick_live_record(
@@ -462,7 +466,8 @@ def _pick_live_record(
             rows.append(("Cancel", f"stay in {current_name}", ""))
         else:
             rows.append(("Cancel", "", ""))
-    choices = _live_choice_labels(rows)
+    identifiers = [r["runtime_id"] for r in records]
+    choices = _live_choice_labels(rows, identifiers + ([""] if allow_cancel else []))
     cancel_choice = choices[-1] if allow_cancel else ""
     message = "Switch to a session" if current_record else "Attach to a session"
     picked = console.select_terminal(message, choices)
@@ -644,7 +649,7 @@ def _pick_starred_session(
             item.get("workspace", ""),
         )
         for item in items
-    ])
+    ], [item["conversation_id"] for item in items])
     picked = console.select_terminal(message, choices)
     if picked is None:
         return None
@@ -728,7 +733,7 @@ def cmd_resume_starred(args: Args, identifier: str | None) -> None:
 
 
 def cmd_star(identifier: str | None) -> None:
-    from ene.live import LiveError, list_records, resolve
+    from ene.live import LiveError, LiveNotFoundError, is_runtime_id, list_records, resolve
     from ene.session_store import saved_session_summaries
     from ene.starred import StarredError, star_from_record, star_session, starred_keys
 
@@ -736,7 +741,10 @@ def cmd_star(identifier: str | None) -> None:
     if identifier:
         try:
             record = resolve(identifier, fuzzy_name=True)
-        except LiveError as live_exc:
+        except LiveNotFoundError as live_exc:
+            if is_runtime_id(identifier.strip()):
+                console.error(str(live_exc))
+                return
             summaries = saved_session_summaries()
             exact = [
                 s for s in summaries
@@ -759,6 +767,9 @@ def cmd_star(identifier: str | None) -> None:
                 )
                 return
             console.error(str(live_exc))
+            return
+        except LiveError as exc:
+            console.error(str(exc))
             return
         try:
             entry, created = star_from_record(record)
@@ -791,7 +802,7 @@ def cmd_star(identifier: str | None) -> None:
             r.get("workspace", ""),
         )
         for r in records
-    ])
+    ], [r["runtime_id"] for r in records])
     picked = console.select_terminal("Pick a session to star", choices)
     if picked is None:
         return
@@ -806,7 +817,7 @@ def cmd_star(identifier: str | None) -> None:
 
 
 def cmd_unstar(identifier: str | None) -> None:
-    from ene.live import LiveError, list_records, resolve
+    from ene.live import LiveError, is_runtime_id, list_records, resolve
     from ene.starred import (
         StarredError,
         StarredNotFoundError,
@@ -817,36 +828,37 @@ def cmd_unstar(identifier: str | None) -> None:
 
     console = AgentConsole()
     live_records = list_records()
-    items = describe_starred(live_records=live_records)
-    if identifier:
+    if identifier and is_runtime_id(identifier.strip()):
+        address = identifier.strip().lower()
+        entry = next((r for r in live_records if r["runtime_id"] == address), None)
+        if entry is None:
+            console.error(f"Live session not found: {address}")
+            return
+    elif identifier:
         try:
-            entry = resolve_starred(identifier, entries=items)
+            entry = resolve_starred(identifier, entries=describe_starred(live_records=live_records))
         except StarredNotFoundError:
             try:
-                record = resolve(identifier, fuzzy_name=True)
-            except LiveError:
-                console.error(f"Starred session not found: {identifier}")
+                entry = resolve(identifier, fuzzy_name=True)
+            except LiveError as exc:
+                console.error(str(exc))
                 return
-            workspace = record.get("workspace", "")
-            conversation_id = record.get("conversation_id", "")
-            if conversation_id and unstar_session(workspace, conversation_id):
-                label = record.get("name") or conversation_id
-                console.system(f"Unstarred '{label}'.")
-            else:
-                console.error(f"Session is not starred: {identifier}")
-            return
         except StarredError as exc:
             console.error(str(exc))
             return
     else:
+        items = describe_starred(live_records=live_records)
         entry = _pick_starred_session(
             console, items, live_records, message="Pick a starred session to remove"
         )
         if entry is None:
             return
-    unstar_session(entry["workspace"], entry["conversation_id"])
-    label = entry.get("name") or entry["conversation_id"]
-    console.system(f"Unstarred '{label}'.")
+    conversation_id = entry.get("conversation_id", "")
+    if conversation_id and unstar_session(entry["workspace"], conversation_id):
+        label = entry.get("name") or conversation_id
+        console.system(f"Unstarred '{label}'.")
+    else:
+        console.error(f"Session is not starred: {identifier or conversation_id}")
 
 
 def cmd_attach(identifier: str | None) -> None:
@@ -880,7 +892,7 @@ def _pick_live_records_to_kill(console: AgentConsole) -> list[dict]:
             record.get("workspace", ""),
         )
         for record in records
-    ])
+    ], [r["runtime_id"] for r in records])
     picked = console.checkbox_terminal("Kill sessions", choices)
     if not picked:
         return []

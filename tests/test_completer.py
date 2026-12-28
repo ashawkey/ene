@@ -5,10 +5,12 @@ and that bulky / hidden directories stay out of results (git-sourced when
 available, pruned filesystem walk otherwise).
 """
 
+import asyncio
 import os
 import shutil
 import threading
 from collections import deque
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -20,6 +22,7 @@ from prompt_toolkit.keys import Keys
 
 from ene.terminal import (
     AtFileCompleter,
+    HashPeerCompleter,
     SessionKill,
     SessionSwitch,
     SlashCommandCompleter,
@@ -63,6 +66,233 @@ def _press_enter(buffer: Buffer) -> None:
     bindings = terminal._create_keybindings()
     handler = next(b.handler for b in bindings.bindings if b.keys == (Keys.ControlM,))
     handler(SimpleNamespace(current_buffer=buffer))
+
+
+async def _async_completions(comp, text):
+    return [c async for c in comp.get_completions_async(_Doc(text), None)]
+
+
+def test_peer_hash_and_file_at_use_separate_sources(monkeypatch, tmp_path):
+    own, named, unnamed = "a" * 32, "b" * 32, "c" * 32
+    worker_threads = []
+
+    def discover(exclude_runtime_id):
+        assert exclude_runtime_id == own
+        worker_threads.append(threading.get_ident())
+        return [
+            {"peer_id": named, "name": "Review Agent", "cwd": "/other/tree", "state": "working"},
+            {"peer_id": unnamed, "name": "Review Agent", "cwd": "/tmp", "state": "input"},
+            {"peer_id": own}, {"peer_id": "short"}, {},
+        ]
+
+    monkeypatch.setattr("ene.peers.peer_choices", discover)
+    monkeypatch.setattr("ene.terminal.PromptSession", SimpleNamespace)
+    (tmp_path / "review.md").touch()
+    comp = TerminalInput(
+        work_dir=tmp_path, commands={"model": "Switch model"}, peer_runtime_id=own,
+    )._session.completer
+
+    def choices(text):
+        return asyncio.run(_async_completions(comp, text))
+
+    for text in ["", "user@host", "@review more", "@review\nmore", "@sub/path", "issue#rev", "##", "# Heading", "line\n### heading", "@peer:rev"]:
+        assert choices(text) == []
+    assert [c.text for c in choices("/mod")] == ["/model"]
+    assert [c.text for c in choices("@")] == ["@review.md"]
+    assert [c.text for c in choices("@REV")] == ["@review.md"]
+    assert worker_threads == []
+
+    named_token, other_token = f"#{named}", f"#{unnamed}"
+    assert [c.text for c in choices("#")] == [named_token, other_token]
+    assert [c.text for c in choices("ask\n#REV")] == [named_token, other_token]
+    assert [c.text for c in choices("ask #bb")] == [named_token]
+    assert [c.text for c in choices("ask #/other/tree")] == [named_token]
+    named_row, other_row = choices("#rev")
+    assert named_row.display_text == other_row.display_text == "#Review Agent"
+    assert all(part in named_row.display_meta_text for part in [named[:8], "working", "/other/tree"])
+    assert all(part in other_row.display_meta_text for part in [unnamed[:8], "input", "/tmp"])
+    assert choices(f"ask {named_token}") == []
+    assert choices(f"ask {named_token.upper()}") == []
+    assert len(worker_threads) == 1 and worker_threads[0] != threading.get_ident()
+
+    doc = Document("ask #review later", cursor_position=len("ask #rev"))
+    buffer = Buffer(document=doc)
+    # Synchronous prompt_toolkit bindings also see the snapshot, without I/O.
+    rows = list(comp.get_completions(doc, None))
+    buffer.complete_state = CompletionState(doc, rows)
+    buffer.go_to_completion(1)
+    _press_enter(buffer)
+    assert buffer.text == f"ask {other_token} later"
+    assert buffer.cursor_position == len(f"ask {other_token}")
+
+
+@pytest.mark.parametrize("runtime_id", ["", "not-a-live-id"])
+def test_unroutable_prompt_only_offers_files(monkeypatch, tmp_path, runtime_id):
+    discover = Mock(side_effect=AssertionError("must not query the registry"))
+    monkeypatch.setattr("ene.peers.peer_choices", discover)
+    monkeypatch.setattr("ene.terminal.PromptSession", SimpleNamespace)
+    (tmp_path / "review.md").touch()
+    comp = TerminalInput(work_dir=tmp_path, peer_runtime_id=runtime_id)._session.completer
+    assert [c.text for c in asyncio.run(_async_completions(comp, "@"))] == ["@review.md"]
+    assert asyncio.run(_async_completions(comp, "#")) == []
+    discover.assert_not_called()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="colon is not a valid Windows filename character")
+def test_literal_peer_filename_remains_selectable(tmp_path):
+    name = "peer:" + "a" * 32
+    (tmp_path / name).touch()
+    files = AtFileCompleter(tmp_path)
+    assert _complete(files, "@peer:") == [f"@{name}"]
+    assert _complete(files, "@aaa") == [f"@{name}"]
+    assert _complete(files, "#peer:") == []
+
+
+def test_peer_cache_refreshes_after_registry_failure(monkeypatch):
+    row = {"peer_id": "b" * 32, "name": "New", "cwd": "/other", "state": "done"}
+    discover = Mock(side_effect=[OSError("unavailable"), [row]])
+    monkeypatch.setattr("ene.peers.peer_choices", discover)
+    comp = HashPeerCompleter("a" * 32)
+    assert asyncio.run(_async_completions(comp, "#")) == []
+    assert asyncio.run(_async_completions(comp, "#new")) == []
+    comp._expires = 0.0
+    rows = asyncio.run(_async_completions(comp, "#new"))
+    assert [c.text for c in rows] == ["#" + row["peer_id"]]
+    assert discover.call_count == 2
+
+
+def test_peer_limit_applies_after_filtering():
+    comp = HashPeerCompleter("a" * 32)
+    comp._choices = [
+        {"peer_id": f"{n:032x}", "name": "", "cwd": f"/work/p{n}", "state": "ready"}
+        for n in range(100)
+    ]
+    assert len(_complete(comp, "#")) == comp.MAX_COMPLETIONS
+    assert _complete(comp, "#p99") == [f"#{99:032x}"]
+
+
+@pytest.mark.parametrize("marker", ["#", "@"])
+@pytest.mark.parametrize("loading", [False, True])
+def test_bare_marker_enter_submits_literal_text(marker, loading):
+    doc = Document(f"literal {marker}")
+    buffer = Buffer(document=doc)
+    buffer.validate_and_handle = Mock()
+    rows = [] if loading else [Completion(marker + "abc", start_position=-1)]
+    buffer.complete_state = CompletionState(doc, rows)
+    _press_enter(buffer)
+    buffer.validate_and_handle.assert_called_once_with()
+    assert buffer.text == doc.text
+
+
+def test_escape_restores_peer_query_before_cancelling_busy_session():
+    terminal = object.__new__(TerminalInput)
+    terminal._busy = True
+    terminal._cancel = Mock()
+    escape = next(b.handler for b in terminal._create_keybindings().bindings if b.keys == (Keys.Escape,))
+    doc = Document("ask #review", cursor_position=len("ask #rev"))
+    buffer = Buffer(document=doc)
+    buffer.complete_state = CompletionState(doc, [Completion("#" + "a" * 32, start_position=-4)])
+    buffer.go_to_completion(0)
+    event = SimpleNamespace(current_buffer=buffer)
+    escape(event)
+    assert buffer.document == doc and buffer.complete_state is None
+    terminal._cancel.assert_not_called()
+    escape(event)
+    terminal._cancel.assert_called_once_with()
+
+
+@asynccontextmanager
+async def _pipe_prompt(workspace, marked):
+    """Use the real PromptSession bindings, with a closed menu and | at the caret."""
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+
+    left, right = marked.split("|")
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+        session = TerminalInput(work_dir=workspace, peer_runtime_id="f" * 32)._session
+        opened = asyncio.Event()
+        task = asyncio.create_task(session.prompt_async(
+            default=Document(left + right, len(left)), pre_run=opened.set,
+        ))
+        await asyncio.wait_for(opened.wait(), 3)
+        try:
+            yield pipe, session.default_buffer, task
+        finally:
+            if not session.app.is_done:
+                session.app.exit(result="")
+            await asyncio.wait_for(task, 3)
+
+
+@pytest.mark.parametrize(("marked", "expected"), [
+    ("#aa|aa later", "#{id} later"),
+    ("ask #AA|" + "b" * 30 + ", then reply", "ask #{id}, then reply"),
+    ("ask #|" + "b" * 32 + "，明天", "ask #{id}，明天"),
+    ("ask #aa|" + "b" * 31 + " later", "ask #{id}" + "b" * 31 + " later"),
+    ("问 #rev|iew，明天再回复。", "问 #{id}，明天再回复。"),
+    ("ask #rev|iew,then reply!", "ask #{id},then reply!"),
+    ("ask #/work/we|b, later", "ask #{id}, later"),
+    ("ask #rev|iewXYZ, then reply!", "ask #{id}iewXYZ, then reply!"),
+    ("read @dir/fi|le.txt,", "read @dir/file.txt,"),
+])
+def test_first_tab_replaces_only_confirmed_suffix_with_closed_menu(tmp_path, monkeypatch, marked, expected):
+    peer_id = "a" * 32
+    monkeypatch.setattr("ene.peers.peer_choices", lambda _: [
+        {"peer_id": peer_id, "name": "Reviewer", "cwd": "/work/web", "state": "ready"},
+    ])
+    _touch(str(tmp_path / "dir" / "file.txt"))
+    expected = expected.format(id=peer_id)
+
+    async def run():
+        async with _pipe_prompt(tmp_path, marked) as (pipe, buf, prompt):
+            assert buf.complete_state is None
+            token = "#" + peer_id if "#" in marked else "@dir/file.txt"
+            target = Document(expected, expected.index(token) + len(token))
+            picked = asyncio.Event()
+
+            def changed(_):
+                if buf.document == target:
+                    picked.set()
+
+            buf.on_text_changed += changed
+            buf.on_cursor_position_changed += changed
+            pipe.send_text("\t")
+            await asyncio.wait_for(picked.wait(), 3)
+            assert buf.document == target and not prompt.done()
+
+    asyncio.run(run())
+
+
+def test_fast_enter_waits_for_directory_then_down_enter_picks_first_duplicate(tmp_path, monkeypatch):
+    async def run():
+        loop = asyncio.get_running_loop()
+        started, release = asyncio.Event(), threading.Event()
+
+        def discover(_):
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(3)
+            return [{"peer_id": c * 32, "name": "Review", "cwd": f"/work/{c}", "state": "ready"} for c in "ab"]
+
+        monkeypatch.setattr("ene.peers.peer_choices", discover)
+        async with _pipe_prompt(tmp_path, "问 #rev|iew，明天再回复。") as (pipe, buf, prompt):
+            rows = asyncio.Event()
+            buf.on_completions_changed += lambda _: rows.set() if buf.complete_state and buf.complete_state.completions else None
+            # No menu yet, then an empty loading state: neither Enter sends the draft.
+            pipe.send_text("\r\r")
+            try:
+                await asyncio.wait_for(started.wait(), 3)
+                assert not prompt.done() and buf.text == "问 #review，明天再回复。"
+            finally:
+                release.set()
+            await asyncio.wait_for(rows.wait(), 3)
+            expected = "问 #" + "a" * 32 + "，明天再回复。"
+            picked = asyncio.Event()
+            buf.on_text_changed += lambda _: picked.set() if buf.text == expected else None
+            pipe.send_text("\x1b[B\r")
+            await asyncio.wait_for(picked.wait(), 3)
+            assert not prompt.done() and buf.text == expected
+
+    asyncio.run(run())
 
 
 def test_markdown_lexer_does_not_reparse_from_start(monkeypatch):

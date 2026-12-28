@@ -19,6 +19,9 @@ export type SessionSummary = {
   starred?: boolean
 }
 
+/** Public picker metadata from the authenticated, session-scoped peer directory. */
+export type SessionPeer = { peer_id: string; name: string; cwd: string; state: string }
+
 export type StarredSession = {
   workspace: string
   conversation_id: string

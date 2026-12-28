@@ -80,7 +80,7 @@ See [Library](library.md) for `ene lib` workflows.
 
 ### Attach and replay
 
-- Ambiguous name or ID prefixes list all matching sessions. Copy an exact name (or the ID for an unnamed session) to retry `ene attach`; quote names containing spaces.
+- Session names are display labels and may repeat. If a name or prefix is ambiguous, copy the full runtime ID from the matches to retry `ene attach`. Quote names containing spaces.
 - Replay shows the full conversation's prompts and final assistant responses, with omitted-message counts in place. `/resume` uses the same display.
 - Picker states, completed sessions first, newest status change first:
 
@@ -243,8 +243,8 @@ Prefix a command with `!` to run it directly without involving the model:
 
 ## Concurrent agents in one workspace
 
-- Agents discover peers through `.ene/agents/`; `/agents` lists them.
-- A once-per-session conversation notice tells agents to expect unrelated edits and transient test/build failures. It leaves the system prompt and its cache unchanged.
+- `/agents` lists agents in the same working directory. Live workers show a copyable `#<uuid>`; a `presence:` ID is not an inbox address. To address a live worker, type `#` in the terminal or Web composer and pick the row by name, ID, and directory. See [working alongside other sessions](tools.md#working-alongside-other-sessions).
+- When a peer first appears, a one-time conversation notice reminds the agent to leave unrelated changes intact and re-read changed files before editing. The system prompt stays unchanged.
 - **Records are advisory, not locks.** Keep concurrent tasks on separate files.
 - Dead-process records are removed when noticed. `ene clean` may delete records; live agents republish them next round.
 
