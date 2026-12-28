@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
-import { Activity, AlertTriangle, Bell, BellOff, LogOut, Moon, Monitor, Palette, PanelLeftClose, PanelLeftOpen, Plus, Power, Search, Star, StarOff, Sun, SunMoon, Terminal, Unlink, X } from 'lucide-react'
+import { Activity, AlertTriangle, Bell, BellOff, LogOut, Monitor, PanelLeftClose, PanelLeftOpen, Plus, Power, Search, Settings, Star, StarOff, Terminal, Unlink, X } from 'lucide-react'
 import type { HTMLAttributes, PointerEvent, RefObject } from 'react'
 
 import { basename, sessionTitle } from '../lib/format'
@@ -7,7 +7,6 @@ import { MOD_KEY } from '../lib/platform'
 import type { SessionSummary, StarredSession } from '../lib/protocol'
 import { moveWithinGroup } from '../lib/sessionOrder'
 import type { LinkStatus } from '../lib/socket'
-import type { StyleChoice, ThemeChoice } from '../lib/theme'
 import { IconButton, LinkDot, Spinner, STATE_LABEL, StateIcon } from './ui'
 import { NO_AUTOFILL } from '../lib/noAutofill'
 
@@ -216,8 +215,6 @@ export function Sidebar({
   busyId,
   open,
   status,
-  theme,
-  style,
   searchRef,
   rail,
   onToggleRail,
@@ -231,10 +228,9 @@ export function Sidebar({
   onResumeStarred,
   onUnstar,
   onNew,
-  onTheme,
-  onStyle,
   sound,
   onSound,
+  onSettings,
   onLogout,
 }: {
   sessions: SessionSummary[]
@@ -246,8 +242,6 @@ export function Sidebar({
   busyId: string | null
   open: boolean
   status: LinkStatus
-  theme: ThemeChoice
-  style: StyleChoice
   searchRef: RefObject<HTMLInputElement | null>
   /** Collapsed to a narrow icon rail (wide screens only). */
   rail: boolean
@@ -263,11 +257,10 @@ export function Sidebar({
   onResumeStarred?: (item: StarredSession) => void
   onUnstar?: (item: StarredSession) => void
   onNew: () => void
-  onTheme: () => void
-  onStyle: () => void
   /** Play notification sounds for completed work and new questions. */
   sound: boolean
   onSound: () => void
+  onSettings: () => void
   onLogout: () => void
 }) {
   const [filter, setFilter] = useState('')
@@ -380,7 +373,6 @@ export function Sidebar({
     }
     return { rowClass, rowProps }
   }
-  const ThemeIcon = theme === 'light' ? Sun : theme === 'dark' ? Moon : SunMoon
   if (rail) {
     const listed = [
       ...sessions.filter((session) => session.attached_by === 'web'),
@@ -431,8 +423,7 @@ export function Sidebar({
         <span className="grow" />
         <LinkDot status={status} />
         <IconButton icon={sound ? Bell : BellOff} size="sm" label={sound ? 'Sound: on' : 'Sound: off'} onClick={onSound} />
-        <IconButton icon={Palette} size="sm" label={`Style: ${style}`} onClick={onStyle} />
-        <IconButton icon={ThemeIcon} size="sm" label={`Theme: ${theme}`} onClick={onTheme} />
+        <IconButton icon={Settings} size="sm" label="Settings" onClick={onSettings} />
         <IconButton icon={LogOut} size="sm" label="Sign out" onClick={onLogout} />
       </nav>
     )
@@ -528,8 +519,7 @@ export function Sidebar({
           <LinkDot status={status} />
           <span className="grow" />
           <IconButton icon={sound ? Bell : BellOff} size="sm" label={sound ? 'Sound: on' : 'Sound: off'} onClick={onSound} />
-          <IconButton icon={Palette} size="sm" label={`Style: ${style}`} onClick={onStyle} />
-          <IconButton icon={ThemeIcon} size="sm" label={`Theme: ${theme}`} onClick={onTheme} />
+          <IconButton icon={Settings} size="sm" label="Settings" onClick={onSettings} />
           <IconButton icon={LogOut} size="sm" label="Sign out" onClick={onLogout} />
         </div>
       </nav>

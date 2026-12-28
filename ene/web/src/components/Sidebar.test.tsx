@@ -37,8 +37,6 @@ function renderSidebar(
     busyId: null,
     open: true,
     status: 'open' as const,
-    theme: 'system' as const,
-    style: 'glass' as const,
     searchRef: createRef<HTMLInputElement>(),
     rail: false,
     onToggleRail: vi.fn(),
@@ -52,10 +50,9 @@ function renderSidebar(
     onResumeStarred: vi.fn(),
     onUnstar: vi.fn(),
     onNew: vi.fn(),
-    onTheme: vi.fn(),
-    onStyle: vi.fn(),
     sound: false,
     onSound: vi.fn(),
+    onSettings: vi.fn(),
     onLogout: vi.fn(),
   }
   render(<Component {...props} />)
@@ -167,16 +164,22 @@ describe('session order', () => {
   })
 })
 
-describe('appearance buttons', () => {
-  it('switches style and shows the light/dark toggle for every style', () => {
+describe('footer buttons', () => {
+  it('shows sound, settings, and sign out buttons in expanded and rail modes', () => {
     const props = renderSidebar([])
-    fireEvent.click(screen.getByRole('button', { name: 'Style: glass' }))
-    expect(props.onStyle).toHaveBeenCalledTimes(1)
-    expect(screen.getByRole('button', { name: 'Theme: system' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Sound: off' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    expect(props.onSettings).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Style:/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Theme:/ })).not.toBeInTheDocument()
+
     cleanup()
-    renderSidebar([], (p) => <Sidebar {...p} style="flat" />)
-    expect(screen.getByRole('button', { name: 'Style: flat' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Theme: system' })).toBeInTheDocument()
+    const railProps = renderSidebar([], (p) => <Sidebar {...p} rail />)
+    expect(screen.getByRole('button', { name: 'Sound: off' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    expect(railProps.onSettings).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument()
   })
 })
 

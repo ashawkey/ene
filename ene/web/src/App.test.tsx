@@ -414,4 +414,25 @@ describe('App', () => {
     })
     expect(screen.getByRole('region', { name: 'zero' })).toHaveClass('active')
   })
+
+  it('opens the settings dialog from the sidebar to update appearance and chime presets', () => {
+    signIn('idle')
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    const dialog = screen.getByRole('dialog', { name: 'Settings' })
+
+    fireEvent.click(within(within(dialog).getByRole('radiogroup', { name: 'Style' })).getByRole('radio', { name: /Flat/ }))
+    fireEvent.click(within(within(dialog).getByRole('radiogroup', { name: 'Theme' })).getByRole('radio', { name: 'Dark' }))
+    expect(document.documentElement.dataset.style).toBe('flat')
+    expect(document.documentElement.dataset.theme).toBe('dark')
+
+    fireEvent.click(within(within(dialog).getByRole('radiogroup', { name: 'New message sound' })).getByRole('radio', { name: /Glass Furin/ }))
+    fireEvent.click(within(within(dialog).getByRole('radiogroup', { name: 'New question sound' })).getByRole('radio', { name: /Classic/ }))
+    expect(window.localStorage.getItem('ene.sound.finished')).toBe('furin')
+    expect(window.localStorage.getItem('ene.sound.question')).toBe('classic')
+    expect(playChime).toHaveBeenCalledWith('finished', 'furin')
+    expect(playChime).toHaveBeenCalledWith('question', 'classic')
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+    expect(screen.queryByRole('dialog', { name: 'Settings' })).not.toBeInTheDocument()
+  })
 })

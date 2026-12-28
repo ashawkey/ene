@@ -137,7 +137,10 @@
 :root[data-style='flat'] .composer-bar .send { border-radius: var(--radius-sm); }
 :root[data-style='flat'] .files-tabs button.on,
 :root[data-style='flat'] .view-tabs button.on,
-:root[data-style='flat'] .chart-mode button.on { background: var(--bg); box-shadow: 0 0 0 1px var(--line); }
+:root[data-style='flat'] .chart-mode button.on,
+:root[data-style='flat'] .settings-pill.selected { background: var(--bg); box-shadow: 0 0 0 1px var(--line); }
+:root[data-style='flat'] .settings-pills { border-radius: var(--radius-sm); }
+:root[data-style='flat'] .settings-pill { border-radius: calc(var(--radius-sm) - 2px); }
 
 /* Selects: square-ish triggers and a tinted, accent-edged current option. */
 :root[data-style='flat'] .model-picker { border-radius: var(--radius-sm); }

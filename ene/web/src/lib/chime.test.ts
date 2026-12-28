@@ -1,5 +1,33 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+function fakeAudioContext() {
+  const started: number[] = []
+  const frequencies: number[] = []
+  const param = () => ({
+    value: 0,
+    setValueAtTime: vi.fn(),
+    linearRampToValueAtTime: vi.fn(),
+    exponentialRampToValueAtTime: vi.fn(),
+  })
+  const node = () => ({ gain: param(), connect: vi.fn((next) => next) })
+  class FakeContext {
+    state = 'running'
+    currentTime = 0
+    sampleRate = 44100
+    destination = {}
+    resume = vi.fn(async () => {})
+    createGain = node
+    createOscillator = () => ({
+      ...node(),
+      type: '',
+      frequency: { setValueAtTime: (frequency: number) => frequencies.push(frequency) },
+      start: (at: number) => started.push(at),
+      stop: vi.fn(),
+    })
+  }
+  return { FakeContext, started, frequencies }
+}
+
 describe('chime', () => {
   afterEach(() => {
     window.localStorage.clear()
@@ -14,6 +42,24 @@ describe('chime', () => {
     expect(loadSound()).toBe(false)
     saveSound(true)
     expect(loadSound()).toBe(true)
+  })
+
+  it('defaults both event chimes to zen_rin and persists independent choices', async () => {
+    const { loadChimePreset, loadChimeSelection, saveChimePreset } = await import('./chime')
+    expect(loadChimeSelection()).toEqual({ finished: 'zen_rin', question: 'zen_rin' })
+
+    saveChimePreset('finished', 'furin')
+    saveChimePreset('question', 'handbell')
+    expect(loadChimePreset('finished')).toBe('furin')
+    expect(loadChimePreset('question')).toBe('handbell')
+    expect(window.localStorage.getItem('ene.sound.finished')).toBe('furin')
+    expect(window.localStorage.getItem('ene.sound.question')).toBe('handbell')
+
+    // Restoring default clears storage; unknown values fall back to default.
+    saveChimePreset('finished', 'zen_rin')
+    expect(window.localStorage.getItem('ene.sound.finished')).toBeNull()
+    window.localStorage.setItem('ene.sound.question', 'unknown')
+    expect(loadChimePreset('question')).toBe('zen_rin')
   })
 
   it.each(['pointerup', 'touchend'])('unlocks audio on a tap\'s %s', async (release) => {
@@ -49,33 +95,22 @@ describe('chime', () => {
   })
 
   it.each([
-    ['finished', [1760, 2217, 1976, 2637]],
-    ['question', [880, 1319]],
-  ] as const)('schedules the %s chime strikes', async (kind, fundamentals) => {
-    const started: number[] = []
-    const frequencies: number[] = []
-    const param = () => ({ value: 0, setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() })
-    const node = () => ({ gain: param(), connect: vi.fn((next) => next) })
-    class FakeContext {
-      state = 'running'
-      currentTime = 0
-      destination = {}
-      resume = vi.fn(async () => {})
-      createGain = node
-      createOscillator = () => ({
-        ...node(),
-        type: '',
-        frequency: { setValueAtTime: (frequency: number) => frequencies.push(frequency) },
-        start: (at: number) => started.push(at),
-        stop: vi.fn(),
-      })
-    }
+    ['zen_rin', 'finished', 6, 698.46],
+    ['zen_rin', 'question', 10, 659.25],
+    ['furin', 'finished', 20, 1318.5],
+    ['furin', 'question', 8, 880],
+    ['handbell', 'finished', 12, 1760],
+    ['handbell', 'question', 10, 1318.51],
+    ['classic', 'finished', 8, 1760],
+    ['classic', 'question', 4, 880],
+  ] as const)('schedules %s (%s) partials', async (preset, kind, count, firstFreq) => {
+    const { FakeContext, started, frequencies } = fakeAudioContext()
     vi.stubGlobal('AudioContext', FakeContext)
-    const { playChime } = await import('./chime')
+    const { playChime, saveChimePreset } = await import('./chime')
+    saveChimePreset(kind, preset)
     if (kind === 'finished') playChime()
     else playChime(kind)
-    // Each strike schedules a fundamental plus one overtone.
-    expect(started).toHaveLength(fundamentals.length * 2)
-    expect(frequencies.filter((_, index) => index % 2 === 0)).toEqual(fundamentals)
+    expect(started).toHaveLength(count)
+    expect(frequencies[0]).toBeCloseTo(firstFreq, 2)
   })
 })

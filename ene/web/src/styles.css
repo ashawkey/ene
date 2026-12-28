@@ -1306,6 +1306,53 @@ button.step-head:hover { background: var(--hover); }
 .modal .form-error { padding: 0 20px; }
 .modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 18px 20px 0; }
 
+/* Settings dialog */
+.modal.settings-modal { width: min(820px, 100%); }
+.settings-body { display: flex; flex-direction: column; gap: 20px; padding: 12px 24px 24px; }
+.settings-section { display: flex; flex-direction: column; gap: 12px; }
+.settings-section + .settings-section { padding-top: 18px; border-top: 1px solid var(--line); }
+.settings-section-head { display: flex; align-items: center; gap: 7px; min-height: 28px; color: var(--text-2); }
+.settings-section-head h3 { margin: 0; font-size: 12px; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; }
+.settings-row { display: grid; grid-template-columns: 112px minmax(0, 1fr); align-items: center; gap: 14px; }
+.settings-row.with-action { grid-template-columns: 112px minmax(0, 1fr) auto; gap: 10px 14px; }
+.settings-label { font-size: 13px; font-weight: 600; color: var(--text); }
+.settings-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+.settings-toggle:hover { border-color: var(--line-strong); color: var(--text); }
+.settings-toggle.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.settings-pills { display: grid; gap: 6px; padding: 3px; border: 1px solid var(--line); border-radius: 12px; background: var(--hover); }
+.settings-pills.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.settings-pills.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.settings-pills.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.settings-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+.settings-pill:hover { color: var(--text); }
+.settings-pill.selected { background: var(--surface); border-color: var(--line); color: var(--accent); box-shadow: var(--shadow); }
+
 /* New session: folder on the left, options and conversation on the right. */
 /* A fixed height: the folder and conversation lists scroll, the footer stays. */
 .modal.new-session { width: min(980px, 100%); height: min(720px, calc(100dvh - 32px)); display: flex; flex-direction: column; overflow: hidden; }
@@ -1504,6 +1551,11 @@ button.step-head:hover { background: var(--hover); }
   .log-filter input { width: 70px; }
   .viewer-title .small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .modal-backdrop { padding: 8px; }
+  .settings-body { padding: 10px 16px 18px; }
+  .settings-row { grid-template-columns: 1fr; gap: 7px; }
+  .settings-row.with-action { grid-template-columns: minmax(0, 1fr) auto; }
+  .settings-row.with-action .settings-label { grid-column: 1 / -1; }
+  .settings-pills.four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .field-grid { grid-template-columns: 1fr; }
   .ns-body { grid-template-columns: minmax(0, 1fr); }
   .modal.new-session { height: auto; max-height: calc(100dvh - 16px); overflow: auto; }

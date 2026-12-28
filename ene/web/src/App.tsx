@@ -7,10 +7,12 @@ import { ResizeHandle } from './components/ResizeHandle'
 import type { InspectorTab } from './components/Inspector'
 import { isInspectorTab, rememberInspectorTab } from './components/Inspector'
 import { SessionPane } from './components/SessionPane'
+import { SettingsDialog } from './components/Settings'
 import { Sidebar, starredId } from './components/Sidebar'
 import { TooltipLayer } from './components/Tooltip'
 import { IconButton, LinkBanner, Spinner, Toasts, useMedia } from './components/ui'
-import { armChime, loadSound, playChime, saveSound } from './lib/chime'
+import type { ChimeKind, ChimePreset } from './lib/chime'
+import { armChime, loadChimeSelection, loadSound, playChime, saveChimePreset, saveSound } from './lib/chime'
 import { attachSession, detachSession, endSession, errorMessage, listSessions, logout, reorderSessions, resumeStarred, setCsrf, starSession, unstarSession } from './lib/api'
 import { sessionTitle } from './lib/format'
 import { hasShortcutModifier } from './lib/platform'
@@ -20,7 +22,7 @@ import { sortByOrder } from './lib/sessionOrder'
 import { useSocket } from './lib/socket'
 import { store } from './lib/storage'
 import type { StyleChoice, ThemeChoice } from './lib/theme'
-import { applyAppearance, loadStyle, loadTheme, nextStyle, nextTheme } from './lib/theme'
+import { applyAppearance, loadStyle, loadTheme } from './lib/theme'
 import { inTerminal } from './lib/terminalSocket'
 import { toast } from './lib/toast'
 
@@ -61,12 +63,24 @@ export default function App() {
   const toggleInspectorWidth = useCallback(() => setInspectorMaximized((value) => !value), [])
   const [findOpen, setFindOpen] = useState(false)
   const [creating, setCreating] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const [originRefused, setOriginRefused] = useState(false)
   const [theme, setTheme] = useState<ThemeChoice>(loadTheme)
   const [style, setStyle] = useState<StyleChoice>(loadStyle)
   const [sound, setSound] = useState(loadSound)
+  const [chimes, setChimes] = useState(loadChimeSelection)
   const soundRef = useRef(sound)
   soundRef.current = sound
+  const setSoundEnabled = useCallback((enabled: boolean) => {
+    saveSound(enabled)
+    setSound(enabled)
+    // Turning it on doubles as a preview (and a user gesture to unlock audio).
+    if (enabled) playChime()
+  }, [])
+  const setChimePreset = useCallback((kind: ChimeKind, preset: ChimePreset) => {
+    saveChimePreset(kind, preset)
+    setChimes((current) => (current[kind] === preset ? current : { ...current, [kind]: preset }))
+  }, [])
   const onQuestion = useCallback(() => {
     if (soundRef.current) playChime('question')
   }, [])
@@ -413,8 +427,6 @@ export default function App() {
         busyId={busyId}
         open={sidebarOpen}
         status={control.status}
-        theme={theme}
-        style={style}
         searchRef={searchRef}
         rail={rail}
         onToggleRail={toggleRail}
@@ -431,14 +443,11 @@ export default function App() {
           setCreating(true)
           setSidebarOpen(false)
         }}
-        onTheme={() => setTheme(nextTheme(theme))}
-        onStyle={() => setStyle(nextStyle(style))}
         sound={sound}
-        onSound={() => {
-          saveSound(!sound)
-          setSound(!sound)
-          // Turning it on doubles as a preview (and a user gesture to unlock audio).
-          if (!sound) playChime()
+        onSound={() => setSoundEnabled(!sound)}
+        onSettings={() => {
+          setSettingsOpen(true)
+          setSidebarOpen(false)
         }}
         onLogout={signOut}
       />
@@ -484,6 +493,19 @@ export default function App() {
             setCreating(false)
             select(session.id)
           }}
+        />
+      ) : null}
+      {settingsOpen ? (
+        <SettingsDialog
+          theme={theme}
+          style={style}
+          sound={sound}
+          chimes={chimes}
+          onTheme={setTheme}
+          onStyle={setStyle}
+          onSound={setSoundEnabled}
+          onChime={setChimePreset}
+          onClose={() => setSettingsOpen(false)}
         />
       ) : null}
       <Toasts />
