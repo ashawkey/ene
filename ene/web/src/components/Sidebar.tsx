@@ -526,7 +526,6 @@ export function Sidebar({
         </div>
         <div className="sidebar-foot">
           <LinkDot status={status} />
-          <span className="muted small">{status === 'open' ? 'Hub connected' : 'Hub link down'}</span>
           <span className="grow" />
           <IconButton icon={sound ? Bell : BellOff} size="sm" label={sound ? 'Sound: on' : 'Sound: off'} onClick={onSound} />
           <IconButton icon={Palette} size="sm" label={`Style: ${style}`} onClick={onStyle} />
