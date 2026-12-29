@@ -471,7 +471,7 @@ button.chip:hover { color: var(--text); background: var(--hover); }
 .session-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 .session-title { display: flex; align-items: center; gap: 6px; font-weight: 560; font-size: 13.5px; min-width: 0; }
 .session-sub { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--text-3); font-size: 12px; }
-.session-tasks { display: inline-flex; align-items: center; gap: 3px; flex: none; font-variant-numeric: tabular-nums; }
+.session-tasks, .session-viewers { display: inline-flex; align-items: center; gap: 3px; flex: none; font-variant-numeric: tabular-nums; }
 .session-meta { flex: none; color: var(--text-3); }
 .starred-mark { flex: none; color: var(--warn, #d97706); fill: currentColor; }
 .unread { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; }
@@ -592,6 +592,7 @@ button.chip:hover { color: var(--text); background: var(--hover); }
 @media (hover: none) { .name-pencil { opacity: 1; } }
 .pane-chips { display: flex; align-items: center; flex: 0 10 auto; gap: 6px; min-width: 0; overflow: hidden; margin-left: 2px; font-weight: 400; letter-spacing: normal; }
 .pane-chips .chip { flex: 0 1 auto; min-width: 0; }
+.pane-chips .chip-viewers { flex: none; cursor: default; font-variant-numeric: tabular-nums; }
 .header-actions { display: flex; align-items: center; gap: 2px; }
 .context-btn {
   display: inline-flex;
@@ -1685,6 +1686,7 @@ button.step-head:hover { background: var(--hover); }
 .term-host { position: absolute; inset: 6px 4px 4px 8px; }
 .term-host .xterm, .term-host .xterm-viewport { background: transparent !important; }
 .term-status { position: absolute; top: 8px; right: 10px; display: flex; align-items: center; gap: 6px; padding: 3px 8px; border-radius: 8px; background: var(--glass-strong); color: var(--text-2); font-size: 12px; box-shadow: var(--shadow); }
+.term-size-hint { position: absolute; bottom: 8px; right: 10px; padding: 2px 7px; border-radius: 7px; background: var(--glass-strong); color: var(--text-3); font-size: 11px; font-variant-numeric: tabular-nums; box-shadow: var(--shadow); pointer-events: auto; }
 .term-exited { display: flex; align-items: center; gap: 8px; padding: 0 12px 10px; }
 .term-exited .btn, .terminals .empty .btn { height: 28px; padding: 0 10px; font-size: 12.5px; gap: 5px; }
 .term-exited .btn { margin-left: auto; }

@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
-import { Activity, AlertTriangle, Bell, BellOff, LogOut, Monitor, PanelLeftClose, PanelLeftOpen, Plus, Power, Search, Settings, Star, StarOff, Terminal, Unlink, X } from 'lucide-react'
+import { Activity, AlertTriangle, Bell, BellOff, LogOut, Monitor, PanelLeftClose, PanelLeftOpen, Plus, Power, Search, Settings, Star, StarOff, Terminal, Unlink, Users, X } from 'lucide-react'
 import type { HTMLAttributes, PointerEvent, RefObject } from 'react'
 
 import { basename, sessionTitle } from '../lib/format'
@@ -7,6 +7,7 @@ import { MOD_KEY } from '../lib/platform'
 import type { SessionSummary, StarredSession } from '../lib/protocol'
 import { moveWithinGroup } from '../lib/sessionOrder'
 import type { LinkStatus } from '../lib/socket'
+import { toast } from '../lib/toast'
 import { IconButton, LinkDot, Spinner, STATE_LABEL, StateIcon } from './ui'
 import { NO_AUTOFILL } from '../lib/noAutofill'
 
@@ -62,14 +63,21 @@ function SessionRow({
   rowClass?: string
   rowProps?: HTMLAttributes<HTMLDivElement>
 }) {
-  const [armed, setArmed] = useState(false)
+  const [armed, setArmed] = useState<'detach' | 'end' | null>(null)
   // Each arm restarts the disarm delay; an earlier arm's timer must not cut it short.
   const disarm = useRef(0)
   useEffect(() => () => window.clearTimeout(disarm.current), [])
+  const arm = (action: 'detach' | 'end') => {
+    setArmed(action)
+    window.clearTimeout(disarm.current)
+    disarm.current = window.setTimeout(() => setArmed(null), 3000)
+  }
   const owned = session.attached_by === 'web'
   const terminal = session.attached_by === 'terminal'
   const title = sessionTitle(session)
   const tasks = (session.watchers ?? 0) + (session.background ?? 0)
+  const viewers = owned ? (session.viewers ?? 0) : 0
+  const shared = viewers > 1
   return (
     <div {...rowProps} className={`session-row ${active ? 'active' : ''} ${owned ? 'owned' : ''} ${terminal ? 'locked' : ''} ${rowClass}`}>
       <button
@@ -93,9 +101,14 @@ function SessionRow({
             {session.starred ? <Star size={11} className="starred-mark" role="img" aria-label="Starred" /> : null}
             {unread ? <span className="unread" aria-label="Finished" /> : null}
           </span>
-          {session.cwd || tasks ? (
+          {session.cwd || tasks || shared ? (
             <span className="session-sub">
               {session.cwd ? <span className="clamp">{basename(session.cwd)}</span> : null}
+              {shared ? (
+                <span className="session-viewers" data-tip={`${viewers} browsers viewing`}>
+                  <Users size={11} aria-hidden="true" />{viewers}
+                </span>
+              ) : null}
               {tasks ? (
                 <span className="session-tasks" data-tip="Background processes">
                   <Activity size={11} aria-hidden="true" />{tasks}
@@ -123,10 +136,25 @@ function SessionRow({
           <IconButton
             icon={Unlink}
             size="sm"
-            className="row-action"
-            label="Detach (keeps running)"
+            tone={armed === 'detach' ? 'danger' : undefined}
+            className={`row-action ${armed === 'detach' ? 'armed' : ''}`}
+            label={armed === 'detach' ? `Click again to detach (${viewers} viewing)` : 'Detach (keeps running)'}
+            active={armed === 'detach'}
             disabled={busy}
-            onClick={onDetach}
+            onClick={() => {
+              if (!shared || armed === 'detach') {
+                setArmed(null)
+                window.clearTimeout(disarm.current)
+                onDetach()
+              } else {
+                arm('detach')
+                const others = viewers - 1
+                toast(
+                  `${others === 1 ? 'Another browser is' : `${others} other browsers are`} viewing this session — click Detach again to confirm.`,
+                  'info',
+                )
+              }
+            }}
           />
         ) : null}
         {!terminal ? (
@@ -134,18 +162,24 @@ function SessionRow({
             icon={Power}
             size="sm"
             tone="danger"
-            className={`row-action ${armed ? 'armed' : ''}`}
-            label={armed ? 'Click again to end session' : 'End session'}
-            active={armed}
+            className={`row-action ${armed === 'end' ? 'armed' : ''}`}
+            label={armed === 'end' ? (shared ? `Click again to end session (${viewers} viewing)` : 'Click again to end session') : 'End session'}
+            active={armed === 'end'}
             disabled={busy}
             onClick={() => {
-              if (armed) {
-                setArmed(false)
+              if (armed === 'end') {
+                setArmed(null)
+                window.clearTimeout(disarm.current)
                 onEnd()
               } else {
-                setArmed(true)
-                window.clearTimeout(disarm.current)
-                disarm.current = window.setTimeout(() => setArmed(false), 3000)
+                arm('end')
+                if (shared) {
+                  const others = viewers - 1
+                  toast(
+                    `${others === 1 ? 'Another browser is' : `${others} other browsers are`} viewing this session — click End again to confirm.`,
+                    'info',
+                  )
+                }
               }
             }}
           />

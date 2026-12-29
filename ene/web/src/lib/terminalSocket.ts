@@ -11,6 +11,8 @@ export type TerminalSocketOptions = {
   onExit: (code: number | null) => void
   /** Whether a program other than the shell currently owns the terminal. */
   onForeground?: (busy: boolean) => void
+  /** The hub's negotiated PTY size (smallest across visible viewers). */
+  onSize?: (cols: number, rows: number) => void
   /** The scrollback replay of this connection has been sent in full. */
   onReplayed?: () => void
   onStatus: (status: TerminalLinkStatus) => void
@@ -75,7 +77,7 @@ export class TerminalSocket {
         this.options.onData(new Uint8Array(event.data))
         return
       }
-      let message: { type?: string; code?: number | null; busy?: boolean }
+      let message: { type?: string; code?: number | null; busy?: boolean; cols?: number; rows?: number }
       try {
         message = JSON.parse(String(event.data))
       } catch {
@@ -85,6 +87,14 @@ export class TerminalSocket {
         this.options.onReplayed?.()
       } else if (message?.type === 'foreground') {
         this.options.onForeground?.(message.busy === true)
+      } else if (
+        message?.type === 'size'
+        && typeof message.cols === 'number'
+        && typeof message.rows === 'number'
+        && message.cols > 0
+        && message.rows > 0
+      ) {
+        this.options.onSize?.(message.cols, message.rows)
       } else if (message?.type === 'exit') {
         this.exited = true
         this.options.onExit(typeof message.code === 'number' ? message.code : null)
@@ -126,6 +136,13 @@ export class TerminalSocket {
     if (this.size?.cols === cols && this.size?.rows === rows) return
     this.size = { cols, rows }
     this.sendJson({ type: 'resize', cols, rows })
+  }
+
+  /** Stop constraining the PTY size while this view is hidden. */
+  hide() {
+    if (this.size === null) return
+    this.size = null
+    this.sendJson({ type: 'hidden' })
   }
 
   dispose() {

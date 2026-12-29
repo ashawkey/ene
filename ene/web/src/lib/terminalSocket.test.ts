@@ -38,13 +38,22 @@ afterEach(() => {
 })
 
 function connect() {
-  const events = { data: [] as Uint8Array[], exits: [] as Array<number | null>, statuses: [] as string[], foreground: [] as boolean[], resets: 0, replayed: 0 }
+  const events = {
+    data: [] as Uint8Array[],
+    exits: [] as Array<number | null>,
+    statuses: [] as string[],
+    foreground: [] as boolean[],
+    sizes: [] as Array<[number, number]>,
+    resets: 0,
+    replayed: 0,
+  }
   const socket = new TerminalSocket({
     url: 'ws://hub/t',
     onData: (data) => events.data.push(data),
     onReconnect: () => { events.resets += 1 },
     onExit: (code) => events.exits.push(code),
     onForeground: (busy) => events.foreground.push(busy),
+    onSize: (cols, rows) => events.sizes.push([cols, rows]),
     onReplayed: () => { events.replayed += 1 },
     onStatus: (status) => events.statuses.push(status),
   })
@@ -105,6 +114,22 @@ describe('terminal socket', () => {
     ws().onmessage?.({ data: JSON.stringify({ type: 'foreground', busy: true }) })
     ws().onmessage?.({ data: JSON.stringify({ type: 'foreground', busy: false }) })
     expect(events.foreground).toEqual([true, false])
+  })
+
+  it('relays negotiated size frames and suppresses resize on reconnect while hidden', () => {
+    const { socket, events, ws } = connect()
+    socket.resize(120, 40)
+    ws().open()
+    ws().onmessage?.({ data: JSON.stringify({ type: 'size', cols: 70, rows: 20 }) })
+    expect(events.sizes).toEqual([[70, 20]])
+
+    socket.hide()
+    expect(ws().sent.at(-1)).toBe(JSON.stringify({ type: 'hidden' }))
+
+    ws().onclose?.({ code: 1006 })
+    vi.advanceTimersByTime(1000)
+    ws().open()
+    expect(ws().sent).toEqual([])
   })
 
   it('splits large pastes into frames the hub accepts', () => {

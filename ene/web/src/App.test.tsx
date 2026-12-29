@@ -97,7 +97,8 @@ describe('App', () => {
     expect(fetch).toHaveBeenCalledExactlyOnceWith('/api/sessions/s1/peers', expect.objectContaining({ credentials: 'same-origin' }))
     fireEvent.click(row)
     expect(field).toHaveValue(`Ask #${peer.peer_id}`)
-    expect(sent).not.toHaveBeenCalled()
+    const actions = sent.mock.calls.map((args) => JSON.parse(String(args.at(0)))).filter((msg) => msg.type !== 'visibility')
+    expect(actions).toEqual([])
     expect(FakeSocket.all.some((socket) => socket.url.includes(peer.peer_id))).toBe(false)
   })
 
@@ -133,7 +134,8 @@ describe('App', () => {
     }))
     if (!listedFirst) await act(async () => { showChild() })
     expect(document.title).toMatch(/^New branch ·/)
-    expect(sent).not.toHaveBeenCalled()
+    const actions = sent.mock.calls.map((args) => JSON.parse(String(args.at(0)))).filter((msg) => msg.type !== 'visibility')
+    expect(actions).toEqual([])
   })
 
   it.each(['local', 'remote', 'cancelled'])('only follows the local idle prompt fork (%s)', async (origin) => {

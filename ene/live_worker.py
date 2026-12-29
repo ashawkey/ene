@@ -1099,11 +1099,31 @@ class Worker:
                             }),
                         })
                 elif kind == "prompt_response":
-                    self.prompts.resolve(
+                    request_id = action.get("request_id")
+                    resolved = self.prompts.resolve(
                         str(action.get("id", "")), str(action.get("answer", "")), source
                     )
+                    if request_id is not None:
+                        send({
+                            "type": "action_result",
+                            "request_id": request_id,
+                            "ok": resolved,
+                            **({} if resolved else {
+                                "error": "This question was already answered."
+                            }),
+                        })
                 elif kind == "prompt_cancel":
-                    self.prompts.cancel(str(action.get("id", "")), source=source)
+                    request_id = action.get("request_id")
+                    cancelled = self.prompts.cancel(str(action.get("id", "")), source=source)
+                    if request_id is not None:
+                        send({
+                            "type": "action_result",
+                            "request_id": request_id,
+                            "ok": cancelled,
+                            **({} if cancelled else {
+                                "error": "This question is no longer open."
+                            }),
+                        })
                 elif kind == "cancel":
                     self.cancellation.cancel(action.get("operation_id"))
                 elif kind == "fork_reply":

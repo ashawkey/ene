@@ -16,6 +16,7 @@ export type SessionSummary = {
   state: SessionState
   watchers?: number
   background?: number
+  viewers?: number
   starred?: boolean
 }
 
@@ -204,6 +205,8 @@ export type StateFrame = {
   resync?: boolean
   /** Largest frame the hub accepts; a bigger one closes the socket. */
   max_frame_bytes?: number
+  /** Active browser viewers currently showing this session. */
+  viewers?: number
 }
 
 /** One page of older events, answering a `history` request. */
@@ -236,6 +239,7 @@ export type ClientAction =
   | { type: 'prompt_cancel'; id: string }
   | { type: 'cancel'; operation_id: string | null }
   | { type: 'history'; before: number }
+  | { type: 'visibility'; active: boolean }
 
 export type DirEntry = {
   name: string

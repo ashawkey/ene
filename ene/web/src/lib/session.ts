@@ -560,7 +560,9 @@ export function reduce(view: SessionView, message: ServerEvent): [SessionView, S
     return [message.ok === false ? { ...view, operationId: null } : view, []]
   }
   if (message.type === 'prompt_ack') {
-    return [view, message.ok === false ? [{ kind: 'error', text: 'The answer could not be delivered.' }] : []]
+    if (message.ok !== false) return [view, []]
+    const text = message.error || (view.prompt ? 'The answer could not be delivered.' : 'This question was already answered.')
+    return [view, [{ kind: 'error', text }]]
   }
 
   const seq = typeof message.seq === 'number' ? message.seq : 0

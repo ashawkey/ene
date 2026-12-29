@@ -91,7 +91,8 @@ INHERITED_TERMINAL_NAMES = {
 }
 ALTERNATE_SCREEN_MODES = (47, 1047, 1049)
 
-# A subscriber receives ("data", bytes) and finally ("exit", exit_code).
+# A subscriber receives ("data", bytes), ("size", (cols, rows)), and finally
+# ("exit", exit_code).
 Subscriber = Callable[[str, object], None]
 
 
@@ -176,6 +177,11 @@ class Terminal:
         # Tracked modes in effect where the retained scrollback starts.
         self._base_modes: dict[int, bool] = {}
         self._subscribers: set[Subscriber] = set()
+        # Reported viewport sizes of visible subscribers; when non-empty, the
+        # PTY takes the smallest (cols, rows) among them so every visible viewer
+        # stays aligned without fighting over SIGWINCH.
+        self._viewer_sizes: dict[Subscriber, tuple[int, int]] = {}
+        self._nudge_count = 0
         self._lock = threading.Lock()
         # Guards the master fd for writers: input, resizes, and the final close.
         self._write_lock = threading.Lock()
@@ -253,6 +259,81 @@ class Terminal:
     def unsubscribe(self, callback: Subscriber) -> None:
         with self._lock:
             self._subscribers.discard(callback)
+            had_size = self._viewer_sizes.pop(callback, None) is not None
+            subscribers = self._apply_negotiated_locked() if had_size else None
+            size = (self.cols, self.rows)
+        if subscribers:
+            self._notify_size(subscribers, size)
+
+    def set_viewer_size(
+        self, callback: Subscriber, size: tuple[int, int] | None
+    ) -> None:
+        """Record a visible subscriber's viewport size, or ``None`` when hidden.
+
+        The PTY follows the smallest ``(cols, rows)`` across all visible
+        subscribers that have reported a size, so multiple devices viewing the
+        same shell do not fight over ``resize``.
+        """
+        with self._lock:
+            if callback not in self._subscribers:
+                return
+            if size is None:
+                if callback not in self._viewer_sizes:
+                    return
+                del self._viewer_sizes[callback]
+            else:
+                if self._viewer_sizes.get(callback) == size:
+                    return
+                self._viewer_sizes[callback] = size
+            subscribers = self._apply_negotiated_locked()
+            applied = (self.cols, self.rows)
+        if subscribers:
+            self._notify_size(subscribers, applied)
+
+    def _negotiated_size_locked(self) -> tuple[int, int] | None:
+        """Smallest (cols, rows) across visible viewers; hold ``self._lock``."""
+        if not self._viewer_sizes:
+            return None
+        cols = min(c for c, _ in self._viewer_sizes.values())
+        rows = min(r for _, r in self._viewer_sizes.values())
+        return cols, rows
+
+    def _apply_negotiated_locked(self) -> list[Subscriber] | None:
+        """Apply the negotiated size if it changed; hold ``self._lock``."""
+        target = self._negotiated_size_locked()
+        if target is None:
+            return None
+        return self._apply_size_locked(target[0], target[1])
+
+    def _apply_size_locked(self, cols: int, rows: int) -> list[Subscriber] | None:
+        """Update PTY dimensions under ``self._lock`` and return subscribers to
+        notify outside the lock, or ``None`` when unchanged."""
+        if not self.alive or (cols, rows) == (self.cols, self.rows):
+            return None
+        self.cols, self.rows = cols, rows
+        with self._write_lock:
+            if not self._fd_closed:
+                try:
+                    _set_size(self.master, cols, rows)  # the kernel signals SIGWINCH
+                except OSError:
+                    pass
+        return list(self._subscribers)
+
+    def _notify_size(
+        self, subscribers: list[Subscriber], size: tuple[int, int]
+    ) -> None:
+        for callback in subscribers:
+            try:
+                callback("size", size)
+            except Exception:
+                self.unsubscribe(callback)
+
+    def _apply_size(self, cols: int, rows: int) -> None:
+        with self._lock:
+            subscribers = self._apply_size_locked(cols, rows)
+            size = (self.cols, self.rows)
+        if subscribers:
+            self._notify_size(subscribers, size)
 
     # -- input ---------------------------------------------------------------
 
@@ -313,16 +394,7 @@ class Terminal:
                 return False
 
     def resize(self, cols: int, rows: int) -> None:
-        if not self.alive or (cols, rows) == (self.cols, self.rows):
-            return
-        self.cols, self.rows = cols, rows
-        with self._write_lock:
-            if self._fd_closed:
-                return
-            try:
-                _set_size(self.master, cols, rows)  # the kernel signals SIGWINCH
-            except OSError:
-                pass
+        self._apply_size(cols, rows)
 
     def nudge(self, shifted: bool) -> None:
         """Shift the pty a row off its size, or (``shifted=False``) restore it.
@@ -330,19 +402,32 @@ class Terminal:
         A full-screen program repaints itself on the resulting SIGWINCH, which
         repairs what a partial scrollback replay could not draw. The recorded
         size never changes, so a real resize in between is never undone.
+        Concurrent nudges are ref-counted so overlapping reconnects restore the
+        true size once the last nudge finishes.
         """
         if not self.alive:
             return
-        rows = self.rows
-        if shifted:
-            rows = rows - 1 if rows > MIN_SIZE else rows + 1
-        with self._write_lock:
-            if self._fd_closed:
-                return
-            try:
-                _set_size(self.master, self.cols, rows)
-            except OSError:
-                pass
+        with self._lock:
+            if shifted:
+                self._nudge_count += 1
+                if self._nudge_count > 1:
+                    return
+                cols = self.cols
+                rows = self.rows - 1 if self.rows > MIN_SIZE else self.rows + 1
+            else:
+                if self._nudge_count <= 0:
+                    return
+                self._nudge_count -= 1
+                if self._nudge_count > 0:
+                    return
+                cols, rows = self.cols, self.rows
+            with self._write_lock:
+                if self._fd_closed:
+                    return
+                try:
+                    _set_size(self.master, cols, rows)
+                except OSError:
+                    pass
 
     def close(self) -> None:
         """Hang up the shell's process group; the reader escalates to SIGKILL."""
@@ -439,6 +524,8 @@ class Terminal:
             self._done.set()
             subscribers = list(self._subscribers)
             self._subscribers.clear()
+            self._viewer_sizes.clear()
+            self._nudge_count = 0
         for callback in subscribers:
             try:
                 callback("exit", code)

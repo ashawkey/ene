@@ -260,6 +260,27 @@ describe('session search', () => {
     expect(document.querySelector('.session-tasks')).toHaveAttribute('data-tip', 'Background processes')
     expect(screen.getByRole('img', { name: 'Starred' })).toBeInTheDocument()
   })
+
+  it('shows viewer count and requires confirmation to detach a shared session', () => {
+    const props = renderSidebar([
+      { ...session('solo', 'web'), viewers: 1 },
+      { ...session('shared', 'web'), viewers: 2 },
+    ])
+    expect(row('solo').querySelector('.session-viewers')).toBeNull()
+    expect(row('shared').querySelector('.session-viewers')?.textContent).toBe('2')
+
+    // Solo session detaches on first click.
+    fireEvent.click(row('solo').querySelector('button[aria-label="Detach (keeps running)"]')!)
+    expect(props.onDetach).toHaveBeenCalledExactlyOnceWith('solo')
+
+    // Shared session arms on first click and detaches on second.
+    const sharedDetach = () => row('shared').querySelector('button[aria-label*="detach" i]')!
+    fireEvent.click(sharedDetach())
+    expect(props.onDetach).toHaveBeenCalledTimes(1)
+    expect(sharedDetach()).toHaveAttribute('aria-label', 'Click again to detach (2 viewing)')
+    fireEvent.click(sharedDetach())
+    expect(props.onDetach).toHaveBeenLastCalledWith('shared')
+  })
 })
 
 describe('starred sessions', () => {

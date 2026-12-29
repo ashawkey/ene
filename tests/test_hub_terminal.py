@@ -39,11 +39,14 @@ def wait_until(predicate, timeout=5):
 class Collector:
     def __init__(self):
         self.data = bytearray()
+        self.sizes = []
         self.exit = None
 
     def __call__(self, kind, payload):
         if kind == "data":
             self.data += payload
+        elif kind == "size":
+            self.sizes.append(payload)
         else:
             self.exit = payload
 
@@ -465,3 +468,105 @@ def test_unsupported_platform_is_reported(tmp_path, monkeypatch):
 def test_shell_falls_back_when_shell_env_is_unusable(monkeypatch):
     monkeypatch.setenv("SHELL", "relative-shell")
     assert os.path.isabs(terminal_module._shell())
+
+
+def test_nudge_refcounts_concurrent_reconnects(tmp_path):
+    manager = TerminalManager()
+    terminal = manager.create("s1", str(tmp_path), 80, 24)
+    try:
+        out = Collector()
+        terminal.subscribe(out)
+        terminal.nudge(True)
+        terminal.nudge(True)
+        # First restore leaves the terminal shifted until the second finishes.
+        terminal.nudge(False)
+        terminal.write(b"stty size; echo mid\n")
+        assert wait_until(lambda: b"mid\r\n" in out.data)
+        assert b"23 80" in out.data
+        terminal.nudge(False)
+        terminal.write(b"stty size; echo done\n")
+        assert wait_until(lambda: b"done\r\n" in out.data)
+        assert b"24 80" in out.data.split(b"mid\r\n", 1)[1]
+    finally:
+        manager.close_all(timeout=5)
+
+
+def test_terminal_negotiates_smallest_size_across_visible_viewers(tmp_path):
+    manager = TerminalManager()
+    terminal = manager.create("s1", str(tmp_path), 80, 24)
+    try:
+        desktop = Collector()
+        mobile = Collector()
+        terminal.subscribe(desktop)
+        terminal.subscribe(mobile)
+
+        terminal.set_viewer_size(desktop, (140, 40))
+        assert (terminal.cols, terminal.rows) == (140, 40)
+        assert desktop.sizes[-1] == (140, 40)
+
+        # Second smaller viewer shrinks the PTY to the smallest dimensions.
+        terminal.set_viewer_size(mobile, (60, 20))
+        assert (terminal.cols, terminal.rows) == (60, 20)
+        assert desktop.sizes[-1] == (60, 20)
+        assert mobile.sizes[-1] == (60, 20)
+
+        # Widening desktop while mobile is still viewing does not fight over size.
+        terminal.set_viewer_size(desktop, (160, 45))
+        assert (terminal.cols, terminal.rows) == (60, 20)
+
+        # Hiding mobile immediately restores desktop's full size.
+        terminal.set_viewer_size(mobile, None)
+        assert (terminal.cols, terminal.rows) == (160, 45)
+        assert desktop.sizes[-1] == (160, 45)
+
+        # Showing mobile again and then disconnecting restores desktop's size.
+        terminal.set_viewer_size(mobile, (70, 25))
+        assert (terminal.cols, terminal.rows) == (70, 25)
+        terminal.unsubscribe(mobile)
+        assert (terminal.cols, terminal.rows) == (160, 45)
+    finally:
+        manager.close_all(timeout=5)
+
+
+def test_terminal_websocket_shares_negotiated_size_and_respects_hidden(tmp_path):
+    def receive_size(sock, target, limit=100):
+        for _ in range(limit):
+            message = sock.receive()
+            if message.get("text"):
+                parsed = json.loads(message["text"])
+                if parsed.get("type") == "size" and (parsed["cols"], parsed["rows"]) == target:
+                    return parsed
+        raise AssertionError(f"size {target!r} not received")
+
+    hub = make_hub(tmp_path)
+    try:
+        with TestClient(hub.app) as client:
+            headers = {"x-csrf-token": login(client)}
+            created = client.post(
+                "/api/sessions/s1/terminals", json={"cols": 90, "rows": 24}, headers=headers
+            ).json()["terminal"]
+            url = f"/api/sessions/s1/terminals/{created['id']}/ws"
+            with (
+                client.websocket_connect(url, headers=ORIGIN) as desktop,
+                client.websocket_connect(url, headers=ORIGIN) as mobile,
+            ):
+                receive_size(desktop, (90, 24))
+                receive_size(mobile, (90, 24))
+
+                desktop.send_json({"type": "resize", "cols": 130, "rows": 40})
+                receive_size(desktop, (130, 40))
+                receive_size(mobile, (130, 40))
+
+                mobile.send_json({"type": "resize", "cols": 60, "rows": 20})
+                receive_size(mobile, (60, 20))
+                receive_size(desktop, (60, 20))
+
+                # Desktop reporting a larger size gets reminded of the active shared size.
+                desktop.send_json({"type": "resize", "cols": 140, "rows": 42})
+                receive_size(desktop, (60, 20))
+
+                # Once mobile hides, desktop expands automatically.
+                mobile.send_json({"type": "hidden"})
+                receive_size(desktop, (140, 42))
+    finally:
+        hub.terminals.close_all(timeout=5)

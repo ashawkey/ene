@@ -750,6 +750,7 @@ def test_rejected_submission_is_reported_to_every_browser():
         assert forwarded is True
         published = [event.type for event in session.events.snapshot()]
         assert "submission_rejected" in published
+        assert "warning" not in published
         rejection = next(
             event for event in session.events.snapshot()
             if event.type == "submission_rejected"
@@ -2825,3 +2826,71 @@ def test_websocket_submit_clear_reports_error_and_keeps_session(monkeypatch, tmp
             assert "startup timed out" in err["data"]["text"]
     assert hub.get_session("s1") is not None
     assert "s1" not in hub._clearing
+
+
+def test_session_tracks_active_viewers_across_browsers(monkeypatch):
+    hub = make_hub()
+    add_session(hub, "s1")
+    monkeypatch.setattr(hub, "_start_poller", lambda: None)
+    origin = {"origin": "http://testserver"}
+
+    def viewers_from(control):
+        frame = receive_type(control, "sessions")
+        return next(item["viewers"] for item in frame["sessions"] if item["id"] == "s1")
+
+    with TestClient(hub.app) as client:
+        login(client)
+        with client.websocket_connect("/api/ws", headers=origin) as control:
+            assert viewers_from(control) == 0
+            with client.websocket_connect("/api/ws?session=s1&active=1", headers=origin) as first:
+                state1 = receive_type(first, "state")
+                assert state1["viewers"] == 1
+                assert viewers_from(control) == 1
+                with client.websocket_connect("/api/ws?session=s1&active=0", headers=origin) as second:
+                    state2 = receive_type(second, "state")
+                    assert state2["viewers"] == 1
+                    second.send_json({"type": "visibility", "active": True})
+                    assert viewers_from(control) == 2
+                    second.send_json({"type": "visibility", "active": False})
+                    assert viewers_from(control) == 1
+            assert viewers_from(control) == 0
+
+
+def test_concurrent_prompt_response_acknowledges_only_the_winner(monkeypatch):
+    worker = FakeWorker()
+    hub = make_hub()
+    hub._records = [worker.record]
+    monkeypatch.setattr(hub, "_start_poller", lambda: None)
+    answers = []
+    asker = threading.Thread(
+        target=lambda: answers.append(
+            worker.worker.prompts.ask("select", "Proceed?", choices=["yes", "no"])
+        ),
+        daemon=True,
+    )
+    try:
+        hub.attach_session("runtime-1")
+        asker.start()
+        assert wait_until(lambda: worker.worker.prompts.active is not None)
+        prompt_id = worker.worker.prompts.active.id
+
+        with TestClient(hub.app) as client:
+            login(client)
+            origin = {"origin": "http://testserver"}
+            with (
+                client.websocket_connect("/api/ws?session=runtime-1", headers=origin) as first,
+                client.websocket_connect("/api/ws?session=runtime-1", headers=origin) as second,
+            ):
+                receive_type(first, "state")
+                receive_type(second, "state")
+                first.send_json({"type": "prompt_response", "id": prompt_id, "answer": "yes"})
+                assert receive_type(first, "prompt_ack")["ok"] is True
+                second.send_json({"type": "prompt_response", "id": prompt_id, "answer": "no"})
+                loser_ack = receive_type(second, "prompt_ack")
+                assert loser_ack["ok"] is False
+                assert "already answered" in loser_ack["error"]
+        asker.join(timeout=5)
+        assert answers == ["yes"]
+    finally:
+        hub.stop()
+        worker.close()

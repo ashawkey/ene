@@ -23,6 +23,23 @@ const RESIZE_DEBOUNCE = 120
 const dragging = () => document.documentElement.classList.contains('resizing')
 
 /**
+ * Resize xterm to *cols* × *rows*, clipping instead of re-wrapping narrowed
+ * lines while a program other than the shell owns the main screen.
+ */
+export function applyTerminalSize(term: XTerm, cols: number, rows: number, programRunning: boolean) {
+  if (!(cols > 0) || !(rows > 0)) return
+  if (term.cols === cols && term.rows === rows) return
+  const clip = programRunning && cols < term.cols && term.buffer.active.type === 'normal'
+  // windowsMode is xterm's switch for resizing without reflow.
+  if (clip) term.options.windowsMode = true
+  try {
+    term.resize(cols, rows)
+  } finally {
+    if (clip) term.options.windowsMode = false
+  }
+}
+
+/**
  * Fit the terminal to its host. Narrowing normally re-wraps every line, which
  * a shell prompt redraws over correctly. A program that repaints its own
  * region (a prompt with a toolbar, a TUI) erases by its old row count instead,
@@ -107,12 +124,15 @@ function TerminalView({
   onExit: () => void
 }) {
   const host = useRef<HTMLDivElement>(null)
-  // Set while mounted: refit to the (possibly changed) panel size and focus.
+  // Set while mounted: refit to the (possibly changed) panel size and focus,
+  // or release this viewer's size constraint when hidden.
   const show = useRef<(() => void) | null>(null)
+  const hide = useRef<(() => void) | null>(null)
   const activeRef = useRef(active)
   activeRef.current = active
   const [status, setStatus] = useState<TerminalLinkStatus>('connecting')
   const [exitCode, setExitCode] = useState<number | null | undefined>(terminal.alive ? undefined : terminal.exit_code)
+  const [syncedSize, setSyncedSize] = useState<{ cols: number; rows: number } | null>(null)
   const exitRef = useRef(onExit)
   exitRef.current = onExit
 
@@ -148,6 +168,16 @@ function TerminalView({
       // keep the DOM renderer
     }
     let programRunning = false
+    let disposed = false
+    let negotiated: { cols: number; rows: number } | null = null
+    let proposed: { cols: number; rows: number } | null = null
+    const updateSyncedHint = () => {
+      if (negotiated && proposed && (negotiated.cols < proposed.cols || negotiated.rows < proposed.rows)) {
+        setSyncedSize({ cols: negotiated.cols, rows: negotiated.rows })
+      } else {
+        setSyncedSize(null)
+      }
+    }
     // While a connection's scrollback replays, xterm re-answers the terminal
     // queries in it (cursor position, device attributes) and re-runs its
     // clipboard writes. Those answers would reach the shell as typed input,
@@ -177,29 +207,76 @@ function TerminalView({
       onForeground: (busy) => {
         programRunning = busy
       },
-      onStatus: setStatus,
+      onSize: (cols, rows) => {
+        negotiated = { cols, rows }
+        try {
+          applyTerminalSize(term, cols, rows, programRunning)
+        } catch {
+          // ignore resize errors on a disposing terminal
+        }
+        updateSyncedHint()
+      },
+      onStatus: (nextStatus) => {
+        setStatus(nextStatus)
+        if (nextStatus !== 'open') setSyncedSize(null)
+      },
     })
     let timer = 0
     const scheduleRefit = () => {
+      if (disposed) return
       window.clearTimeout(timer)
       timer = window.setTimeout(refit, RESIZE_DEBOUNCE)
     }
     const refit = () => {
-      if (!element.offsetParent) return // hidden: keep the last size
+      if (disposed) return
+      if (!activeRef.current || document.visibilityState === 'hidden' || !element.offsetParent) {
+        socket.hide()
+        return
+      }
       if (dragging()) {
         scheduleRefit()
         return
       }
+      let size: { cols: number; rows: number } | undefined
       try {
-        fitTerminal(term, fit, programRunning)
+        size = fit.proposeDimensions()
       } catch {
         return
       }
-      socket.resize(term.cols, term.rows)
+      if (!size || !(size.cols > 0) || !(size.rows > 0)) return
+      proposed = { cols: size.cols, rows: size.rows }
+      socket.resize(size.cols, size.rows)
+      // Align locally without expanding past a smaller peer's negotiated size;
+      // the hub's authoritative `size` frame expands us (and updates the
+      // shared-size badge) once it confirms the new negotiated size.
+      try {
+        if (negotiated === null) {
+          fitTerminal(term, fit, programRunning)
+        } else {
+          const cols = Math.min(size.cols, negotiated.cols)
+          const rows = Math.min(size.rows, negotiated.rows)
+          if (cols < term.cols || rows < term.rows) {
+            applyTerminalSize(term, cols, rows, programRunning)
+          }
+          if (negotiated.cols >= size.cols && negotiated.rows >= size.rows) {
+            setSyncedSize(null)
+          }
+        }
+      } catch {
+        return
+      }
     }
     const observer = new ResizeObserver(scheduleRefit)
     observer.observe(element)
     refit()
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        socket.hide()
+      } else if (activeRef.current) {
+        refit()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibility)
     // Glyph metrics can change once the monospace font finishes loading.
     document.fonts?.ready.then(scheduleRefit).catch(() => {})
     term.attachCustomKeyEventHandler((event) => {
@@ -229,10 +306,16 @@ function TerminalView({
       refit()
       term.focus()
     }
+    hide.current = () => {
+      socket.hide()
+    }
     if (activeRef.current) term.focus()
     return () => {
+      disposed = true
       show.current = null
+      hide.current = null
       window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
       observer.disconnect()
       stopTheme()
       data.dispose()
@@ -245,11 +328,20 @@ function TerminalView({
 
   useEffect(() => {
     if (active) show.current?.()
+    else hide.current?.()
   }, [active])
 
   return (
     <div className="term-view" hidden={!active} role="tabpanel" aria-label={terminal.title}>
       <div className="term-host" ref={host} />
+      {syncedSize && exitCode === undefined ? (
+        <div
+          className="term-size-hint"
+          data-tip="Matched to a smaller browser viewing this terminal"
+        >
+          {syncedSize.cols}×{syncedSize.rows} · shared
+        </div>
+      ) : null}
       {status === 'reconnecting' && exitCode === undefined ? (
         <div className="term-status"><Spinner size={12} /> Reconnecting…</div>
       ) : null}
@@ -306,9 +398,19 @@ export function TerminalPanel({
 
   useEffect(() => {
     refresh()
-    // Other tabs may open or close terminals; keep the list roughly current.
-    const timer = window.setInterval(refresh, REFRESH_INTERVAL)
-    return () => window.clearInterval(timer)
+    // Other tabs may open or close terminals; keep the list roughly current
+    // while this browser tab is visible.
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'hidden') refresh()
+    }, REFRESH_INTERVAL)
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') refresh()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
   }, [refresh])
 
   const create = (path?: string) => {

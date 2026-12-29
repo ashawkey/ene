@@ -229,4 +229,17 @@ describe('useSession outbox', () => {
     rerender({ visible: true })
     expect(result.current.view.items).toHaveLength(1)
   })
+
+  it('reports active viewing state in the socket URL and on visibility changes', () => {
+    const { rerender } = renderHook(({ visible }) => useSession('s1', () => undefined, visible), {
+      initialProps: { visible: false },
+    })
+    expect(latest().url).toContain('active=0')
+    connect()
+    expect(latest().sent).toEqual([])
+    rerender({ visible: true })
+    expect(latest().sent.at(-1)).toEqual({ type: 'visibility', active: true })
+    rerender({ visible: false })
+    expect(latest().sent.at(-1)).toEqual({ type: 'visibility', active: false })
+  })
 })

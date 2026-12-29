@@ -1,4 +1,4 @@
-import { CaseSensitive, ChevronDown, ChevronUp, Folder, GitBranch, History, PanelLeft, Pencil, PanelRightClose, PanelRightOpen, RefreshCw, Regex, Search, Star, Unlink, WholeWord, X } from 'lucide-react'
+import { CaseSensitive, ChevronDown, ChevronUp, Folder, GitBranch, History, PanelLeft, Pencil, PanelRightClose, PanelRightOpen, RefreshCw, Regex, Search, Star, Unlink, Users, WholeWord, X } from 'lucide-react'
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 
 import { errorMessage, forkChoices, forkSession, gitBranch } from '../lib/api'
@@ -249,6 +249,30 @@ export function SessionPane({
     return `Context ${compactNumber(context.context_tokens)}${limit}`
   }, [view.context])
 
+  const [detachArmed, setDetachArmed] = useState(false)
+  const detachDisarm = useRef(0)
+  useEffect(() => () => window.clearTimeout(detachDisarm.current), [])
+  const viewers = summary.viewers ?? 0
+  useEffect(() => {
+    if (viewers <= 1) setDetachArmed(false)
+  }, [viewers])
+  const handleDetach = useCallback(() => {
+    if (viewers > 1 && !detachArmed) {
+      setDetachArmed(true)
+      window.clearTimeout(detachDisarm.current)
+      detachDisarm.current = window.setTimeout(() => setDetachArmed(false), 3000)
+      const others = viewers - 1
+      toast(
+        `${others === 1 ? 'Another browser is' : `${others} other browsers are`} viewing this session — click Detach again to confirm.`,
+        'info',
+      )
+      return
+    }
+    setDetachArmed(false)
+    window.clearTimeout(detachDisarm.current)
+    onDetach()
+  }, [detachArmed, onDetach, viewers])
+
   const title = sessionTitle(summary)
 
   return (
@@ -286,6 +310,16 @@ export function SessionPane({
                   />
                 </>
               ) : null}
+              {viewers > 1 ? (
+                <span
+                  className="chip chip-viewers"
+                  data-tip={`${viewers} browsers are viewing this session`}
+                  aria-label={`${viewers} viewers`}
+                >
+                  <Users size={12} aria-hidden="true" />
+                  <span>{viewers}</span>
+                </span>
+              ) : null}
             </div>
           </div>
           <span className="grow" />
@@ -311,7 +345,14 @@ export function SessionPane({
                 onClick={onToggleStar}
               />
             ) : null}
-            <IconButton icon={Unlink} label="Detach (keeps running)" busy={detaching} onClick={onDetach} />
+            <IconButton
+              icon={Unlink}
+              tone={detachArmed ? 'danger' : undefined}
+              active={detachArmed}
+              label={detachArmed ? `Click again to detach (${viewers} viewing)` : 'Detach (keeps running)'}
+              busy={detaching}
+              onClick={handleDetach}
+            />
             <LinkDot status={session.status} />
           </div>
         </header>

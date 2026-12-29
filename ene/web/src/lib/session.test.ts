@@ -479,4 +479,12 @@ describe('context status', () => {
       },
     })
   })
+
+  it('explains when a prompt answer arrives after another viewer answered', () => {
+    const { signals } = run([
+      state({ prompt: null }),
+      { type: 'prompt_ack', ok: false },
+    ])
+    expect(signals).toContainEqual({ kind: 'error', text: 'This question was already answered.' })
+  })
 })

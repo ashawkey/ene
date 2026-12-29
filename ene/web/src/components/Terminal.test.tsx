@@ -17,17 +17,21 @@ const xterm = vi.hoisted(() => ({
   instances: [] as Array<{
     emit: (data: string) => void
     osc: (payload: string) => void
+    resized: Array<[number, number]>
   }>,
+  proposed: { cols: 120, rows: 40 },
 }))
 
 vi.mock('@xterm/xterm', () => ({
   Terminal: class {
     cols = 80
     rows = 24
+    buffer = { active: { type: 'normal' } }
     options = {}
     unicode = { activeVersion: '6' }
     private dataHandler = (_data: string) => {}
     private oscHandler = (_payload: string) => true
+    private resized: Array<[number, number]> = []
     parser = {
       registerOscHandler: (_id: number, handler: (payload: string) => boolean) => {
         this.oscHandler = handler
@@ -35,11 +39,20 @@ vi.mock('@xterm/xterm', () => ({
       },
     }
     constructor() {
-      xterm.instances.push({ emit: (data) => this.dataHandler(data), osc: (payload) => this.oscHandler(payload) })
+      xterm.instances.push({
+        emit: (data) => this.dataHandler(data),
+        osc: (payload) => this.oscHandler(payload),
+        resized: this.resized,
+      })
     }
     loadAddon() {}
     open() {}
     write(_data: unknown, callback?: () => void) { callback?.() }
+    resize(cols: number, rows: number) {
+      this.cols = cols
+      this.rows = rows
+      this.resized.push([cols, rows])
+    }
     reset() {}
     focus() {}
     dispose() {}
@@ -51,13 +64,18 @@ vi.mock('@xterm/xterm', () => ({
     attachCustomKeyEventHandler() {}
   },
 }))
-vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { fit() {} } }))
+vi.mock('@xterm/addon-fit', () => ({
+  FitAddon: class {
+    proposeDimensions() { return xterm.proposed }
+    fit() {}
+  },
+}))
 vi.mock('@xterm/addon-unicode11', () => ({ Unicode11Addon: class {} }))
 vi.mock('@xterm/addon-web-links', () => ({ WebLinksAddon: class {} }))
 vi.mock('@xterm/addon-webgl', () => ({ WebglAddon: class { onContextLoss() {} dispose() {} } }))
 vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
 
-import { fitTerminal, TerminalPanel } from './Terminal'
+import { applyTerminalSize, fitTerminal, TerminalPanel } from './Terminal'
 
 const info = (id: string, extra = {}) => ({ id, title: `Terminal ${id}`, shell: 'bash', alive: true, exit_code: null, created: 0, ...extra })
 
@@ -169,6 +187,43 @@ describe('terminal panel', () => {
     expect(screen.getByRole('button', { name: /Restart/ })).toBeEnabled()
   })
 
+  it('aligns xterm to a smaller negotiated size, shows a shared hint, and hides when switched away', async () => {
+    const sockets: Array<{ sent: unknown[]; onopen?: () => void; onmessage?: (event: { data: unknown }) => void; readyState: number }> = []
+    vi.stubGlobal('WebSocket', Object.assign(class {
+      sent: unknown[] = []
+      readyState = 0
+      constructor() { sockets.push(this as never) }
+      close() {}
+      send(data: unknown) { this.sent.push(data) }
+    }, { OPEN: 1 }))
+    // jsdom leaves offsetParent null unless defined; make visible hosts non-null.
+    Object.defineProperty(HTMLElement.prototype, 'offsetParent', {
+      configurable: true,
+      get() { return this.closest('[hidden]') ? null : document.body },
+    })
+    api.listTerminals.mockResolvedValue({ supported: true, terminals: [info('1'), info('2')] })
+    render(<TerminalPanel sessionId="s1" connected />)
+    await screen.findByRole('tab', { name: 'Terminal 2' })
+    const second = sockets[1]
+    const secondTerm = xterm.instances[1]
+    act(() => {
+      second.readyState = 1
+      second.onopen?.()
+    })
+    expect(second.sent).toContain(JSON.stringify({ type: 'resize', cols: 120, rows: 40 }))
+    act(() => second.onmessage?.({ data: JSON.stringify({ type: 'size', cols: 60, rows: 20 }) }))
+    expect(secondTerm.resized.at(-1)).toEqual([60, 20])
+    expect(screen.getByText('60×20 · shared')).toBeInTheDocument()
+
+    act(() => second.onmessage?.({ data: JSON.stringify({ type: 'size', cols: 120, rows: 40 }) }))
+    expect(secondTerm.resized.at(-1)).toEqual([120, 40])
+    expect(screen.queryByText('60×20 · shared')).toBeNull()
+
+    await act(async () => fireEvent.click(screen.getByRole('tab', { name: 'Terminal 1' })))
+    expect(second.sent.at(-1)).toBe(JSON.stringify({ type: 'hidden' }))
+    delete (HTMLElement.prototype as { offsetParent?: unknown }).offsetParent
+  })
+
   it('explains an unsupported hub', async () => {
     api.listTerminals.mockResolvedValue({ supported: false, terminals: [] })
     render(<TerminalPanel sessionId="s1" connected />)
@@ -201,5 +256,19 @@ describe('fitting the terminal', () => {
       run(s, running)
       expect(s.modes).toEqual([undefined])
     }
+  })
+
+  it('clips negotiated resizes while a program owns the main screen', () => {
+    const modes: Array<boolean | undefined> = []
+    const term = {
+      cols: 120,
+      rows: 40,
+      buffer: { active: { type: 'normal' } },
+      options: {} as { windowsMode?: boolean },
+      resize: () => modes.push(term.options.windowsMode),
+    }
+    applyTerminalSize(term as never, 60, 20, true)
+    expect(modes).toEqual([true])
+    expect(term.options.windowsMode).toBe(false)
   })
 })

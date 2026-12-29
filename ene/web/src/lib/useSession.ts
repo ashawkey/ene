@@ -142,6 +142,11 @@ export function useSession(sessionId: string, onGone: () => void, visible = true
   // catches up in one render when shown again.
   const visibleRef = useRef(visible)
   visibleRef.current = visible
+  const isViewing = useCallback(
+    () => visibleRef.current && (typeof document === 'undefined' || document.visibilityState !== 'hidden'),
+    [],
+  )
+  const reportedViewing = useRef<boolean | null>(null)
   const commit = useCallback(() => {
     if (frame.current !== null) {
       cancelAnimationFrame(frame.current)
@@ -197,7 +202,13 @@ export function useSession(sessionId: string, onGone: () => void, visible = true
   const socket = useSocket({
     url: () => {
       const protocol = location.protocol === 'https:' ? 'wss' : 'ws'
-      const query = new URLSearchParams({ session: sessionId, after: String(viewRef.current.lastSeq) })
+      const viewing = isViewing()
+      reportedViewing.current = viewing
+      const query = new URLSearchParams({
+        session: sessionId,
+        after: String(viewRef.current.lastSeq),
+        active: viewing ? '1' : '0',
+      })
       return `${protocol}://${location.host}/api/ws?${query}`
     },
     onMessage,
@@ -210,6 +221,25 @@ export function useSession(sessionId: string, onGone: () => void, visible = true
   socketRef.current = socket
 
   const send: (action: ClientAction) => boolean = socket.send
+
+  const syncViewing = useCallback(() => {
+    const next = isViewing()
+    if (reportedViewing.current === next) return
+    if (socketRef.current?.status !== 'open') return
+    if (send({ type: 'visibility', active: next })) {
+      reportedViewing.current = next
+    }
+  }, [isViewing, send])
+
+  useEffect(() => {
+    syncViewing()
+  }, [visible, socket.status, syncViewing])
+
+  useEffect(() => {
+    const onVisibility = () => syncViewing()
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => document.removeEventListener('visibilitychange', onVisibility)
+  }, [syncViewing])
 
   /** Whether *action* is too large for the hub; says so when it is. */
   const oversized = useCallback((action: ClientAction, what: string) => {

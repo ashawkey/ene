@@ -87,8 +87,9 @@ CSRF_MISMATCH = (
 )
 # Concurrent browser websockets. Each open browser page holds one control
 # socket plus one socket per attached session (all kept open so tab switching
-# is instant), so this must comfortably exceed (sessions + 1) * pages.
-MAX_CLIENTS = 128
+# is instant), so this must comfortably exceed (sessions + 1) * pages across
+# multiple devices.
+MAX_CLIENTS = 512
 LOGIN_RATE_WINDOW = 60          # seconds
 LOGIN_RATE_LIMIT = 8            # attempts per window per IP
 EVENT_WAIT_TIMEOUT = 1.0        # fallback re-check interval for browser readers
@@ -418,11 +419,33 @@ class RemoteSession:
         # action key -> future resolving to the forwarded verdict (see
         # Hub._deduplicated_forward). Lives on the event loop only.
         self.actions: OrderedDict[str, asyncio.Future] = OrderedDict()
+        # Browser sockets currently viewing this session (active pane, visible
+        # tab). Guarded by _viewers_lock so summary() can read it safely from
+        # any thread.
+        self._active_viewers: set[object] = set()
+        self._viewers_lock = threading.Lock()
         # Async wakeup for browser readers. Events are published on the event
         # loop (via ingest), so browsers wait on this instead of parking a
         # thread-pool worker per open session.
         self._notify = asyncio.Event()
         self._loop: asyncio.AbstractEventLoop | None = None
+
+    def set_viewer(self, token: object, active: bool) -> bool:
+        """Mark *token* as actively viewing this session (or not); return True
+        when the viewer count changed."""
+        with self._viewers_lock:
+            before = len(self._active_viewers)
+            if active:
+                self._active_viewers.add(token)
+            else:
+                self._active_viewers.discard(token)
+            changed = len(self._active_viewers) != before
+        return changed
+
+    @property
+    def viewers(self) -> int:
+        with self._viewers_lock:
+            return len(self._active_viewers)
 
     def reset(self) -> None:
         """Start a fresh event stream (new stream_id) on (re)attach."""
@@ -658,6 +681,7 @@ class RemoteSession:
             ),
             "watchers": self.watchers,
             "background": self.background,
+            "viewers": self.viewers,
         }
 
 
@@ -726,6 +750,9 @@ class Hub:
         self._attachments: dict[str, set[tuple[str, str]]] = {}
         self._attachment_lock = threading.Lock()
         self._active_uploads = 0
+        # Rejection reasons for in-flight prompt_response / prompt_cancel frames
+        # (keyed by payload id on the event loop) so prompt_ack carries them.
+        self._prompt_errors: dict[int, str] = {}
 
         self._thread: threading.Thread | None = None
         self._server = None
@@ -1309,7 +1336,6 @@ class Hub:
                 "type": "submission_rejected",
                 "data": {"action_id": action_id, "error": error},
             })
-            session.ingest({"type": "warning", "data": {"text": error}})
             return True
 
         session.ingest({
@@ -2951,101 +2977,134 @@ class Hub:
                 "info": s.info,
                 "rounds": s.rounds,
                 "active_round": s.active_round,
+                "viewers": s.viewers,
             }
 
-        stream = session.events.stream_id
-        seq, history = replay_point(session, seq)
-        await websocket.send_json(state_frame(session, seq, history))
+        viewer_token = object()
+        viewing = websocket.query_params.get("active") == "1"
 
-        async def send_events():
-            nonlocal seq, stream
-            while True:
-                current = self.get_session(session_id)
-                if current is None:
-                    await websocket.close(code=4404)
-                    return
-                # The event stream is replaced on agent reconnect (new
-                # stream_id, seq reset to 0). Re-issue state and restart from
-                # the head so the client rebuilds this session's timeline.
-                if current.events.stream_id != stream:
-                    stream = current.events.stream_id
-                    seq, history = replay_point(current, 0)
-                    await websocket.send_json(state_frame(current, seq, history))
-                pending = await current.wait_events(seq, EVENT_WAIT_TIMEOUT)
-                if current.events.has_replay_gap(seq):
-                    # This browser fell so far behind that events it never got
-                    # were evicted; streaming on would silently skip them.
-                    # Restart its timeline at the newest page instead.
-                    seq, history = replay_point(current, seq)
-                    await websocket.send_json(
-                        state_frame(current, seq, history, resync=True)
-                    )
-                    continue
-                for event in pending:
-                    require_login()
-                    await websocket.send_json(event.to_dict())
-                    seq = event.seq
+        try:
+            if viewing and session.set_viewer(viewer_token, True):
+                self._notify_control()
 
-        async def receive_actions():
-            while True:
-                try:
-                    payload = await self._receive_json(websocket)
-                except WebSocketDisconnect:
-                    return
-                except json.JSONDecodeError:
-                    require_login()
-                    await websocket.send_json({
-                        "type": "rejected", "error": "Invalid JSON message."
-                    })
-                    continue
-                require_login()
-                if not isinstance(payload, dict):
-                    continue
-                action = payload.get("type")
-                if action == "ping":
-                    await websocket.send_json({"type": "pong"})
-                    continue
-                if action == "history":
+            stream = session.events.stream_id
+            seq, history = replay_point(session, seq)
+            await websocket.send_json(state_frame(session, seq, history))
+
+            async def send_events():
+                nonlocal seq, stream
+                while True:
                     current = self.get_session(session_id)
-                    if current is not None:
+                    if current is None:
+                        await websocket.close(code=4404)
+                        return
+                    # The event stream is replaced on agent reconnect (new
+                    # stream_id, seq reset to 0). Re-issue state and restart from
+                    # the head so the client rebuilds this session's timeline.
+                    if current.events.stream_id != stream:
+                        stream = current.events.stream_id
+                        seq, history = replay_point(current, 0)
+                        await websocket.send_json(state_frame(current, seq, history))
+                    pending = await current.wait_events(seq, EVENT_WAIT_TIMEOUT)
+                    if current.events.has_replay_gap(seq):
+                        # This browser fell so far behind that events it never got
+                        # were evicted; streaming on would silently skip them.
+                        # Restart its timeline at the newest page instead.
+                        seq, history = replay_point(current, seq)
                         await websocket.send_json(
-                            history_frame(current, payload.get("before"))
+                            state_frame(current, seq, history, resync=True)
                         )
-                    continue
-                if action not in {
-                    "submit", "withdraw_pending", "prompt_response",
-                    "prompt_cancel", "cancel",
-                }:
-                    await websocket.send_json({
-                        "type": "rejected", "error": "Unknown action type."
-                    })
-                    continue
-                if action == "prompt_response":
-                    answer = str(payload.get("answer", ""))
-                    if len(answer.encode("utf-8")) > MAX_ANSWER_BYTES:
-                        await websocket.send_json({"type": "prompt_ack", "ok": False})
                         continue
-                ok, duplicate = await self._deduplicated_forward(session_id, payload)
-                if action in {"submit", "withdraw_pending"}:
-                    action_id = payload.get("action_id", "")
-                    if ok:
-                        await websocket.send_json({
-                            "type": "accepted",
-                            "action_id": action_id,
-                            **({"duplicate": True} if duplicate else {}),
-                        })
-                    else:
-                        await websocket.send_json({
-                            "type": "rejected",
-                            "error": "The session is no longer attached.",
-                            "action_id": action_id,
-                        })
-                elif action in {"prompt_response", "prompt_cancel"}:
-                    await websocket.send_json({"type": "prompt_ack", "ok": ok})
-                elif action == "cancel":
-                    await websocket.send_json({"type": "cancel_ack", "ok": ok})
+                    for event in pending:
+                        require_login()
+                        await websocket.send_json(event.to_dict())
+                        seq = event.seq
 
-        await self._race(send_events(), receive_actions())
+            async def receive_actions():
+                nonlocal viewing
+                while True:
+                    try:
+                        payload = await self._receive_json(websocket)
+                    except WebSocketDisconnect:
+                        return
+                    except json.JSONDecodeError:
+                        require_login()
+                        await websocket.send_json({
+                            "type": "rejected", "error": "Invalid JSON message."
+                        })
+                        continue
+                    require_login()
+                    if not isinstance(payload, dict):
+                        continue
+                    action = payload.get("type")
+                    if action == "ping":
+                        await websocket.send_json({"type": "pong"})
+                        continue
+                    if action == "visibility":
+                        now_viewing = payload.get("active") is True
+                        if now_viewing != viewing:
+                            viewing = now_viewing
+                            if self.get_session(session_id) is session and session.set_viewer(
+                                viewer_token, viewing
+                            ):
+                                self._notify_control()
+                        continue
+                    if action == "history":
+                        current = self.get_session(session_id)
+                        if current is not None:
+                            await websocket.send_json(
+                                history_frame(current, payload.get("before"))
+                            )
+                        continue
+                    if action not in {
+                        "submit", "withdraw_pending", "prompt_response",
+                        "prompt_cancel", "cancel",
+                    }:
+                        await websocket.send_json({
+                            "type": "rejected", "error": "Unknown action type."
+                        })
+                        continue
+                    if action == "prompt_response":
+                        answer = str(payload.get("answer", ""))
+                        if len(answer.encode("utf-8")) > MAX_ANSWER_BYTES:
+                            await websocket.send_json({
+                                "type": "prompt_ack",
+                                "ok": False,
+                                "error": "The answer is too large.",
+                            })
+                            continue
+                    try:
+                        ok, duplicate = await self._deduplicated_forward(session_id, payload)
+                        prompt_error = self._prompt_errors.pop(id(payload), "")
+                    finally:
+                        self._prompt_errors.pop(id(payload), None)
+                    if action in {"submit", "withdraw_pending"}:
+                        action_id = payload.get("action_id", "")
+                        if ok:
+                            await websocket.send_json({
+                                "type": "accepted",
+                                "action_id": action_id,
+                                **({"duplicate": True} if duplicate else {}),
+                            })
+                        else:
+                            await websocket.send_json({
+                                "type": "rejected",
+                                "error": "The session is no longer attached.",
+                                "action_id": action_id,
+                            })
+                    elif action in {"prompt_response", "prompt_cancel"}:
+                        await websocket.send_json({
+                            "type": "prompt_ack",
+                            "ok": ok,
+                            **({"error": prompt_error} if not ok and prompt_error else {}),
+                        })
+                    elif action == "cancel":
+                        await websocket.send_json({"type": "cancel_ack", "ok": ok})
+
+            await self._race(send_events(), receive_actions())
+        finally:
+            if session.set_viewer(viewer_token, False):
+                self._notify_control()
 
     # -- browser: terminal stream -------------------------------------------
 
@@ -3057,7 +3116,9 @@ class Hub:
         On connect the retained scrollback is replayed, followed by
         ``{"type": "replayed"}``; if a full-screen program is running, its
         size is briefly shifted so it repaints. Text frames from the browser
-        are ``ping`` / ``resize``; the hub sends ``pong``, ``{"type": "foreground", "busy": ...}`` whenever a program
+        are ``ping`` / ``resize`` / ``hidden``; the hub sends ``pong``,
+        ``{"type": "size", "cols": ..., "rows": ...}`` for the negotiated PTY
+        size, ``{"type": "foreground", "busy": ...}`` whenever a program
         other than the shell takes or returns the terminal (checked as output
         arrives), and, once the shell is gone, ``{"type": "exit", "code": ...}``.
         A viewer that falls too far behind is closed with 1013 and replays on
@@ -3069,7 +3130,7 @@ class Hub:
             return
         loop = asyncio.get_running_loop()
         pending = bytearray()
-        state: dict = {"exit": None, "overflow": False}
+        state: dict = {"exit": None, "overflow": False, "size": None, "force_size": False}
         wake = asyncio.Event()
 
         def push(kind: str, payload: object) -> None:  # on the event loop
@@ -3077,6 +3138,8 @@ class Hub:
                 pending.extend(payload)  # type: ignore[arg-type]
                 if len(pending) > MAX_TERMINAL_BACKLOG:
                     state["overflow"] = True
+            elif kind == "size":
+                state["size"] = payload
             else:
                 state["exit"] = payload
             wake.set()
@@ -3089,12 +3152,19 @@ class Hub:
 
         snapshot, alive = terminal.subscribe(on_output)
         foreground = {"busy": None}
+        reported_size = {"value": None}
 
         async def report_foreground() -> None:
             busy = terminal.foreground_busy()
             if busy != foreground["busy"]:
                 foreground["busy"] = busy
                 await websocket.send_json({"type": "foreground", "busy": busy})
+
+        async def report_size(cols: int, rows: int, *, force: bool = False) -> None:
+            size = (cols, rows)
+            if force or size != reported_size["value"]:
+                reported_size["value"] = size
+                await websocket.send_json({"type": "size", "cols": cols, "rows": rows})
 
         try:
             require_login()
@@ -3105,6 +3175,7 @@ class Hub:
             await websocket.send_json({"type": "replayed"})
             if alive:
                 await report_foreground()
+                await report_size(terminal.cols, terminal.rows)
                 if foreground["busy"] and terminal.alternate_screen():
                     # A replay cut by the scrollback limit leaves a full-screen
                     # program half drawn; a brief size change makes it repaint.
@@ -3131,6 +3202,12 @@ class Hub:
                         pending.clear()
                         await websocket.send_bytes(data)
                         await report_foreground()
+                    if state["size"] is not None:
+                        cols, rows = state["size"]
+                        force = state["force_size"]
+                        state["size"] = None
+                        state["force_size"] = False
+                        await report_size(cols, rows, force=force)
                     if state["exit"] is not None:
                         await websocket.send_json({"type": "exit", "code": state["exit"]})
                         break
@@ -3159,10 +3236,17 @@ class Hub:
                     if action == "ping":
                         await websocket.send_json({"type": "pong"})
                     elif action == "resize":
-                        terminal.resize(
-                            clamp_size(payload.get("cols"), terminal.cols),
-                            clamp_size(payload.get("rows"), terminal.rows),
-                        )
+                        cols = clamp_size(payload.get("cols"), terminal.cols)
+                        rows = clamp_size(payload.get("rows"), terminal.rows)
+                        terminal.set_viewer_size(on_output, (cols, rows))
+                        # Route size reporting through send_output so only one
+                        # task writes size frames, and remind this viewer even
+                        # when a smaller peer kept the PTY size unchanged.
+                        state["size"] = (terminal.cols, terminal.rows)
+                        state["force_size"] = True
+                        wake.set()
+                    elif action == "hidden":
+                        terminal.set_viewer_size(on_output, None)
 
             await self._race(send_output(), receive_input())
         finally:
@@ -3222,10 +3306,11 @@ class Hub:
     async def _forward_to_worker(self, session_id: str, payload: dict) -> bool:
         """Send one browser action to the attached worker.
 
-        ``submit`` and ``withdraw_pending`` wait for the worker's verdict, so a
-        message the agent refuses is reported truthfully instead of being
-        acknowledged optimistically. The wait happens in an executor because
-        the worker link is a blocking socket.
+        ``submit``, ``withdraw_pending``, ``prompt_response``, and
+        ``prompt_cancel`` wait for the worker's verdict, so a rejected action
+        (such as a late answer to an already-resolved prompt) is reported
+        truthfully instead of being acknowledged optimistically. The wait
+        happens in an executor because the worker link is a blocking socket.
         """
         session = self.get_session(session_id)
         if session is None:
@@ -3261,13 +3346,26 @@ class Hub:
                     "type": "submission_rejected",
                     "data": {"action_id": payload.get("action_id", ""), "error": error},
                 })
-                session.ingest({"type": "warning", "data": {"text": error}})
             else:
                 session.ingest({
                     "type": "withdrawal_rejected",
                     "data": {"action_id": payload.get("action_id", ""), "error": error},
                 })
             return True
+        if action in {"prompt_response", "prompt_cancel"}:
+            message = {**payload, "source": "web"}
+            try:
+                response = await loop.run_in_executor(
+                    self._action_executor, link.request, message
+                )
+            except LiveError:
+                return False
+            if response.get("ok"):
+                return True
+            error = response.get("error")
+            if isinstance(error, str) and error:
+                self._prompt_errors[id(payload)] = error
+            return False
         try:
             await loop.run_in_executor(
                 self._action_executor, link.send, {**payload, "source": "web"}
