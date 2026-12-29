@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { createRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -46,10 +46,9 @@ function renderSidebar(
     onDetach: vi.fn(),
     onEnd: vi.fn(),
     onReorder: vi.fn(),
-    onToggleStar: vi.fn(),
     onResumeStarred: vi.fn(),
-    onUnstar: vi.fn(),
     onNew: vi.fn(),
+    onShare: vi.fn(),
     sound: false,
     onSound: vi.fn(),
     onSettings: vi.fn(),
@@ -164,6 +163,16 @@ describe('session order', () => {
   })
 })
 
+it.each([false, true])('opens the global sharing dialog from beside New session (rail=%s)', (rail) => {
+  const props = renderSidebar([session('a', 'web')], (p) => <Sidebar {...p} rail={rail} />)
+  const sidebar = within(screen.getByRole('navigation', { name: 'Sessions' }))
+  const share = sidebar.getByRole('button', { name: 'Share sessions' })
+  expect(sidebar.getByRole('button', { name: 'New session' }).nextElementSibling).toBe(share)
+  fireEvent.click(share)
+  expect(props.onShare).toHaveBeenCalledTimes(1)
+  expect(props.onNew).not.toHaveBeenCalled()
+})
+
 describe('footer buttons', () => {
   it('shows sound, settings, and sign out buttons in expanded and rail modes', () => {
     const props = renderSidebar([])
@@ -261,25 +270,23 @@ describe('session search', () => {
     expect(screen.getByRole('img', { name: 'Starred' })).toBeInTheDocument()
   })
 
-  it('shows viewer count and requires confirmation to detach a shared session', () => {
-    const props = renderSidebar([
-      { ...session('solo', 'web'), viewers: 1 },
-      { ...session('shared', 'web'), viewers: 2 },
-    ])
-    expect(row('solo').querySelector('.session-viewers')).toBeNull()
-    expect(row('shared').querySelector('.session-viewers')?.textContent).toBe('2')
+  it.each([
+    { active: true, viewers: 1, confirm: false },
+    { active: true, viewers: 2, confirm: true },
+    { active: false, viewers: 1, confirm: true }, // An inactive row's first viewer is another browser.
+  ])('requires detach confirmation only for other viewers (active=$active, viewers=$viewers)', ({ active, viewers, confirm }) => {
+    const target = { ...session('target', 'web'), viewers }
+    const props = renderSidebar([target], (p) => <Sidebar {...p} activeId={active ? target.id : null} />)
+    const mainButton = within(screen.getByRole('button', { name: /proj-target/ }))
+    if (confirm) expect(mainButton.getByText(String(viewers))).toBeVisible()
+    else expect(mainButton.queryByText(String(viewers))).toBeNull()
 
-    // Solo session detaches on first click.
-    fireEvent.click(row('solo').querySelector('button[aria-label="Detach (keeps running)"]')!)
-    expect(props.onDetach).toHaveBeenCalledExactlyOnceWith('solo')
-
-    // Shared session arms on first click and detaches on second.
-    const sharedDetach = () => row('shared').querySelector('button[aria-label*="detach" i]')!
-    fireEvent.click(sharedDetach())
-    expect(props.onDetach).toHaveBeenCalledTimes(1)
-    expect(sharedDetach()).toHaveAttribute('aria-label', 'Click again to detach (2 viewing)')
-    fireEvent.click(sharedDetach())
-    expect(props.onDetach).toHaveBeenLastCalledWith('shared')
+    fireEvent.click(screen.getByRole('button', { name: 'Detach (keeps running)' }))
+    if (confirm) {
+      expect(props.onDetach).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByRole('button', { name: `Click again to detach (${viewers} viewing)` }))
+    }
+    expect(props.onDetach).toHaveBeenCalledExactlyOnceWith(target.id)
   })
 })
 
@@ -294,27 +301,32 @@ describe('starred sessions', () => {
     const headings = [...document.querySelectorAll('.session-groups h3')].map((el) => el.childNodes[0]?.textContent)
     expect(headings).toEqual(['Open here', 'In a terminal', 'Starred'])
 
-    fireEvent.click(screen.getByText('saved-web'))
+    expect(screen.queryByRole('button', { name: 'Unstar session' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /saved-web/ }))
     expect(props.onResumeStarred).toHaveBeenCalledExactlyOnceWith(stopped)
-
-    fireEvent.click(screen.getByRole('button', { name: 'Unstar session' }))
-    expect(props.onUnstar).toHaveBeenCalledExactlyOnceWith(stopped)
   })
 
-  it('disables resuming unavailable starred sessions while allowing unstar', () => {
+  it('leaves unavailable starred rows disabled with no unstar action', () => {
     const missing = starredItem('gone', { available: false })
     const props = renderSidebar([], Sidebar, [missing])
-    const mainBtn = screen.getByText('saved-gone').closest('button') as HTMLButtonElement
-    expect(mainBtn).toBeDisabled()
-    fireEvent.click(screen.getByRole('button', { name: 'Unstar session' }))
-    expect(props.onUnstar).toHaveBeenCalledExactlyOnceWith(missing)
+    const resume = screen.getByRole('button', { name: /saved-gone/ })
+    expect(resume).toBeDisabled()
+    // Cleanup belongs to Settings, not a hover (or always-visible touch) row action.
+    expect(within(resume.closest<HTMLElement>('.session-row')!).getAllByRole('button')).toEqual([resume])
+    fireEvent.click(resume)
+    expect(props.onResumeStarred).not.toHaveBeenCalled()
   })
 
-  it('allows starring live sessions including terminal-owned ones', () => {
-    const termSession = session('t', 'terminal')
-    const props = renderSidebar([termSession])
-    fireEvent.click(screen.getByRole('button', { name: 'Star session' }))
-    expect(props.onToggleStar).toHaveBeenCalledExactlyOnceWith(termSession)
+  it.each([
+    ['web', ['Detach (keeps running)', 'End session']],
+    ['', ['End session']],
+    ['terminal', []],
+  ] as const)('marks starred live rows but offers only applicable lifecycle actions (attached_by=%s)', (attachedBy, actions) => {
+    renderSidebar([{ ...session('a', attachedBy), starred: true }])
+    const liveRow = within(row('a'))
+    const open = liveRow.getByRole('button', { name: /proj-a/ })
+    expect(within(open).getByRole('img', { name: 'Starred' })).toBeInTheDocument()
+    expect(liveRow.getAllByRole('button').filter((button) => button !== open).map((button) => button.getAttribute('aria-label'))).toEqual(actions)
   })
 
   it('resumes the first available starred match on Enter when no live session matches', () => {

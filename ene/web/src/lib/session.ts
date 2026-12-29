@@ -557,7 +557,8 @@ export function reduce(view: SessionView, message: ServerEvent): [SessionView, S
       : [{ kind: 'error', text: error }]]
   }
   if (message.type === 'cancel_ack') {
-    return [message.ok === false ? { ...view, operationId: null } : view, []]
+    // This acknowledges the request, not the end of the operation.
+    return [view, message.ok === false ? [{ kind: 'error', text: message.error || 'The operation could not be cancelled.' }] : []]
   }
   if (message.type === 'prompt_ack') {
     if (message.ok !== false) return [view, []]

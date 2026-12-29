@@ -1,7 +1,8 @@
-import { Bell, BellOff, Moon, Palette, Play, Settings, Sun, SunMoon, Volume2, X } from 'lucide-react'
+import { Bell, BellOff, Moon, Palette, Play, Settings, StarOff, Sun, SunMoon, Volume2, X } from 'lucide-react'
 
 import type { ChimeKind, ChimePreset, ChimeSelection } from '../lib/chime'
 import { CHIME_PRESET_INFO, playChime } from '../lib/chime'
+import type { StarredSession } from '../lib/protocol'
 import type { StyleChoice, ThemeChoice } from '../lib/theme'
 import { IconButton, Modal } from './ui'
 
@@ -25,6 +26,7 @@ export function SettingsDialog({
   onStyle,
   onSound,
   onChime,
+  unavailableStars,
   onClose,
 }: {
   theme: ThemeChoice
@@ -35,6 +37,7 @@ export function SettingsDialog({
   onStyle: (style: StyleChoice) => void
   onSound: (enabled: boolean) => void
   onChime: (kind: ChimeKind, preset: ChimePreset) => void
+  unavailableStars?: { items: StarredSession[]; busy: boolean; remove: (item: StarredSession) => void }
   onClose: () => void
 }) {
   const pickPreset = (kind: ChimeKind, preset: ChimePreset) => {
@@ -174,6 +177,23 @@ export function SettingsDialog({
             />
           </div>
         </section>
+
+        {unavailableStars && unavailableStars.items.length > 0 && (
+          <section className="settings-section" aria-label="Unavailable starred history">
+            <div className="settings-section-head"><StarOff size={14} aria-hidden="true" /><h3>Unavailable starred history</h3></div>
+            <p className="muted small">The saved history for these stars could not be found.</p>
+            {unavailableStars.items.map((item) => {
+              const title = item.name || item.conversation_id
+              return <div key={`${item.workspace}\0${item.conversation_id}`} className="unavailable-star">
+                <span className="session-text">
+                  <span className="clamp settings-label">{title}</span>
+                  <span className="clamp muted small" title={item.workspace}>{item.workspace}</span>
+                </span>
+                <IconButton icon={StarOff} size="sm" label={`Remove star for ${title}`} disabled={unavailableStars.busy} onClick={() => unavailableStars.remove(item)} />
+              </div>
+            })}
+          </section>
+        )}
       </div>
     </Modal>
   )

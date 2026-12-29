@@ -8,7 +8,6 @@ single source of truth per tool.
 
 import sys
 
-from ene.models import REASONING_EFFORTS
 from ene.plan import MAX_PLAN_STEPS, PLAN_STATUSES
 
 from .constants import (
@@ -512,11 +511,11 @@ _BUILTIN_TOOL_SCHEMAS_LIST = [
         "function": {
             "name": "subagent",
             "description": (
-                "Delegate a self-contained task to an in-process Ene subagent, or continue "
-                "an existing subagent by passing its agent_id. Foreground calls (default) "
-                "return the final response directly and run in parallel when called multiple "
-                "times in one turn. Set background=true to return immediately and receive "
-                "the result via an inbox notification when it finishes."
+                "Launch an in-process Ene subagent in the background (or continue an existing one "
+                "with agent_id) and return immediately. Multiple subagents may run concurrently. "
+                "The harness notifies you through an inbox message when a turn finishes (unless "
+                "stopped with stop_subagent), starting a new round if you are idle. Do not wait "
+                "or poll: end your turn when nothing else remains and resume when notified."
             ),
             "parameters": {
                 "type": "object",
@@ -533,7 +532,7 @@ _BUILTIN_TOOL_SCHEMAS_LIST = [
                         "type": "string",
                         "description": (
                             "Existing subagent ID (for example 'a1') to continue with its "
-                            "prior conversation intact; omit for a fresh independent review"
+                            "prior conversation intact; omit for a fresh independent run"
                         ),
                     },
                     "label": {
@@ -548,31 +547,9 @@ _BUILTIN_TOOL_SCHEMAS_LIST = [
                             "or tests)"
                         ),
                     },
-                    "background": {
-                        "type": "boolean",
-                        "default": False,
-                        "description": (
-                            "Run asynchronously in the background and notify via inbox on "
-                            "completion instead of blocking (default: false)"
-                        ),
-                    },
                     "cwd": {
                         "type": "string",
                         "description": "Working directory for a new subagent (optional)",
-                    },
-                    "model_alias": {
-                        "type": "string",
-                        "description": (
-                            "Configured model alias override for a new subagent "
-                            "(optional; inherits current model)"
-                        ),
-                    },
-                    "reasoning_effort": {
-                        "type": "string",
-                        "enum": list(REASONING_EFFORTS),
-                        "description": (
-                            "Reasoning effort override (optional; inherits current effort)"
-                        ),
                     },
                 },
                 "required": ["prompt"],
@@ -584,7 +561,7 @@ _BUILTIN_TOOL_SCHEMAS_LIST = [
         "function": {
             "name": "stop_subagent",
             "description": (
-                "Stop a running background subagent, or close a finished subagent "
+                "Stop a running subagent, or close a finished subagent "
                 "to release its retained conversation."
             ),
             "parameters": {

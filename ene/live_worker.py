@@ -13,9 +13,11 @@ import sys
 import threading
 import time
 import traceback
-from contextlib import contextmanager
+import uuid
+from contextlib import contextmanager, nullcontext
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from ene.backend import LLMAgent
 from ene.config import conf
@@ -106,7 +108,7 @@ def _replay_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             replay.append({
                 "seq": 0,
                 "type": "system",
-                "data": {"text": hidden_message(item.count), "source": "replay"},
+                "data": {"text": hidden_message(item.count), "source": "replay", "command": False},
             })
         else:
             replay.append(item)
@@ -148,9 +150,20 @@ class Worker:
         self.inputs = InputBroker(self.events)
         self.prompts = PromptBroker(self.events)
         self.cancellation = CancellationToken(self.events, self.prompts)
-        self._peer_lock = threading.Lock()
+        # Generation/slot operations take this condition before terminal_lock
+        # or a broker lock. Never hold it across socket I/O or agent commands.
+        # A process stop admitted here pins the outgoing identity until its
+        # bounded stop completes; transitions close admission before draining.
+        self._peer_lock = threading.Condition()
+        self._share_stops = 0
+        self._process_stop_busy = False  # one helper per worker, even across reattachments
+        self._attachment_sock: socket.socket | None = None
+        self._ending = False
         # An admitted hello binds to this generation; None closes admission.
         self._peer_generation: object | None = object()
+        # Unlike the runtime id, this never survives an in-place conversation
+        # switch (even away and back while the Hub is detached).
+        self._share_epoch = uuid.uuid4().hex
         self._track_inbox_lock = threading.Lock()
         self._state_lock = threading.Lock()
         self._state = "done"
@@ -270,6 +283,10 @@ class Worker:
                 self._last_user_message = " ".join(text.split())[:PREVIEW_LIMIT]
             return
         with self._state_lock:
+            if event.type == "timeline_reset":
+                self._last_user_message = ""
+                self._active_indicator = None
+                return
             if event.type == "thinking_start":
                 self._active_indicator = dict(event.data or {})
                 return
@@ -343,6 +360,7 @@ class Worker:
             self._state_changed_at = timestamp
 
     def _status(self) -> dict[str, Any]:
+        epoch = getattr(self, "_share_epoch", "")
         agent = self.agent
         operation_id = self.cancellation.operation_id
         submission = self.inputs.submission
@@ -422,6 +440,9 @@ class Worker:
             get_context_status = getattr(agent, "_status_suffix", None)
             if get_context_status is not None:
                 status["context_status"] = get_context_status().event_data()
+        # A switch racing this snapshot may have mixed old and new fields.
+        status["share_epoch"] = epoch if epoch == getattr(self, "_share_epoch", "") else ""
+        status["share_mutations_v1"] = True
         return status
 
     def _make_agent(self) -> LLMAgent:
@@ -465,6 +486,8 @@ class Worker:
         self.agent._refresh_slash_commands()
         self._seed_last_user_message()
         self.agent._session_switch_guard = self._session_switch_guard
+        self.agent._session_picker_guard = self._session_picker_guard
+        self.agent._session_redraw_guard = self._session_redraw_guard
         self.agent._session_name_changed = self._session_name_changed
         self.agent._model_changed = self._model_changed
         self.agent._fork_launcher = self._launch_fork
@@ -472,6 +495,7 @@ class Worker:
         # attached editor.
         draft = self.record.get("options", {}).get("draft")
         self._initial_draft = draft if isinstance(draft, str) and draft else None
+        self._draft_conversation = self.agent._session_id
         self.record = update_identity(
             self.runtime_id,
             name=self.agent.session_name,
@@ -536,15 +560,57 @@ class Worker:
         finally:
             self.agent.close()
 
+    def _invalidate_shares(self) -> None:
+        # Ordered before the first restore, replay or cleanup event.
+        # _session_changed is too late: load_session has already replayed.
+        with self._peer_lock:
+            self.inputs.retire_shared_input()
+            self._share_epoch = ""
+            self.events.publish("share_boundary")
+            self._peer_lock.wait_for(lambda: self._share_stops == 0)
+
+    def _shares_ready_locked(self) -> None:
+        if self._ending or self.stop_event.is_set():
+            return
+        self._share_epoch = uuid.uuid4().hex
+        self.events.publish(
+            "share_ready", share_epoch=self._share_epoch,
+            conversation_id=self.record.get("conversation_id", ""), name=self.record.get("name", ""),
+        )
+
+    @contextmanager
+    def _session_picker_guard(self):
+        # No target to reserve yet. Invalidate before even the prompt frame;
+        # cancellation permits NEW shares only, never reuse the outgoing key.
+        with self._peer_lock:
+            generation = self._peer_generation if self._share_epoch else None
+            self._invalidate_shares()
+        yield
+        with self._peer_lock:
+            if generation is not None and self._peer_generation is generation:
+                self._shares_ready_locked()
+
+    # Like a cancelled picker, a completed same-conversation redraw can be
+    # re-shared. On exception a partial redraw must stay closed.
+    _session_redraw_guard = _session_picker_guard
+
     @contextmanager
     def _session_switch_guard(self, target: str):
         # The agent owns the identity mutation. Keep the peer mutex free so
         # notifications fail promptly throughout cleanup and possible rollback.
         outgoing = self.agent._session_id
         with self._peer_lock:
+            stopping = self._ending or self.stop_event.is_set()
             was_ready = self._peer_generation is not None
-            self._peer_generation = None
+            share_ready = bool(self._share_epoch)
+            if not stopping:
+                self._peer_generation = None
+                self._invalidate_shares()
+        if stopping:
+            yield False
+            return
         ready = was_ready
+        completed = False
         try:
             try:
                 reserve_switch(self.runtime_id, outgoing, target)
@@ -552,15 +618,24 @@ class Worker:
                 self.agent.console.error(str(exc))
                 yield False
                 return
-            ready = completed = False
+            ready = False
             try:
                 yield True
                 completed = True
             finally:
                 # Even if cleanup failed *after* adoption, the installed store
                 # determines which ID must stay reserved for subsequent saves.
+                if self.agent._session_id != outgoing:
+                    # Even a later switch BACK cannot resurrect an unconsumed
+                    # fork-point draft from the original adoption.
+                    with self._peer_lock:
+                        self._initial_draft = None
                 self._session_changed(self.agent._session_id, self.agent.session_name)
-                ready = was_ready if self.agent._session_id == outgoing else completed
+                adopted = self.agent._session_id != outgoing
+                ready = completed if adopted else was_ready
+                # Peer inbox identity alone does not certify a coherent replay
+                # after an exception, even when the saved ID was rolled back.
+                share_ready = completed and (adopted or share_ready)
         finally:
             # Failed finalization keeps admission closed and both claims held.
             with self._peer_lock:
@@ -569,6 +644,8 @@ class Worker:
                         and store.session_id == self.agent._session_id == self.record.get("conversation_id")
                         and self.agent.session_name == self.record.get("name", "")):
                     self._peer_generation = object()
+                    if share_ready:
+                        self._shares_ready_locked()
 
     def _session_changed(self, conversation_id: str, name: str) -> None:
         assert self.agent is not None
@@ -671,6 +748,31 @@ class Worker:
         if current is not None and current.get("token") == self.token:
             unlink_record(path)
 
+    def _share_current_locked(self, epoch: object) -> bool:
+        return (isinstance(epoch, str) and bool(epoch.strip()) and epoch == self._share_epoch
+                and not self._ending and not self.stop_event.is_set())
+
+    def _take_attachment_locked(self, sock: socket.socket, client: str) -> dict[str, Any]:
+        if self.stop_event.is_set() or getattr(self, "_ending", False):
+            return {"ok": False, "error": "Session stopping"}
+        if self.terminal_attached:
+            owner = self.attachment_owner or "terminal"
+            return {
+                "ok": False, "code": "attached", "owner": owner,
+                "error": ("This session is attached in the web UI" if owner == "web"
+                          else "Another terminal is already attached"),
+            }
+        self.terminal_attached = True
+        self.attachment_owner = client
+        self._attachment_sock = sock
+        return {"ok": True}
+
+    def _release_attachment_locked(self, sock: socket.socket) -> None:
+        if self._attachment_sock is sock:
+            self.terminal_attached = False
+            self.attachment_owner = ""
+            self._attachment_sock = None
+
     def _handle(self, sock: socket.socket) -> None:
         with self.connections_lock:
             self.connections.add(sock)
@@ -688,6 +790,27 @@ class Worker:
             if kind == "status":
                 send_frame(sock, {"ok": True})
                 send_frame(sock, {"type": "status", "session": self._status()})
+                return
+            if kind == "share_end":
+                with self._peer_lock, self.terminal_lock:
+                    if not self._share_current_locked(hello.get("share_epoch")):
+                        reply = {"ok": False, "error": "Share no longer valid."}
+                    elif self.terminal_attached:
+                        # Only the holder of an existing Hub socket may end its
+                        # attached worker; a detached link cannot take that slot.
+                        reply = {"ok": False, "error": "A client is attached."}
+                    else:
+                        # Commit stop at the epoch check. No switch or new
+                        # attachment can slip in during the acknowledgement.
+                        self._ending = True
+                        reply = {"ok": True}
+                try:
+                    send_frame(sock, reply)
+                    if reply["ok"]:
+                        send_frame(sock, {"type": "stopping"})
+                finally:
+                    if reply["ok"]:
+                        self._request_stop()
                 return
             if kind == "kill":
                 send_frame(sock, {"ok": True})
@@ -710,39 +833,30 @@ class Worker:
                     return
                 send_frame(sock, {"ok": True} if accepted else {"ok": False, "error": "Session unavailable"})
                 return
-            if kind != "attach":
+            if kind not in ("attach", "share_attach"):
                 send_frame(sock, {"ok": False, "error": "Unknown request"})
                 return
-            client = hello.get("client")
-            client = client if client in {"terminal", "web"} else "terminal"
-            with self.terminal_lock:
-                if self.terminal_attached:
-                    # The code lets a reattach tell this apart from a fatal
-                    # rejection and wait for a dead terminal to be released.
-                    # The owner lets a client decide whether waiting is even
-                    # worthwhile: only a terminal slot self-releases.
-                    owner = self.attachment_owner or "terminal"
-                    send_frame(sock, {
-                        "ok": False, "code": "attached", "owner": owner,
-                        "error": (
-                            "This session is attached in the web UI"
-                            if owner == "web"
-                            else "Another terminal is already attached"
-                        ),
-                    })
-                    return
-                self.terminal_attached = True
-                self.attachment_owner = client
-                attached = True
-            send_frame(sock, {"ok": True})
+            if kind == "share_attach":
+                with self._peer_lock, self.terminal_lock:
+                    if self._share_current_locked(hello.get("share_epoch")):
+                        reply = self._take_attachment_locked(sock, "web")
+                    else:
+                        reply = {"ok": False, "error": "Share no longer valid."}
+            else:
+                client = "web" if hello.get("client") == "web" else "terminal"
+                with self.terminal_lock:
+                    reply = self._take_attachment_locked(sock, client)
+            attached = reply["ok"]
+            send_frame(sock, reply)
+            if not attached:
+                return
             self._serve_terminal(sock, replay_history=bool(hello.get("replay", True)))
         except (OSError, EOFError, ValueError, LiveError, json.JSONDecodeError):
             pass
         finally:
             if attached:
                 with self.terminal_lock:
-                    self.terminal_attached = False
-                    self.attachment_owner = ""
+                    self._release_attachment_locked(sock)
             with self.connections_lock:
                 self.connections.discard(sock)
             try:
@@ -885,29 +999,59 @@ class Worker:
             return {"ok": False, "error": str(result.get("error", "Read failed."))}
         return {"ok": True, **result}
 
-    def _stop_process(self, process_id: str) -> dict[str, Any]:
-        """Validate a stop request by exact process ID, then stop it off the
-        attachment thread: stopping can take seconds, and the outcome reaches
-        clients through the timeline and the process snapshot."""
-        agent = getattr(self, "agent", None)
-        if agent is None:
-            return {"ok": False, "error": "The session is not ready."}
-        match = next(
-            (
-                item for item in agent.tool_executor.process_activity()
-                if item["process_id"] == process_id
-            ),
-            None,
-        )
-        if match is None:
-            return {"ok": False, "error": f"Unknown managed process: {process_id}"}
-        if match["status"] != "running":
-            return {"ok": False, "error": f"Process {process_id} has already exited."}
-        threading.Thread(
-            target=agent.stop_managed_process, args=(process_id, match.get("label")),
-            name="ene-process-stop", daemon=True,
-        ).start()
-        return {"ok": True}
+    def _stop_process(
+        self, process_id: str, *, reply: Callable[[dict], None] | None = None,
+    ) -> dict | None:
+        """Admit one stop without parking the attachment reader. Only owners get an early ack."""
+        with self._peer_lock:
+            agent = self.agent
+            if agent is None or self._peer_generation is None or self._ending or self.stop_event.is_set():
+                return {"ok": False, "error": "The session is not ready."}
+            if self._process_stop_busy:
+                return {"ok": False, "error": "Another process stop is in progress."}
+            # IDs are monotonic within the pinned agent's executor. A subagent
+            # can resume under the same ID, so also bind its current turn.
+            try:
+                match = next((item for item in agent.tool_executor.process_activity()
+                              if item["process_id"] == process_id), None)
+            except Exception:
+                return {"ok": False, "error": "Could not inspect the managed process."}
+            if match is None:
+                return {"ok": False, "error": f"Unknown managed process: {process_id}"}
+            if match["status"] != "running":
+                return {"ok": False, "error": f"Process {process_id} has already exited."}
+            turn = {"expected_turn": match["turns"]} if match.get("kind") == "agent" else {}
+            stop = partial(agent.stop_managed_process, process_id, match.get("label"), **turn)
+            self._process_stop_busy = True
+            self._share_stops += 1
+            try:
+                threading.Thread(target=self._finish_process_stop, args=(stop, reply),
+                                 name="ene-process-stop", daemon=True).start()
+            except RuntimeError:
+                self._share_stops -= 1
+                self._process_stop_busy = False
+                return {"ok": False, "error": "Could not start process stop."}
+        return None if reply is not None else {"ok": True}
+
+    def _finish_process_stop(self, stop: Callable[[], dict], reply: Callable[[dict], None] | None) -> None:
+        try:
+            try:
+                result = stop()
+            except Exception:
+                result = {"ok": False, "error": "Could not stop the managed process."}
+            finally:
+                # Identity is pinned through the effect, not through socket I/O.
+                with self._peer_lock:
+                    self._share_stops -= 1
+                    self._peer_lock.notify_all()
+            if reply is not None:
+                try:
+                    reply(result)
+                except (OSError, LiveError):
+                    pass  # never deliver the verdict to a successor socket
+        finally:
+            with self._peer_lock:
+                self._process_stop_busy = False
 
     def _submit_attached(
         self, text: str, source: str = "terminal", action_id: str | None = None
@@ -924,6 +1068,70 @@ class Worker:
         if agent is not None:
             agent.check_submission(text)
         self.inputs.submit(text, source, action_id=action_id)
+
+    def _share_action(self, frame: dict[str, Any], sock: socket.socket, send: Callable[[dict], None]) -> dict | None:
+        """Called on the trusted Hub link only. The outer frame supplies authority."""
+        action = frame.get("action")
+        request_id = frame.get("request_id")
+        if (not isinstance(action, dict) or "action" in action or "share_epoch" in action
+                or not isinstance(request_id, str) or not request_id):
+            return {"ok": False, "error": "Invalid shared action."}
+        kind = action.get("type")
+        epoch = frame.get("share_epoch")
+        with self._peer_lock:
+            if not self._share_current_locked(epoch):
+                return {"ok": False, "error": "Share no longer valid."}
+            with self.terminal_lock:
+                if self.attachment_owner != "web" or self._attachment_sock is not sock:
+                    return {"ok": False, "error": "Shared actions require the attached Hub."}
+                if kind == "end":
+                    # Commit under both the generation and actual slot locks.
+                    # Send the verdict before shutdown closes this client.
+                    self._ending = True
+                    return {"ok": True}
+                if kind == "detach":
+                    self._release_attachment_locked(sock)
+                    return {"ok": True}
+            action_id = action.get("action_id")
+            if kind == "submit":
+                # Never dispatch instant commands on this reader (they can
+                # ask for input). Guest commands use the serial round queue.
+                text = action.get("text")
+                if not isinstance(text, str):
+                    return {"ok": False, "error": "Invalid submission."}
+                try:
+                    if self.agent is not None:
+                        self.agent.check_submission(text)
+                    self.inputs.submit(text, "web", action_id=action_id, share_epoch=epoch)
+                except ValueError as exc:
+                    return {"ok": False, "error": str(exc)}
+                return {"ok": True}
+            if kind == "withdraw_pending":
+                if self.inputs.withdraw(action.get("id"), action_id=action_id) is None:
+                    return {"ok": False, "error": "Pending message is no longer available."}
+                return {"ok": True}
+            if kind in ("prompt_response", "prompt_cancel"):
+                prompt = self.prompts.active
+                # Prompt IDs are unique and checked again under the broker
+                # condition, so a successor cannot inherit this authorization.
+                if prompt is None or prompt.kind != "choice" or prompt.id != action.get("id"):
+                    return {"ok": False, "error": "No matching ask_user choice is open."}
+                if kind == "prompt_cancel":
+                    ok = self.prompts.cancel(prompt.id, source="web")
+                else:
+                    answer = action.get("answer")
+                    ok = isinstance(answer, str) and self.prompts.resolve(prompt.id, answer, "web")
+                return {"ok": True} if ok else {"ok": False, "error": "Choice was not resolved."}
+            if kind == "cancel":
+                if self.cancellation.cancel(action.get("operation_id"), choice_only=True):
+                    return {"ok": True}
+                return {"ok": False, "error": "Operation cannot be cancelled."}
+            if kind != "process_stop":
+                return {"ok": False, "error": "Unknown shared action."}
+            return self._stop_process(
+                str(action.get("process_id", "")),
+                reply=lambda verdict: send({"type": "action_result", "request_id": request_id, **verdict}),
+            )
 
     def _serve_terminal(self, sock: socket.socket, *, replay_history: bool = True) -> None:
         pending: queue.Queue[AgentEvent] = queue.Queue(maxsize=ATTACH_EVENT_QUEUE_SIZE)
@@ -976,13 +1184,22 @@ class Worker:
 
         # Subscribe before taking the bounded history snapshot. Events racing
         # replay are queued and de-duplicated by sequence, so attach has no gap.
-        self.events.add_listener(enqueue)
-        bounded_events = self.events.snapshot()
-        snapshot_seq = max((event.seq for event in bounded_events), default=0)
-        transcript_events = self.events.transcript()
-        # Close the small gap between the two snapshots. Anything published
-        # later remains in the listener queue and is forwarded after replay.
-        catch_up_events = self.events.after(snapshot_seq)
+        with getattr(self, "_peer_lock", nullcontext()):
+            epoch = getattr(self, "_share_epoch", "")
+            self.events.add_listener(enqueue)
+            bounded_events = self.events.snapshot()
+            snapshot_seq = max((event.seq for event in bounded_events), default=0)
+            transcript_events = self.events.transcript()
+            # The cut cannot absorb a share_ready from a later generation:
+            # after this cut the boundary/ready pair travels on the live queue.
+            catch_up_events = self.events.after(snapshot_seq)
+            draft = getattr(self, "_initial_draft", None) if replay_history else None
+            if draft is not None:
+                bound = getattr(self, "_draft_conversation", None)
+                if bound is not None and (not epoch or self.record.get("conversation_id") != bound):
+                    draft = None
+                else:
+                    self._initial_draft = None
         replayed_through_seq = max(
             (event.seq for event in catch_up_events), default=snapshot_seq
         )
@@ -995,11 +1212,11 @@ class Worker:
         replayed_seqs = {
             int(event.get("seq", 0)) for event in replay if int(event.get("seq", 0)) > 0
         }
-        draft = getattr(self, "_initial_draft", None)
-        if draft is not None and replay_history:
-            self._initial_draft = None
+        if draft is not None:
             replay.append({"seq": 0, "type": "draft_set", "data": {"text": draft}})
         session = self._status()
+        if session.get("share_epoch") != epoch:
+            session["share_epoch"] = ""  # attach overlapped two generations
         session["has_replay"] = bool(replay)
         session["show_startup"] = replay_history and not replay
         if (
@@ -1053,6 +1270,19 @@ class Worker:
                 except (OSError, EOFError, ValueError, LiveError, json.JSONDecodeError):
                     return
                 kind = action.get("type")
+                if kind == "share_action":
+                    result = self._share_action(action, sock, send)
+                    if result is None:  # the stop helper sends its correlated verdict
+                        continue
+                    ending = result["ok"] and action["action"]["type"] == "end"
+                    try:
+                        send({"type": "action_result", "request_id": action.get("request_id"), **result})
+                    finally:
+                        if ending:
+                            self._request_stop()
+                    if ending or (result["ok"] and action["action"]["type"] == "detach"):
+                        return
+                    continue
                 source = action.get("source")
                 source = source if source in {"terminal", "web"} else "terminal"
                 if kind == "detach":
@@ -1144,10 +1374,14 @@ class Worker:
                         **self._fork_action(action),
                     })
                 elif kind == "process_read":
+                    result = self._read_process(action)
+                    # Replies can overtake the event sender's identity marker.
+                    if "share_epoch" in action and action["share_epoch"] != self._share_epoch:
+                        result = {"ok": False, "error": "Share no longer valid."}
                     send({
                         "type": "action_result",
                         "request_id": action.get("request_id"),
-                        **self._read_process(action),
+                        **result,
                     })
                 elif kind == "process_stop":
                     send({

@@ -4,7 +4,7 @@ import queue
 import re
 import threading
 import time
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from concurrent.futures import (
     FIRST_COMPLETED,
     Future,
@@ -104,6 +104,7 @@ from ene.utils.io import (
     UserSubmission,
     is_local_query,
     is_slash_command,
+    strip_at_marks,
 )
 
 # A one-shot run that hears nothing for this long stops its background work
@@ -200,20 +201,6 @@ def _is_fatal_api_error(exc: Exception) -> bool:
         # In-stream provider errors carry a code instead of a status.
         return bool(_error_codes(exc) & _PERMANENT_ERROR_CODES)
     return 400 <= status < 500 and status not in _RETRYABLE_STATUS_CODES
-
-
-_AT_PATH_RE = re.compile(r"(?<!\S)@([#\w./\\~+-]+)")
-
-
-def _strip_at_marks(query: str) -> str:
-    """Strip the ``@`` prefix from file-path references in *query*.
-
-    Only matches ``@`` at a word boundary (preceded by whitespace or
-    start-of-string) so email addresses like ``user@host.com`` are left
-    untouched.
-    """
-    # A root file named #<uuid> must remain a path, not become a peer mention.
-    return _AT_PATH_RE.sub(lambda m: "./" + m[1] if m[1].startswith("#") else m[1], query)
 
 
 def _note_call_timing(agent: Any, started: float, result: Any) -> None:
@@ -1863,7 +1850,7 @@ class LLMAgent(
         submission = self.input_broker.submission
         if submission is None or not submission.steer:
             return injected
-        query = _strip_at_marks(submission.text.strip())
+        query = strip_at_marks(submission.text.strip())
         if not query or is_local_query(query):
             return injected
         try:
@@ -2118,7 +2105,7 @@ class LLMAgent(
 
     def _restart_session(self, persona: PersonaInfo | None = None) -> bool:
         """Save the current session and start a fresh one for a persona change."""
-        with self._identity_change() as acquired:
+        with self._identity_change() as acquired, ExitStack() as diagnostics:
             if not acquired:
                 return False
             if self._session_id and self.context.messages:
@@ -2126,7 +2113,11 @@ class LLMAgent(
                     self.save_session(self._session_id)
                     self.console.system(f"Session '{self._session_id}' saved.")
                 except Exception as e:
-                    self.console.warn(f"Could not save session before clear: {e}")
+                    # The new timeline must not erase an unsaved-work warning,
+                    # or expose its outgoing path/error to the next share.
+                    diagnostics.callback(
+                        self.console.warn, f"Could not save session before clear: {e}", owner_only=True
+                    )
 
             # Reserve the directory so concurrent agents cannot choose the same ID.
             session_id = self._reserve_session_id()
@@ -2179,6 +2170,7 @@ class LLMAgent(
         # Create and persist the branch root before the first round.
         self._install_change_tracker()
         self.save_session(self._session_id, reason="initial")
+        self.console.reset_timeline()
         self.console.system(f"Started new session '{self._session_id}'.")
 
     # ----- main loops -------------------------------------------------------
@@ -2464,13 +2456,7 @@ class LLMAgent(
 
     def _run_command(self, query: str) -> bool:
         """Dispatch a built-in /command. Returns True when chat should stop."""
-        cmd_word = query.split()[0][1:].lower()
-        if cmd_word in self.COMMANDS:
-            return self._handle_command(query)
-        self.console.warn(
-            f"Unknown command: /{cmd_word}. Type /help for available commands."
-        )
-        return False
+        return self._handle_command(query)
 
     def _skill_invocation_prompt(self, name: str, arguments: str) -> str:
         """Build the model-facing request for an explicit /skill invocation."""
@@ -2525,7 +2511,7 @@ class LLMAgent(
 
     def _process_query(self, submission: UserSubmission) -> bool:
         """Process one user submission. Return True when chat should exit."""
-        query = _strip_at_marks(submission.text.strip())
+        query = strip_at_marks(submission.text.strip())
         if not query:
             return False
         self.console.rule()
@@ -2589,27 +2575,28 @@ class LLMAgent(
             and getattr(self, "_failure_reverts_prompt", False)
         )
         if restore_prompt:
-            # No assistant message was completed, so withdraw the untouched
-            # prompt and restore the exact pre-submit state. External side
-            # effects cannot exist yet because no tool call was received.
-            self.context.replace_messages(messages_before_round)
-            self.context.compaction_state = compaction_state_before_round
-            self._session_revision_id = revision_before_round
-            self._compaction_floor_tokens = compaction_floor_before_round
-            self._peers_announced = peers_announced_before_round
-            if skill_state_before_round is not None:
-                self.tool_executor.restore_skill_state(skill_state_before_round)
-            self.round_id = round_before_round
-            self.console.reset_timeline()
-            self._replay_context()
-            self._set_rewind_draft(submission.text)
-            if not self._last_interrupted and self._last_error:
-                # The timeline reset removed the first rendering of this error.
-                self.console.error(f"API call failed: {self._last_error}")
-            action = "cancelled" if self._last_interrupted else "failed"
-            self.console.system(
-                f"Turn {action}. Message restored to the editor."
-            )
+            with getattr(self, "_session_redraw_guard", nullcontext)():
+                # No assistant message was completed, so withdraw the untouched
+                # prompt and restore the exact pre-submit state. External side
+                # effects cannot exist yet because no tool call was received.
+                self.context.replace_messages(messages_before_round)
+                self.context.compaction_state = compaction_state_before_round
+                self._session_revision_id = revision_before_round
+                self._compaction_floor_tokens = compaction_floor_before_round
+                self._peers_announced = peers_announced_before_round
+                if skill_state_before_round is not None:
+                    self.tool_executor.restore_skill_state(skill_state_before_round)
+                self.round_id = round_before_round
+                self.console.reset_timeline()
+                self._replay_context()
+                self._set_rewind_draft(submission.text)
+                if not self._last_interrupted and self._last_error:
+                    # The timeline reset removed the first rendering of this error.
+                    self.console.error(f"API call failed: {self._last_error}")
+                action = "cancelled" if self._last_interrupted else "failed"
+                self.console.system(
+                    f"Turn {action}. Message restored to the editor."
+                )
         # If interruption happened after at least one assistant/tool step,
         # keep that useful history as-is; get_response already reported it.
 
@@ -2774,7 +2761,7 @@ class LLMAgent(
             self._session_id = time.strftime("%Y%m%d_%H%M%S")
 
         # Strip @ prefix from file-path references
-        query = _strip_at_marks(query)
+        query = strip_at_marks(query)
 
         # bash command shortcut: !<command>
         if allow_shell_shortcut and query.startswith("!"):

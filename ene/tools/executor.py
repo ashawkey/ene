@@ -147,10 +147,7 @@ class ToolExecutor(
         agent_id: str | None = None,
         label: str | None = None,
         persona: str | None = None,
-        background: bool = False,
         cwd: str | None = None,
-        model_alias: str | None = None,
-        reasoning_effort: str | None = None,
     ) -> dict[str, Any]:
         if self.subagents is None:
             return {"error": "Subagents are not available in this session.", "success": False}
@@ -159,10 +156,7 @@ class ToolExecutor(
             agent_id=agent_id,
             label=label,
             persona=persona,
-            background=background,
             cwd=cwd,
-            model_alias=model_alias,
-            reasoning_effort=reasoning_effort,
         )
 
     def _stop_subagent(self, agent_id: str) -> dict[str, Any]:

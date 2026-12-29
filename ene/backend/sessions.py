@@ -4,7 +4,7 @@ import os
 import shutil
 import time
 import uuid
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import asdict
 from pathlib import Path
 
@@ -167,7 +167,12 @@ class SessionMixin:
 
     def _cmd_resume(self, raw: str):
         parts = raw.split(maxsplit=1)
-        target = parts[1].strip() if len(parts) > 1 else self._pick_session()
+        if len(parts) > 1:
+            target = parts[1].strip()
+        else:
+            # Picker rows contain private previews of OTHER saved sessions.
+            with getattr(self, "_session_picker_guard", nullcontext)():
+                target = self._pick_session()
         if target is None:
             self.console.system("Resume cancelled.")
             return
@@ -175,7 +180,7 @@ class SessionMixin:
             self.console.system(f"Already in session '{target}'.")
             return
 
-        with self._identity_change(switch_to=target) as acquired:
+        with self._identity_change(switch_to=target) as acquired, ExitStack() as diagnostics:
             if not acquired:
                 return
             # SessionStore caches its revision indexes on construction. Only
@@ -194,7 +199,8 @@ class SessionMixin:
                 try:
                     self.save_session(old_id, reason="resume")
                 except Exception as e:
-                    self.console.warn(f"Could not save current session: {e}")
+                    # Report once on the final timeline, including on rollback.
+                    diagnostics.callback(self.console.warn, f"Could not save current session: {e}", owner_only=True)
 
             callback = self._session_changed  # Non-worker, single-phase identity callback.
             if callback is not None:
@@ -352,17 +358,18 @@ class SessionMixin:
 
     def _checkout_turn(self, target_id: str, target: dict, plan: CheckoutPlan, *, code: bool) -> None:
         """Restore the conversation at *target_id*, and its files when *code*, then redraw."""
-        if code:
-            self._apply_code_plan(plan, target_id)
-            data = self._session_store.checkout(target_id)
-            self._session_revision_id = target_id
-            self._restore_session_data(data)
-        else:
-            self._restore_session_data(target)
-            self._session_revision_id = target_id
-            self.save_session(self._session_id, reason="conversation-rewind")
-        self.console.reset_timeline()
-        self._replay_context()
+        with getattr(self, "_session_redraw_guard", nullcontext)():
+            if code:
+                self._apply_code_plan(plan, target_id)
+                data = self._session_store.checkout(target_id)
+                self._session_revision_id = target_id
+                self._restore_session_data(data)
+            else:
+                self._restore_session_data(target)
+                self._session_revision_id = target_id
+                self.save_session(self._session_id, reason="conversation-rewind")
+            self.console.reset_timeline()
+            self._replay_context()
 
     def _cmd_rewind(self, raw: str = "/rewind"):
         """Move to the checkpoint before a prompt; subsequent work branches.
@@ -474,7 +481,8 @@ class SessionMixin:
             self.console.system(
                 "Files were left as they are: some changed on disk or were not backed up."
             )
-        self._process_query(UserSubmission(candidate["text"], "retry", uuid.uuid4().hex))
+        with getattr(self.console, "command_output", nullcontext)(False):
+            self._process_query(UserSubmission(candidate["text"], "retry", uuid.uuid4().hex))
 
     def fork_choices(self) -> list[dict[str, float | str]]:
         """Committed final replies on this session's branch, newest first."""
@@ -897,23 +905,10 @@ class SessionMixin:
         return True
 
     def _restore_session_data(self, data: dict, *, store: SessionStore | None = None) -> None:
-        saved_model = data.get("model", "")
-        saved_provider = data.get("provider", "openai")
-        if saved_model != self.model or saved_provider != self.provider_name:
-            self.console.system(
-                f"Note: session was saved with '{saved_provider}/{saved_model}', "
-                f"current model is '{self.provider_name}/{self.model}'"
-            )
-
         persona = self.persona
         saved_persona = data.get("persona")
         if saved_persona:
             persona = get_persona(saved_persona, personas=self.personas, allow_prefix=False)
-            saved_digest = data.get("persona_digest")
-            if saved_digest and saved_digest != persona.digest:
-                self.console.warn(
-                    f"Persona '{saved_persona}' changed since this session was saved."
-                )
         # Sessions saved before compaction state was carried structurally simply
         # start empty; the next pass rebuilds it from whatever history remains.
         carried = data.get("compaction_state") or {}
@@ -953,9 +948,24 @@ class SessionMixin:
         self.tool_executor.clear_file_observations()
         self.context.replace_messages(messages)
         if store is not None:
+            outgoing = getattr(self, "_session_id", None)
             self._session_store = store
             self._session_revision_id = revision_id
             self._session_id = store.session_id
+            if outgoing and outgoing != self._session_id:
+                # Only reset after adoption, but before rendering the target's
+                # diagnostics, round stats and plan onto the new timeline.
+                self.console.reset_timeline()
+        saved_model = data.get("model", "")
+        saved_provider = data.get("provider", "openai")
+        if saved_model != self.model or saved_provider != self.provider_name:
+            self.console.system(
+                f"Note: session was saved with '{saved_provider}/{saved_model}', "
+                f"current model is '{self.provider_name}/{self.model}'"
+            )
+        saved_digest = data.get("persona_digest")
+        if saved_persona and saved_digest and saved_digest != persona.digest:
+            self.console.warn(f"Persona '{saved_persona}' changed since this session was saved.")
         self.context.compaction_state = compaction_state
         self.round_id = data.get("round_id", 0)
         if not getattr(self, "session_name", ""):
@@ -1007,7 +1017,8 @@ class SessionMixin:
             self.context.messages, self.context.compaction_state.plan_steps()
         )
         self.tool_executor.plan = plan
-        self.console.plan_update(plan, replay=True)
+        with getattr(self.console, "command_output", nullcontext)(False):
+            self.console.plan_update(plan, replay=True)
 
 
     def _install_change_tracker(self) -> None:
@@ -1024,7 +1035,7 @@ class SessionMixin:
         self.tool_executor._get_round_id = lambda: self.round_id
 
     def _replay_context(self):
-        """Replay the full conversation with omitted messages marked in place."""
+        """Replay the conversation, not the answer of the command that loaded it."""
         from ene.context import SUMMARY_MARKER
         from ene.replay import HiddenMessages, compact_replay, hidden_message
 
@@ -1042,32 +1053,33 @@ class SessionMixin:
         if not msgs:
             return
 
-        self.console.system("── Session context (replay) ──")
-        for msg in msgs:
-            if isinstance(msg, HiddenMessages):
-                self.console.system(hidden_message(msg.count))
-            elif is_summary(msg):
-                # Only one handoff is ever in context; show the model-written
-                # part, as it was shown when the compaction ran.
-                summary = self.context.compaction_state.summary
-                self.console.response(
-                    summary or msg.text.removeprefix(SUMMARY_MARKER).strip(),
-                    created_at=None,
-                )
-            elif msg.is_inbox:
-                from ene.backend.inbox import parse_inbox_payload
+        with getattr(self.console, "command_output", nullcontext)(False):
+            self.console.system("── Session context (replay) ──")
+            for msg in msgs:
+                if isinstance(msg, HiddenMessages):
+                    self.console.system(hidden_message(msg.count))
+                elif is_summary(msg):
+                    # Only one handoff is ever in context; show the model-written
+                    # part, as it was shown when the compaction ran.
+                    summary = self.context.compaction_state.summary
+                    self.console.response(
+                        summary or msg.text.removeprefix(SUMMARY_MARKER).strip(),
+                        created_at=None,
+                    )
+                elif msg.is_inbox:
+                    from ene.backend.inbox import parse_inbox_payload
 
-                self.console.user_input(
-                    msg.display,
-                    source="inbox",
-                    created_at=msg.created_at,
-                    inbox=parse_inbox_payload(msg.text),
-                )
-            elif msg.is_user:
-                self.console.user_input(msg.display, created_at=msg.created_at)
-            else:
-                self.console.response(
-                    msg.text, created_at=msg.created_at, model=msg.model
-                )
-        self.console.system("── End of replay ──")
+                    self.console.user_input(
+                        msg.display,
+                        source="inbox",
+                        created_at=msg.created_at,
+                        inbox=parse_inbox_payload(msg.text),
+                    )
+                elif msg.is_user:
+                    self.console.user_input(msg.display, created_at=msg.created_at)
+                else:
+                    self.console.response(
+                        msg.text, created_at=msg.created_at, model=msg.model
+                    )
+            self.console.system("── End of replay ──")
 

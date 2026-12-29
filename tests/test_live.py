@@ -2506,9 +2506,8 @@ def test_live_worker_web_stop_terminates_the_managed_process(tmp_path):
         warn=lambda text: events.publish("warning", text=text),
         print=lambda *args, **kwargs: None,
     )
-    worker = Worker.__new__(Worker)
+    worker = Worker({"runtime_id": "runtime", "token": "test", "workspace": str(tmp_path)})
     worker.agent = agent
-    worker.events = events
     started = agent.tool_executor.execute(
         "start_process", {"command": "python -c \"import time; time.sleep(60)\"", "label": "sleeper"}
     )

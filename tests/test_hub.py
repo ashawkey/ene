@@ -18,7 +18,7 @@ from ene.hub import server as hub_module
 from ene import live
 from ene.hub.server import Hub, RemoteSession
 from ene.live_worker import Worker
-from ene.utils.io import CancellationToken, EventHub, InputBroker, PromptBroker
+from ene.utils.io import EventHub
 
 
 def make_hub():
@@ -44,30 +44,17 @@ class FakeWorker:
     """
 
     def __init__(self, runtime_id="runtime-1", name="w1", workspace="/tmp/ws"):
-        worker = Worker.__new__(Worker)
-        worker.runtime_id = runtime_id
-        worker.token = "worker-token"
-        worker.record = {"runtime_id": runtime_id, "workspace": workspace}
-        worker.stop_event = threading.Event()
-        worker.terminal_lock = threading.Lock()
-        worker.terminal_attached = False
-        worker.attachment_owner = ""
-        worker.connections = set()
-        worker.connections_lock = threading.Lock()
-        worker.events = EventHub()
-        worker.inputs = InputBroker(worker.events)
-        worker.prompts = PromptBroker(worker.events)
-        worker.cancellation = CancellationToken(worker.events, worker.prompts)
-        worker.agent = None
-        worker.server = None
-        worker._shutdown_lock = threading.Lock()
-        worker._shutdown_started = False
+        worker = Worker({"runtime_id": runtime_id, "workspace": workspace, "token": "worker-token"})
+        # This is an in-process test double, never exit pytest on its behalf.
+        worker._force_exit_after_timeout = lambda: None
         worker._status = lambda: {
             "runtime_id": runtime_id,
             "name": name,
             "workspace": workspace,
             "attached": worker.terminal_attached,
             "attached_by": worker.attachment_owner,
+            "share_epoch": worker._share_epoch,
+            "share_mutations_v1": True,
             "process_status": self.process_status,
         }
         self.process_status = ""
@@ -1543,6 +1530,54 @@ def test_workspace_browsing_endpoints(tmp_path):
             assert client.get("/api/sessions/s1/branch").json()["git"] in {True, False}
     finally:
         outside.unlink()
+
+
+@pytest.mark.parametrize("path_kind", ["relative", "absolute", "symlink"])
+def test_shared_file_previews_stay_in_workspace(tmp_path, monkeypatch, path_kind):
+    workspace = tmp_path / "workspace"
+    inside = workspace / "docs"
+    outside = tmp_path / "workspace-other"
+    for directory in (inside, outside):
+        directory.mkdir(parents=True)
+        (directory / "note.txt").write_text(directory.name, encoding="utf-8")
+        (directory / "doc.pdf").write_bytes(b"%PDF-1.4\n" + directory.name.encode())
+
+    if path_kind == "symlink":
+        (workspace / "in-link").symlink_to(inside, target_is_directory=True)
+        (workspace / "out-link").symlink_to(outside, target_is_directory=True)
+        local, other = "in-link", "out-link"
+    elif path_kind == "absolute":
+        local, other = str(inside), str(outside)
+    else:
+        local, other = "docs", "../workspace-other"
+
+    hub = make_hub()
+    session = add_session(hub, "s1", cwd=str(workspace))
+    session.attach_status({"share_epoch": "fixture-epoch", "share_mutations_v1": True})
+    monkeypatch.setattr(hub, "_start_poller", lambda: None)
+    owner = "/api/sessions/s1"
+    with TestClient(hub.app) as client:
+        csrf = login(client)
+        grant = client.post(owner + "/shares", json={"mode": "collab"}, headers={"x-csrf-token": csrf}).json()
+        base = f"/s/{grant['id']}"
+        assert client.post(base + "/api/exchange", json={"token": grant["token"]}).is_success
+        # Keep both cookies: the route, not the presence of an owner login, sets the scope.
+        guest = base + owner
+        for endpoint, name in (("file", "note.txt"), ("raw", "doc.pdf")):
+            local_path, other_path = f"{local}/{name}", f"{other}/{name}"
+            allowed = client.get(f"{guest}/{endpoint}", params={"path": local_path})
+            unrestricted = client.get(f"{owner}/{endpoint}", params={"path": other_path})
+            assert allowed.status_code == unrestricted.status_code == 200
+            if endpoint == "file":
+                assert (allowed.json()["text"], unrestricted.json()["text"]) == (inside.name, outside.name)
+            else:
+                assert allowed.content == (inside / name).read_bytes()
+                assert unrestricted.content == (outside / name).read_bytes()
+            assert client.get(f"{guest}/{endpoint}", params={"path": other_path}).status_code == 403
+
+        paths = [f"{local}/note.txt", f"{other}/note.txt"]
+        assert client.get(guest + "/files/exists", params={"path": paths}).json() == {"files": paths[:1]}
+        assert client.get(owner + "/files/exists", params={"path": paths}).json() == {"files": paths}
 
 
 def test_symlink_out_of_the_workspace_is_refused_for_listing(tmp_path):

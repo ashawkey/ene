@@ -68,11 +68,11 @@ The sidebar groups every live session on the machine:
 - **Order:** drag a row within **Open here** or **Available**, or press Alt+Up/Down on it. The order is shared by every browser on this hub and kept in `~/.ene/hub-order.json`, so it survives reloads and hub restarts. New sessions go last; sessions in a terminal and search results cannot be moved.
 - **Scroll position:** each session keeps its place when you switch away; one that was following the latest output stays at the bottom.
 - **Rename:** click the session name in the header; Enter saves (same as `/name <name>`), Escape cancels.
-- **Row actions:** star, detach, and end buttons appear over the right end of a sidebar row on hover or keyboard focus, so names and folders use the full width. On touch screens they stay visible.
-- **Star:** click the star icon on any sidebar row or in the session header (same as `/star`). A small star beside the name marks starred sessions. Live starred sessions stay in their live group; stopped ones appear under **Starred** at the bottom so you can resume them after a stop or reboot.
+- **Row actions:** only detach and end buttons appear over the right end of a sidebar row on hover or keyboard focus, so names and folders use the full width. On touch screens they stay visible.
+- **Star:** click the star icon at the top right of the open session (same as `/star`). A small star beside the name marks starred sessions. Live starred sessions stay in their live group; stopped ones appear under **Starred** at the bottom so you can resume them after a stop or reboot. If their saved history no longer exists, remove the stale entry under **Settings → Unavailable starred history**.
 - **Fork:** `/fork [name]` opens the new session here and switches to it; the original stays open under **Open here**.
 - **Clear:** `/clear` starts a new unnamed session in the same workspace with the same model, switches to it automatically, and stops the old one (its conversation remains resumable).
-- **Detach:** the unlink icon in the session header or on an "Open here" sidebar row; one click. The worker keeps running.
+- **Detach:** click the unlink icon on an **Open here** sidebar row. If other browsers are viewing the session, click again to confirm. The worker keeps running.
 - **Git branch:** the header chip shows the current branch (or short commit when detached) and refreshes after each round. Click **Refresh Git branch** beside the chip to check immediately after switching branches outside the Web UI.
 - **End:** the power icon on a sidebar row; click twice to confirm. Terminal-owned sessions cannot be ended from the browser.
 - **State icon:** question mark = a question waits for your answer; spinner = working (model call or command); hourglass = idle in the foreground while background processes run or queued input remains; check = waiting for your input. A blue dot marks sessions that finished while you were elsewhere.
@@ -81,6 +81,27 @@ The sidebar groups every live session on the machine:
 - **Hub name:** the sidebar header and browser tab title show the hub machine's hostname, so tabs from different hubs stay distinguishable.
 - **Collapse:** the panel icon in the sidebar header (or Ctrl/Cmd+B) shrinks the sidebar to an icon rail; click a session there to switch or attach. The choice is remembered.
 - **Resize:** drag the edge between the sidebar and the conversation; double-click it to reset. Widths are remembered.
+
+### Share live sessions
+
+1. Choose **Share sessions** beside **New session** in the sidebar. Select one to 16 live sessions in the left column. If a selected session changes conversations before you create the link, select it again.
+2. Choose **Read-only** or **Collaborator** for the whole link, then **Create link**. Copy each new URL from **Active links** before closing. Closing the dialog discards the copyable URLs, not the grants. Use a hub address your recipient can reach (prefer HTTPS).
+3. The recipient opens the link without the hub login token and uses **Search sessions** under the Ene logo to filter and switch between shared sessions. Ctrl/Cmd+K focuses the search. Its footer shows connection status, notification sounds, and local appearance and sound settings.
+
+| Mode | What the recipient can do |
+| --- | --- |
+| **Read-only** (default) | Read conversation history and follow live replies, including tool calls and their output. No sending messages, file browsing, terminal access, detach, or end. |
+| **Collaborator** | Send messages, answer or dismiss `ask_user` questions, use workspace files and terminals, and attach, detach, or end any session on the link. No hub-wide session list or share management. |
+
+Only the owner can answer or dismiss command selection and text prompts, even if the dialog was already open when a collaborator joined. `/agents`, `/auth`, `/clear`, `/fork`, `/login`, `/logout`, `/resume`, and `/star` are owner-only, including when queued with `/wait`.
+
+Anyone with the link has its permissions. Check the transcript for sensitive content before sharing. Give collaborator links only to people you trust with **shell access as the hub user**: the session boundary limits the Web UI, not what the shell or agent can do on the machine.
+
+Links expire after 24 hours or when the hub restarts. Ending a session or switching its conversation removes only that session from the link. When none remain, the link stops working. Once a replacement conversation is ready, select it in a **new** link; the old link never follows it.
+
+Shared actions, including queued messages and ending a worker, apply only to the conversation that was shared. If a worker’s identity temporarily cannot be verified, guest access is suspended rather than transferred to another conversation. Use an up-to-date worker for sharing.
+
+To cut access earlier, use the broken-link icon beside the entry in **Active links**; open guest tabs disconnect. Refocusing the dialog refreshes its list. Revocation does not erase content already seen or undo actions a collaborator started.
 
 ## Conversation
 
@@ -130,7 +151,7 @@ The sidebar groups every live session on the machine:
 - Each file becomes a chip with upload progress; × removes it (and deletes the uploaded file). Send waits until every chip has finished.
 - Sending appends `Attached: @.ene/uploads/<conversation>/<id>/<name>` to the message, so the agent can read the files with its file tools.
 - Up to 10 files per message, 100 MB each. Spaces in names become `_`.
-- **Cleanup:** attachments never sent are deleted when the session ends or the hub stops. Sent ones are kept for resumed conversations and swept after 7 days. `.ene/` is ignored by Git.
+- **Cleanup:** unsent attachments are deleted when the session ends or the hub stops. Files referenced by a dispatched shared message are kept even if its acknowledgement is lost, so a resumed conversation does not point to a deleted file. Kept attachments are swept after 7 days. `.ene/` is ignored by Git.
 
 ## Inspector
 

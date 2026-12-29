@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { setCsrf } from './api'
+import { shareBase } from './share'
 import { bytes } from './format'
 import { newActionId } from './ids'
 import type { ClientAction, ServerEvent } from './protocol'
@@ -209,7 +210,7 @@ export function useSession(sessionId: string, onGone: () => void, visible = true
         after: String(viewRef.current.lastSeq),
         active: viewing ? '1' : '0',
       })
-      return `${protocol}://${location.host}/api/ws?${query}`
+      return `${protocol}://${location.host}${shareBase}/api/ws?${query}`
     },
     onMessage,
     // 4400: the hub refused this page's origin (the control channel says why).

@@ -22,6 +22,7 @@ from typing import Any, Callable
 from ene.live import (
     REQUEST_TIMEOUT,
     START_TIMEOUT,
+    STOP_TIMEOUT,
     TERMINAL_PING_INTERVAL,
     LiveError,
     connect,
@@ -37,11 +38,13 @@ class WorkerLink:
         self,
         record: dict[str, Any],
         *,
+        on_status: Callable[[dict[str, Any]], None],
         on_event: Callable[[dict[str, Any]], None],
         on_closed: Callable[[], None],
     ):
         self.record = record
         self.runtime_id = str(record.get("runtime_id", ""))
+        self.on_status = on_status
         self.on_event = on_event
         self.on_closed = on_closed
         self.sock: socket.socket | None = None
@@ -55,13 +58,14 @@ class WorkerLink:
 
     # -- lifecycle ----------------------------------------------------------
 
-    def attach(self) -> dict[str, Any]:
+    def attach(self, share_epoch: str | None = None) -> dict[str, Any]:
         """Take the worker's attachment slot and return its status payload.
 
         Raises :class:`~ene.live.LiveBusyError` when a terminal already owns
         the session, and :class:`~ene.live.LiveError` for transport failures.
         """
-        sock = connect(self.record, "attach", client="web")
+        sock = (connect(self.record, "attach", client="web") if share_epoch is None else
+                connect(self.record, "share_attach", client="web", share_epoch=share_epoch))
         try:
             attached = recv_frame(sock)
             # Replay and live events arrive without a deadline; the ping thread
@@ -72,6 +76,8 @@ class WorkerLink:
             raise LiveError("Could not attach to the live session") from exc
         self.sock = sock
         session = attached.get("session", {})
+        # Establish snapshot identity before a live boundary can invalidate it.
+        self.on_status(session if isinstance(session, dict) else {})
         self._reader = threading.Thread(
             target=self._read_loop, name=f"ene-hub-link-{self.runtime_id[:8]}",
             daemon=True,
@@ -135,9 +141,18 @@ class WorkerLink:
             self._action_waiters[request_id] = (done, response)
         try:
             self.send({**message, "request_id": request_id})
-            timeout = REQUEST_TIMEOUT + START_TIMEOUT if message.get("type") == "fork_reply" else REQUEST_TIMEOUT
-            if not done.wait(timeout):
-                raise LiveError("Live-session action timed out")
+            action = message.get("action")
+            scoped_stop = (message.get("type") == "share_action" and isinstance(action, dict)
+                           and action.get("type") == "process_stop")
+            if scoped_stop:
+                # Terminate/kill, output draining, and child cleanup can each
+                # outlast an ordinary RPC. A timeout doesn't cancel the stop.
+                if not done.wait(STOP_TIMEOUT):
+                    raise LiveError("Process stop timed out; exit is not confirmed.")
+            else:
+                timeout = REQUEST_TIMEOUT + START_TIMEOUT if message.get("type") == "fork_reply" else REQUEST_TIMEOUT
+                if not done.wait(timeout):
+                    raise LiveError("Live-session action timed out")
             return response
         finally:
             with self._action_lock:
@@ -163,7 +178,9 @@ class WorkerLink:
                 elif kind == "action_result":
                     request_id = str(message.get("request_id", ""))
                     with self._action_lock:
-                        waiter = self._action_waiters.get(request_id)
+                        # A final verdict (detach/end) can be immediately followed
+                        # by EOF. Never overwrite that verdict with a link error.
+                        waiter = self._action_waiters.pop(request_id, None)
                     if waiter is not None:
                         done, response = waiter
                         response.update(message)
@@ -172,6 +189,7 @@ class WorkerLink:
             pass
         finally:
             self.stopped.set()
+            self.sock.close()
             with self._action_lock:
                 waiters = list(self._action_waiters.values())
             for done, response in waiters:

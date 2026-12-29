@@ -11,7 +11,7 @@ import threading
 import time
 import uuid
 from collections import deque
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field
 from typing import Any, Awaitable, Callable
 
@@ -85,6 +85,43 @@ def parse_wait_command(text: str) -> tuple[float, str] | None:
     if not prompt:
         raise ValueError("A prompt is required after the wait duration.")
     return delay, prompt
+
+
+_AT_PATH_RE = re.compile(r"(?<!\S)@([#\w./\\~+-]+)")
+
+
+def strip_at_marks(query: str) -> str:
+    """Strip file-reference prefixes, leaving email addresses untouched."""
+    # A root file named #<uuid> must remain a path, not become a peer mention.
+    return _AT_PATH_RE.sub(lambda m: "./" + m[1] if m[1].startswith("#") else m[1], query)
+
+
+OWNER_ONLY_COMMANDS = frozenset({
+    "/fork", "/clear", "/resume", "/star", "/agents", "/auth", "/login", "/logout",
+})
+
+
+def shared_input_error(text: str, owner_only=OWNER_ONLY_COMMANDS) -> str | None:
+    """Classify a raw submission (or its queued/echoed text) for guest access.
+
+    The broker unwraps /wait once, then dispatch strips @ file-reference
+    marks. Do not treat mentions in prose or absolute paths as commands.
+    """
+    text = text.strip()
+    if not text.startswith(("/", "@/")):
+        return None
+    try:
+        wait = parse_wait_command(text)
+    except ValueError as exc:
+        return str(exc)
+    name = strip_at_marks((wait[1] if wait else text).split(maxsplit=1)[0]).lower()
+    if name == "/wait":
+        # A nested or aliased wrapper isn't a supported deferred submission;
+        # its arguments could themselves be an owner-only command.
+        return "Use a single /wait before the prompt."
+    if name in owner_only:
+        return "Owner access required for this command."
+    return None
 
 
 _SLASH_COMMAND_RE = re.compile(r"/[A-Za-z0-9][\w.:-]*")
@@ -292,6 +329,12 @@ class EventHub:
             return self._seq
 
     @property
+    def reset_seq(self) -> int:
+        """The current timeline's lower boundary, including after buffer eviction."""
+        with self._cond:
+            return self._reset_seq
+
+    @property
     def oldest_seq(self) -> int:
         """Sequence number of the oldest retained event (or the next event)."""
         with self._cond:
@@ -341,6 +384,8 @@ class UserSubmission:
     action_id: str | None = None
     ready_at: float | None = None
     steer: bool = True
+    # Only Hub guest input is bound to a conversation generation.
+    share_epoch: str | None = None
 
     @property
     def ready(self) -> bool:
@@ -353,7 +398,9 @@ class UserSubmission:
         ``/wait`` messages (non-steering or delayed) stand alone, so a plain
         follow-up never silently inherits their deferred delivery.
         """
-        return self.steer and self.ready_at is None and not is_local_query(self.text)
+        # An @-prefixed slash command still dispatches as a command. Never
+        # merge it (and its arguments) into an otherwise shared plain message.
+        return self.steer and self.ready_at is None and not is_local_query(strip_at_marks(self.text))
 
     @property
     def ready_at_wall(self) -> float | None:
@@ -426,6 +473,7 @@ class InputBroker:
         *,
         delay: float = 0,
         steer: bool = True,
+        share_epoch: str | None = None,
     ) -> UserSubmission:
         text = sanitize_unicode(text).strip()
         if not text:
@@ -436,6 +484,12 @@ class InputBroker:
             steer = False
         if len(text.encode("utf-8")) > EVENT_TEXT_LIMIT:
             raise ValueError("Message is too large.")
+        if share_epoch is not None:
+            # A deferred command must not become a second, unguarded worker
+            # lifecycle protocol. Only share_end may end a shared session.
+            query = strip_at_marks(text).lower()
+            if query in ("exit", "quit") or query.split(maxsplit=1)[0] in ("/exit", "/quit"):
+                raise ValueError("Use the shared session's end action instead.")
         if not math.isfinite(delay) or delay < 0:
             raise ValueError("Delay must be a non-negative number of seconds.")
         item = UserSubmission(
@@ -445,6 +499,7 @@ class InputBroker:
             action_id=action_id,
             ready_at=time.monotonic() + delay if delay else None,
             steer=steer,
+            share_epoch=share_epoch,
         )
         with self._lock:
             existing = self._submission
@@ -467,6 +522,7 @@ class InputBroker:
                     id=item.id,
                     action_id=action_id,
                     steer=existing.steer and item.steer,
+                    share_epoch=item.share_epoch,
                 )
                 self.events.publish(
                     "pending_cleared", id=existing.id, reason="merged"
@@ -482,6 +538,7 @@ class InputBroker:
                 ready_at=item.ready_at_wall,
                 steer=item.steer,
                 appendable=item.appendable,
+                **({"owner_only": True} if shared_input_error(item.text) else {}),
             )
             listeners = tuple(self._listeners)
             if delay:
@@ -495,7 +552,7 @@ class InputBroker:
     @staticmethod
     def can_append(existing: UserSubmission, item: UserSubmission) -> bool:
         """Whether *item* may be appended to the pending *existing* message."""
-        return existing.appendable and item.appendable
+        return existing.share_epoch == item.share_epoch and existing.appendable and item.appendable
 
     def accepts_while_pending(self, text: str) -> bool:
         """Client-side hint: whether *text* could join the current pending message."""
@@ -504,7 +561,7 @@ class InputBroker:
         return (
             existing is not None
             and existing.appendable
-            and not is_local_query(text.strip())
+            and not is_local_query(strip_at_marks(text.strip()))
         )
 
     def get_nowait(self, submission_id: str | None = None) -> UserSubmission:
@@ -515,6 +572,12 @@ class InputBroker:
                 submission_id is not None and item.id != submission_id
             ):
                 raise queue.Empty
+            # ID-based consumers steer or run instant commands alongside the
+            # round thread. Shared commands run ONLY on the serial round thread
+            # (unkeyed consume), which also owns all conversation transitions.
+            if (submission_id is not None and item.share_epoch is not None
+                    and is_local_query(strip_at_marks(item.text))):
+                raise queue.Empty
             self._submission = None
             if self._ready_timer is not None:
                 self._ready_timer.cancel()
@@ -523,6 +586,20 @@ class InputBroker:
             listeners = tuple(self._listeners)
         self._notify(listeners)
         return item
+
+    def retire_shared_input(self) -> None:
+        """Drop queued guest input at a generation boundary without returning a draft."""
+        with self._lock:
+            item = self._submission
+            if item is None or item.share_epoch is None:
+                return
+            self._submission = None
+            if self._ready_timer is not None:
+                self._ready_timer.cancel()
+                self._ready_timer = None
+            self.events.publish("pending_cleared", id=item.id, reason="retired")
+            listeners = tuple(self._listeners)
+        self._notify(listeners)
 
     def withdraw(
         self,
@@ -546,6 +623,7 @@ class InputBroker:
                 reason="withdrawn",
                 action_id=action_id,
                 text=item.text,
+                **({"owner_only": True} if shared_input_error(item.text) else {}),
             )
             listeners = tuple(self._listeners)
         self._notify(listeners)
@@ -982,18 +1060,23 @@ class CancellationToken:
             self._event.clear()
         self.events.publish("operation_end", id=operation_id)
 
-    def cancel(self, operation_id: str | None = None) -> bool:
-        with self._lock:
-            if self._operation_id is None:
+    def cancel(self, operation_id: str | None = None, *, choice_only: bool = False) -> bool:
+        # ask() checks the cancellation event and installs its prompt under
+        # this same condition. Never set the event based on a stale prompt
+        # snapshot, or cancel a different prompt after releasing the condition.
+        with self.prompts._cond if self.prompts is not None else nullcontext():
+            prompt = self.prompts.active if self.prompts is not None else None
+            if choice_only and prompt is not None and prompt.kind != "choice":
                 return False
-            if operation_id is not None and operation_id != self._operation_id:
-                return False
-            active = self._operation_id
-            self._event.set()
-        if self.prompts is not None:
-            prompt = self.prompts.active
-            if prompt is not None:
-                self.prompts.cancel(prompt.id, source="operation")
+            with self._lock:
+                if self._operation_id is None:
+                    return False
+                if operation_id is not None and operation_id != self._operation_id:
+                    return False
+                active = self._operation_id
+                self._event.set()
+        if prompt is not None:
+            self.prompts.cancel(prompt.id, source="operation")
         self.events.publish("operation_cancelled", id=active)
         return True
 

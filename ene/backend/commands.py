@@ -191,8 +191,15 @@ class AgentCommandsMixin:
     def _handle_command(self, raw: str) -> bool:
         """Handle a /command.  Returns True if the agent loop should stop."""
         command_output = getattr(self.console, "command_output", None)
-        with command_output() if command_output is not None else nullcontext():
-            return self._dispatch_command(raw)
+        name = raw.split(maxsplit=1)[0].lower()
+        with command_output(name=name) if command_output is not None else nullcontext():
+            try:
+                return self._dispatch_command(raw)
+            except Exception as exc:
+                # Keep unexpected failures inside the same privacy boundary as
+                # expected errors; the outer round handler has no command origin.
+                self.console.warn(f"{name} failed: {exc}", exc_info=getattr(self, "verbose", False))
+                return False
 
     def _dispatch_command(self, raw: str) -> bool:
         cmd = raw.split()[0][1:].lower()
@@ -250,6 +257,8 @@ class AgentCommandsMixin:
             self._cmd_tools(raw)
         elif cmd == "persona":
             self._cmd_persona(raw)
+        elif cmd not in self.COMMANDS:
+            self.console.warn(f"Unknown command: /{cmd}. Type /help for available commands.")
 
         return False
 
@@ -584,21 +593,43 @@ class AgentCommandsMixin:
         except Exception as e:
             self.console.warn(f"Could not save continued round: {e}")
 
-    def stop_managed_process(self, process_id: str, label: str | None = None) -> bool:
-        """Stop one managed process or subagent by exact ID and report it in the console."""
+    def stop_managed_process(
+        self, process_id: str, label: str | None = None, *, expected_turn: int | None = None,
+    ) -> dict:
+        """Stop an exact target; a cancellation request alone does not confirm exit."""
         has_subagent = getattr(self.tool_executor, "has_subagent", None)
-        if callable(has_subagent) and has_subagent(process_id):
+        if expected_turn is not None:
+            # A deferred stop of turn N must not cancel turn N+1 of the same
+            # subagent. Claim it under the same locks as completion and resume;
+            # stop_requested prevents a resume while the slow stop runs unlocked.
+            manager = self.tool_executor.subagents
+            with manager._lock:
+                record = manager._records.get(process_id)
+            if record is None:
+                return {"ok": False, "error": "The selected subagent no longer exists."}
+            with record.notify_lock, manager._lock:
+                if (manager._records.get(process_id) is not record
+                        or not record.running or record.turns != expected_turn):
+                    return {"ok": False, "error": "The selected subagent turn is no longer running."}
+                record.stop_requested = True
+            result = manager.stop(process_id)
+            noun = "subagent"
+        elif callable(has_subagent) and has_subagent(process_id):
             result = self.tool_executor.stop_subagent(process_id)
             noun = "subagent"
         else:
             result = self.tool_executor.execute("stop_process", {"process_id": process_id}, user_command=True)
             noun = "process"
-        if not result["success"]:
-            self.console.warn(result["error"])
-            return False
         suffix = f" ({label})" if label else ""
-        self.console.system(f"Stopped {noun} {process_id}{suffix}.")
-        return True
+        if not result["success"]:
+            error = result["error"]
+        elif result.get("status") != "exited":
+            error = f"Stop requested for {noun} {process_id}{suffix}; exit is not confirmed."
+        else:
+            self.console.system(f"Stopped {noun} {process_id}{suffix}.")
+            return {"ok": True}
+        self.console.warn(error)
+        return {"ok": False, "error": error}
 
     def _cmd_ps(self, raw: str) -> None:
         """List, inspect, or stop a managed process by ID or label."""
@@ -1235,8 +1266,7 @@ class AgentCommandsMixin:
         if len(parts) < 2 or not parts[1].strip():
             lines = [
                 f"[bold blue]Current model:[/bold blue] [cyan]{self.provider_name}/{self.model}[/cyan]"
-                + (f" (alias: {self.model_alias})" if self.model_alias else "")
-                + f" · {self.provider.auth_status()}",
+                + (f" (alias: {self.model_alias})" if self.model_alias else ""),
                 "[bold blue]Available models:[/bold blue]",
             ]
             for name, mc in openai_conf.items():
@@ -1329,8 +1359,7 @@ class AgentCommandsMixin:
         )
         self.console.system(
             f"Switched to model: {self.model} via {self.provider_name} "
-            f"(context: {self.context_length:,} tokens, reasoning: {reasoning}, "
-            f"auth: {self.provider.auth_status()})"
+            f"(context: {self.context_length:,} tokens, reasoning: {reasoning})"
         )
 
     def _auth_provider(self, raw: str):
@@ -1359,10 +1388,16 @@ class AgentCommandsMixin:
         return create_provider(provider_name, settings), provider_name, True
 
     def _auth_interaction(self) -> AuthInteraction:
+        def notify(message: str) -> None:
+            # The provider owns the callback and may invoke it off-thread.
+            command_output = getattr(self.console, "command_output", None)
+            with command_output(name="/login") if command_output is not None else nullcontext():
+                self.console.print(message, markup=False)
+
         return AuthInteraction(
             select=lambda message, choices: self.console.select(message, choices),
             prompt=lambda message: self.console.ask_text(message),
-            notify=lambda message: self.console.print(message, markup=False),
+            notify=notify,
             cancelled=lambda: bool(
                 self.cancellation is not None and self.cancellation.cancelled
             ),
@@ -1374,11 +1409,9 @@ class AgentCommandsMixin:
         try:
             provider, provider_name, temporary = self._auth_provider(raw)
             with self._operation("authentication"):
-                with self.console.thinking(
-                    label="Authenticating",
-                    progress=True,
-                    status_suffix=provider_name,
-                ):
+                # Operation/indicator state is shared separately from replies;
+                # keep provider/account details in the tagged command notices.
+                with self.console.thinking(label="Authenticating", progress=True):
                     provider.login(self._auth_interaction())
             self.console.system(
                 f"Logged in to {provider_name}: {provider.auth_status()}"

@@ -1,4 +1,4 @@
-import { CaseSensitive, ChevronDown, ChevronUp, Folder, GitBranch, History, PanelLeft, Pencil, PanelRightClose, PanelRightOpen, RefreshCw, Regex, Search, Star, Unlink, Users, WholeWord, X } from 'lucide-react'
+import { CaseSensitive, ChevronDown, ChevronUp, Folder, GitBranch, History, PanelLeft, Pencil, PanelRightClose, PanelRightOpen, RefreshCw, Regex, Search, Star, Users, WholeWord, X } from 'lucide-react'
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 
 import { errorMessage, forkChoices, forkSession, gitBranch } from '../lib/api'
@@ -9,6 +9,7 @@ import type { GitBranch as GitBranchInfo, ProcessActivity, RoundStats, SessionSu
 import { encodeChoiceAnswer } from '../lib/protocol'
 import { type FindOptions, compileFind } from '../lib/codeFind'
 import { contextFraction, roundsVersion } from '../lib/session'
+import type { ShareMode } from '../lib/share'
 import { store } from '../lib/storage'
 import { ALL_FIND_ROLES, type FindScope, type FindStatus } from '../lib/useConversationFind'
 import { useSession } from '../lib/useSession'
@@ -25,11 +26,13 @@ import { ResizeHandle } from './ResizeHandle'
 import { Timeline } from './Timeline'
 import { SessionIdContext } from './Markdown'
 import { OpenProcessContext } from './TimelineItems'
-import { ContextRing, IconButton, LinkBanner, LinkDot, LoadingHint, StateIcon } from './ui'
+import { ContextRing, IconButton, LinkBanner, LoadingHint, StateIcon } from './ui'
 import { NO_AUTOFILL } from '../lib/noAutofill'
 import { MOD_KEY } from '../lib/platform'
 
 const FIND_OPTIONS_KEY = 'ene.find'
+// The hub also rejects these owner-only commands on the scoped session socket.
+const ownerCommands = new Set(['fork', 'clear', 'resume', 'star', 'agents', 'auth', 'login', 'logout'])
 
 /** Find toggles, shared by every session and kept across reloads. */
 function loadFindOptions(): FindOptions {
@@ -45,14 +48,13 @@ function loadFindOptions(): FindOptions {
 
 export function SessionPane({
   summary,
+  mode,
   active,
   inspector,
   onInspector,
   inspectorMaximized,
   onToggleInspectorWidth,
-  onDetach,
   onToggleStar,
-  detaching,
   onGone,
   onForked,
   onLegacyFork,
@@ -62,14 +64,13 @@ export function SessionPane({
   onFindOpen,
 }: {
   summary: SessionSummary
+  mode: ShareMode | null
   active: boolean
   inspector: InspectorTab | null
   onInspector: (tab: InspectorTab | null) => void
   inspectorMaximized: boolean
   onToggleInspectorWidth: () => void
-  onDetach: () => void
   onToggleStar?: () => void
-  detaching: boolean
   onGone: () => void
   onForked: (source: string, child: string) => void
   onLegacyFork: (source: string, local: boolean) => void
@@ -78,8 +79,12 @@ export function SessionPane({
   findOpen: boolean
   onFindOpen: (open: boolean) => void
 }) {
-  const session = useSession(summary.id, onGone, active, onQuestion, onLegacyFork)
+  const readOnly = mode === 'read'
+  const session = useSession(summary.id, onGone, active, readOnly ? undefined : onQuestion, mode ? undefined : onLegacyFork)
   const { view } = session
+  const commands = useMemo(() => mode
+    ? Object.fromEntries(Object.entries(view.commands).filter(([name]) => !ownerCommands.has(name)))
+    : view.commands, [mode, view.commands])
   const connected = session.status === 'open'
   const timeline = useRef<TimelineHandle | null>(null)
   const [viewing, setViewing] = useState<{ path: string; changed?: boolean; line?: number; view?: FileView } | null>(null)
@@ -144,6 +149,10 @@ export function SessionPane({
   }, [summary.id, onForked, forking])
   const submit = useCallback((text: string): boolean => {
     const trimmed = text.trim()
+    if (mode && ownerCommands.has(trimmed.match(/^\/(\S+)/)?.[1].toLowerCase() ?? '')) {
+      toast('This command is not available in a shared session.', 'info')
+      return false
+    }
     const match = /^\/fork(?:\s+([\s\S]+))?$/i.exec(trimmed)
     if (match) {
       const args = match[1] ?? ''
@@ -164,7 +173,7 @@ export function SessionPane({
       return session.answer(encodeChoiceAnswer([], trimmed))
     }
     return session.submit(text)
-  }, [answering, busy, fork, forking, session.answer, session.submit])
+  }, [mode, answering, busy, fork, forking, session.answer, session.submit])
   const fraction = contextFraction(view.context)
 
   useEffect(() => {
@@ -188,13 +197,13 @@ export function SessionPane({
   const [forkTimes, setForkTimes] = useState<Set<number>>()
   useEffect(() => {
     setForkTimes(undefined)
-    if (!active || !connected) return
+    if (mode || !active || !connected) return
     let current = true
     forkChoices(summary.id).then((choices) => {
       if (current) setForkTimes(new Set(choices.map((choice) => choice.created_at)))
     }).catch(() => { /* No verified fork points on a failed lookup. */ })
     return () => { current = false }
-  }, [active, connected, summary.id, summary.conversation_id, summary.state, view.streamKey, view.timelineResetSeq, filesRefresh, busy])
+  }, [mode, active, connected, summary.id, summary.conversation_id, summary.state, view.streamKey, view.timelineResetSeq, filesRefresh, busy])
 
   // The agent may switch branches, so re-check after each round as well.
   const [branch, setBranch] = useState<GitBranchInfo | null>(null)
@@ -202,14 +211,14 @@ export function SessionPane({
   const [completedBranchRefresh, setCompletedBranchRefresh] = useState(0)
   const branchLoading = branchRefresh !== completedBranchRefresh
   useEffect(() => {
-    if (!active) return
+    if (readOnly || !active) return
     let cancelled = false
     gitBranch(summary.id).then(
       (info) => { if (!cancelled) setBranch(info.git && info.branch ? info : null) },
       () => { /* Keep the last branch visible so the user can retry. */ },
     ).finally(() => { if (!cancelled) setCompletedBranchRefresh(branchRefresh) })
     return () => { cancelled = true }
-  }, [active, summary.id, summary.cwd, filesRefresh, branchRefresh])
+  }, [readOnly, active, summary.id, summary.cwd, filesRefresh, branchRefresh])
 
   const openStats = useCallback(() => onInspector('stats'), [onInspector])
   const { command } = session
@@ -249,34 +258,11 @@ export function SessionPane({
     return `Context ${compactNumber(context.context_tokens)}${limit}`
   }, [view.context])
 
-  const [detachArmed, setDetachArmed] = useState(false)
-  const detachDisarm = useRef(0)
-  useEffect(() => () => window.clearTimeout(detachDisarm.current), [])
   const viewers = summary.viewers ?? 0
-  useEffect(() => {
-    if (viewers <= 1) setDetachArmed(false)
-  }, [viewers])
-  const handleDetach = useCallback(() => {
-    if (viewers > 1 && !detachArmed) {
-      setDetachArmed(true)
-      window.clearTimeout(detachDisarm.current)
-      detachDisarm.current = window.setTimeout(() => setDetachArmed(false), 3000)
-      const others = viewers - 1
-      toast(
-        `${others === 1 ? 'Another browser is' : `${others} other browsers are`} viewing this session — click Detach again to confirm.`,
-        'info',
-      )
-      return
-    }
-    setDetachArmed(false)
-    window.clearTimeout(detachDisarm.current)
-    onDetach()
-  }, [detachArmed, onDetach, viewers])
-
   const title = sessionTitle(summary)
 
   return (
-    <SessionIdContext.Provider value={summary.id}>
+    <SessionIdContext.Provider value={readOnly ? null : summary.id}>
     <section className={`pane ${active ? 'active' : ''} ${inspector && inspectorMaximized ? 'inspector-maximized' : ''}`} hidden={!active} aria-label={title}>
       <div className="pane-main">
         {active && inspector && !inspectorMaximized ? <ResizeHandle panel="inspector" /> : null}
@@ -284,13 +270,14 @@ export function SessionPane({
           <IconButton icon={PanelLeft} label="Sessions" className="menu-btn" onClick={onMenu} />
           <div className="pane-title">
             <StateIcon state={busy ? 'working' : summary.state} />
-            <SessionName
+            {readOnly ? <span className="clamp">{title}</span> : <SessionName
               name={summary.name}
               fallback={title}
               disabled={!connected}
               onRename={(name) => session.command(`/name ${name}`)}
-            />
-            <div className="pane-chips">
+            />}
+            {mode && <span className="share-badge">{readOnly ? 'Read-only' : 'Collaborator'}</span>}
+            {!readOnly && <div className="pane-chips">
               <button type="button" className="chip" onClick={() => onInspector('files')} data-tip={summary.cwd}>
                 <Folder size={12} /><span className="clamp">{basename(summary.cwd)}</span>
               </button>
@@ -320,22 +307,15 @@ export function SessionPane({
                   <span>{viewers}</span>
                 </span>
               ) : null}
-            </div>
+            </div>}
           </div>
           <span className="grow" />
-          <button type="button" className="context-btn" onClick={openStats} data-tip={contextTip} aria-label={contextTip}>
+          {!readOnly && <button type="button" className="context-btn" onClick={openStats} data-tip={contextTip} aria-label={contextTip}>
             <ContextRing fraction={fraction} />
             <span>{fraction !== null ? percent(fraction) : view.context ? compactNumber(view.context.context_tokens) : '—'}</span>
-          </button>
+          </button>}
           <div className="header-actions">
             <IconButton icon={Search} label={`Find in conversation (${MOD_KEY}F)`} active={findOpen} onClick={() => onFindOpen(!findOpen)} />
-            {/* One toggle for the side panel; its own tabs pick files, terminal, library, stats, tasks, or info. */}
-            <IconButton
-              icon={inspector ? PanelRightClose : PanelRightOpen}
-              label={inspector ? 'Close panel' : 'Files, terminal, library, statistics, tasks, info'}
-              active={inspector !== null}
-              onClick={() => onInspector(inspector ? null : lastInspectorTab())}
-            />
             {onToggleStar && summary.conversation_id ? (
               <IconButton
                 icon={Star}
@@ -345,15 +325,12 @@ export function SessionPane({
                 onClick={onToggleStar}
               />
             ) : null}
-            <IconButton
-              icon={Unlink}
-              tone={detachArmed ? 'danger' : undefined}
-              active={detachArmed}
-              label={detachArmed ? `Click again to detach (${viewers} viewing)` : 'Detach (keeps running)'}
-              busy={detaching}
-              onClick={handleDetach}
-            />
-            <LinkDot status={session.status} />
+            {!readOnly && <IconButton
+              icon={inspector ? PanelRightClose : PanelRightOpen}
+              label={inspector ? 'Close panel' : mode ? 'Files, terminal, statistics, tasks, info' : 'Files, terminal, library, statistics, tasks, info'}
+              active={inspector !== null}
+              onClick={() => onInspector(inspector ? null : lastInspectorTab())}
+            />}
           </div>
         </header>
 
@@ -411,7 +388,7 @@ export function SessionPane({
           </div>
         ) : null}
 
-        <OpenProcessContext.Provider value={openProcess}>
+        <OpenProcessContext.Provider value={readOnly ? null : openProcess}>
         <Timeline
           view={view}
           active={active}
@@ -422,9 +399,9 @@ export function SessionPane({
           findScope={findScope}
           findStep={findStep}
           onFindStatus={setFindStatus}
-          onOpenFile={openFile}
+          onOpenFile={readOnly ? undefined : openFile}
           forkTimes={active && connected ? forkTimes : undefined}
-          onTurn={connected ? runTurn : undefined}
+          onTurn={!readOnly && connected ? runTurn : undefined}
           onLoadOlder={session.loadOlder}
         />
         </OpenProcessContext.Provider>
@@ -434,6 +411,7 @@ export function SessionPane({
         )}
         <div className="dock">
           {active ? <LinkBanner status={session.status} onRetry={() => session.retry()} /> : null}
+          {!readOnly && <>
           {forking && <LoadingHint>Starting forked session…</LoadingHint>}
           <PlanCard plan={view.plan} collapsed={view.prompt !== null} />
           {view.prompt ? (
@@ -449,7 +427,7 @@ export function SessionPane({
             onWithdraw={session.withdraw}
             busy={busy}
             connected={connected}
-            commands={view.commands}
+            commands={commands}
             history={view.history}
             pending={view.pending}
             outbox={session.outbox}
@@ -468,6 +446,7 @@ export function SessionPane({
             efforts={view.context?.reasoning_efforts}
             onEffort={(level) => session.command(`/effort ${level}`)}
           />
+          </>}
         </div>
       </div>
 

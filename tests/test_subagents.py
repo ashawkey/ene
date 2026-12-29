@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
+import time
 
+from ene import TurnOutcome
 from ene.backend import LLMAgent
 from ene.backend.inbox import format_inbox_message
-from ene.backend.subagents import _SubagentEventLog
+from ene.backend.subagents import INBOX_RESPONSE_MAX_CHARS, _SubagentEventLog
 from ene.messages import Message, ToolCall
 from ene.providers import CompletionResult, CompletionStream, LLMProvider, ProviderUsage
-from ene.tools.formatting import format_tool_result
 from ene.tools.process_manager import process_status_snapshot
+from ene.tools.schemas import BUILTIN_TOOL_SCHEMAS
 from ene.ui import AgentConsole
-from ene.utils.io import AgentEvent, EventHub, InboxEvent
+from ene.utils.io import INBOX_EVENT_TEXT_LIMIT, AgentEvent, EventHub, InboxEvent
 
 
 class _FakeStream(CompletionStream):
@@ -109,7 +112,26 @@ def _make_agent(
     )
 
 
-def test_subagent_foreground_run_and_delegation_depth_limit(monkeypatch, tmp_path):
+def _wait_for_inbox(agent: LLMAgent, count: int = 1, timeout: float = 5.0) -> list[InboxEvent]:
+    """Wait until *count* inbox events arrive and return them."""
+    deadline = time.monotonic() + timeout
+    collected: list[InboxEvent] = []
+    while len(collected) < count and time.monotonic() < deadline:
+        events, _ = agent.input_broker.drain_events()
+        collected.extend(events)
+        if len(collected) < count:
+            time.sleep(0.02)
+    assert len(collected) >= count, f"Expected {count} inbox event(s), got {len(collected)}"
+    return collected
+
+
+def test_subagent_schema_exposes_minimal_background_interface():
+    props = set(BUILTIN_TOOL_SCHEMAS["subagent"]["function"]["parameters"]["properties"])
+    assert props == {"prompt", "agent_id", "label", "persona", "cwd"}
+    assert BUILTIN_TOOL_SCHEMAS["subagent"]["function"]["parameters"]["required"] == ["prompt"]
+
+
+def test_subagent_background_run_and_delegation_depth_limit(monkeypatch, tmp_path):
     seen_tools_by_call = []
 
     def make_provider(_name, _settings):
@@ -130,20 +152,20 @@ def test_subagent_foreground_run_and_delegation_depth_limit(monkeypatch, tmp_pat
         assert "subagent" in parent_tools
         assert "stop_subagent" in parent_tools
 
-        result = parent.tool_executor.execute(
+        launched = parent.tool_executor.execute(
             "subagent",
             {"prompt": "inspect parser", "label": "parser check", "persona": "explorer"},
         )
-        assert result["success"] is True, result
-        assert result["agent_id"] == "a1"
-        assert result["outcome"] == "completed"
-        assert result["persona"] == "explorer"
-        assert result["response"] == "child answer"
-        assert result["turns"] == 1
-        assert result["token_usage"]["total"] == 15
-        # The parent model reads plain text, not escaped JSON.
-        assert format_tool_result(result).startswith("Subagent a1 (explorer) completed")
-        assert format_tool_result(result).endswith("child answer")
+        assert launched["success"] is True, launched
+        assert launched["agent_id"] == "a1"
+        assert launched["status"] == "running"
+        assert launched["persona"] == "explorer"
+        assert launched["turns"] == 1
+
+        events = _wait_for_inbox(parent)
+        assert events[0].source == "agent:a1 parser check"
+        assert 'Subagent a1 (explorer) completed (turn 1, 15 tokens). Continue it with agent_id="a1".' in events[0].text
+        assert events[0].text.endswith("child answer")
 
         # Child runs with explorer tools only and never receives delegation tools.
         assert len(seen_tools_by_call) == 1
@@ -165,6 +187,9 @@ def test_subagent_foreground_run_and_delegation_depth_limit(monkeypatch, tmp_pat
         assert item["status"] == "exited"
         assert item["exit_code"] == 0
         assert item["events_bytes"] > 0
+
+        inspected_info = parent.subagents.record_info("a1")
+        assert inspected_info is not None and inspected_info["notify"] == "exit"
 
         events_out = parent.tool_executor.read_process_output("a1", stream="events")
         assert events_out["success"] is True
@@ -227,7 +252,9 @@ def test_subagent_continue_preserves_conversation_and_validates(monkeypatch, tmp
         )
         assert first["success"] is True, first
         assert first["agent_id"] == "a1"
-        assert first["response"] == "reply 1"
+        assert first["status"] == "running"
+        ev1 = _wait_for_inbox(parent)[0]
+        assert "reply 1" in ev1.text
 
         # Changing persona on an existing subagent is rejected.
         bad = parent.tool_executor.execute(
@@ -242,7 +269,9 @@ def test_subagent_continue_preserves_conversation_and_validates(monkeypatch, tmp
         assert second["success"] is True, second
         assert second["agent_id"] == "a1"
         assert second["turns"] == 2
-        assert second["response"] == "reply 2"
+        ev2 = _wait_for_inbox(parent)[0]
+        assert "turn 2" in ev2.text
+        assert "reply 2" in ev2.text
         assert any("step one" in text for text in received_messages[1])
         assert any("step two" in text for text in received_messages[1])
 
@@ -259,49 +288,19 @@ def test_subagent_continue_preserves_conversation_and_validates(monkeypatch, tmp
         parent.close()
 
 
-def test_subagent_parallel_foreground_calls_run_concurrently(monkeypatch, tmp_path):
+def test_subagent_concurrent_launches_report_other_running_siblings(monkeypatch, tmp_path):
     barrier = threading.Barrier(2, timeout=5.0)
+    release_second = threading.Event()
     providers_created = {"count": 0}
 
     def make_provider(_name, _settings):
         idx = providers_created["count"]
         providers_created["count"] += 1
-        if idx == 0:
-            turn = {"n": 0}
-
-            def parent_complete(_request):
-                turn["n"] += 1
-                if turn["n"] == 1:
-                    return CompletionResult(
-                        message=Message.assistant(
-                            "",
-                            tool_calls=[
-                                ToolCall(
-                                    id="c1",
-                                    name="subagent",
-                                    arguments=json.dumps({"prompt": "task A", "label": "A"}),
-                                ),
-                                ToolCall(
-                                    id="c2",
-                                    name="subagent",
-                                    arguments=json.dumps({"prompt": "task B", "label": "B"}),
-                                ),
-                            ],
-                        ),
-                        usage=None,
-                        finish_reason="tool_calls",
-                    )
-                return CompletionResult(
-                    message=Message.assistant("combined A+B"),
-                    usage=None,
-                    finish_reason="stop",
-                )
-
-            return _FakeProvider(parent_complete)
 
         def child_complete(request):
-            # Both children must reach the barrier concurrently; sequential execution would time out.
             barrier.wait()
+            if idx == 2:
+                release_second.wait(timeout=5.0)
             text = [m.text for m in request.messages if m.role == "user"][-1]
             return CompletionResult(
                 message=Message.assistant(f"done: {text}"),
@@ -312,36 +311,28 @@ def test_subagent_parallel_foreground_calls_run_concurrently(monkeypatch, tmp_pa
         return _FakeProvider(child_complete)
 
     parent = _make_agent(monkeypatch, tmp_path, make_provider)
-    seen_events: list = []
-    parent.events.add_listener(seen_events.append)
     try:
-        reply = parent.execute("run both")
-        assert reply == "combined A+B"
-        tool_msgs = [m.text for m in parent.context.messages if m.role == "tool"]
-        assert len(tool_msgs) == 2
-        assert "done: task A" in tool_msgs[0]
-        assert "done: task B" in tool_msgs[1]
+        r1 = parent.tool_executor.execute("subagent", {"prompt": "task A", "label": "A"})
+        r2 = parent.tool_executor.execute("subagent", {"prompt": "task B", "label": "B"})
+        assert r1["success"] and r1["agent_id"] == "a1"
+        assert r2["success"] and r2["agent_id"] == "a2"
 
-        tool_events = [e for e in seen_events if e.type in ("tool_start", "tool_result")]
-        assert [e.type for e in tool_events[:2]] == ["tool_start", "tool_start"]
-        assert [(e.data.get("call_id"), e.data.get("primary")) for e in tool_events[:2]] == [
-            ("c1", '"A"'),
-            ("c2", '"B"'),
-        ]
-        result_ids = {e.data.get("call_id"): e.data.get("label") for e in tool_events[2:]}
-        assert result_ids == {"c1": 'subagent "A"', "c2": 'subagent "B"'}
+        first_event = _wait_for_inbox(parent, count=1)[0]
+        assert "Subagent a1" in first_event.text
+        assert "Other subagent still running: a2." in first_event.text
+        assert "done: task A" in first_event.text
 
-        exec_indicators = [
-            e.data.get("suffix")
-            for e in seen_events
-            if e.type == "thinking_start" and e.data.get("label") == "Executing"
-        ]
-        assert exec_indicators == ['2× subagent · "A", "B"']
+        release_second.set()
+        second_event = _wait_for_inbox(parent, count=1)[0]
+        assert "Subagent a2" in second_event.text
+        assert "still running" not in second_event.text
+        assert "done: task B" in second_event.text
     finally:
+        release_second.set()
         parent.close()
 
 
-def test_subagent_background_notifies_inbox_and_holds_one_shot_open(monkeypatch, tmp_path):
+def test_subagent_notifies_inbox_and_holds_one_shot_open(monkeypatch, tmp_path):
     release = threading.Event()
     providers_created = {"count": 0}
 
@@ -364,7 +355,6 @@ def test_subagent_background_notifies_inbox_and_holds_one_shot_open(monkeypatch,
                                     arguments=json.dumps({
                                         "prompt": "slow audit",
                                         "label": "audit",
-                                        "background": True,
                                     }),
                                 )
                             ],
@@ -381,6 +371,7 @@ def test_subagent_background_notifies_inbox_and_holds_one_shot_open(monkeypatch,
                     )
                 inbox_msg = request.messages[-1].text
                 assert "Subagent a1" in inbox_msg
+                assert 'Continue it with agent_id="a1".' in inbox_msg
                 assert "audit clean" in inbox_msg
                 return CompletionResult(
                     message=Message.assistant("final: audit clean"),
@@ -409,7 +400,7 @@ def test_subagent_background_notifies_inbox_and_holds_one_shot_open(monkeypatch,
         parent.close()
 
 
-def test_stop_subagent_cancels_running_background_child_without_inbox(monkeypatch, tmp_path):
+def test_stop_subagent_cancels_running_child_without_inbox(monkeypatch, tmp_path):
     started = threading.Event()
     cancelled_seen = threading.Event()
 
@@ -425,7 +416,7 @@ def test_stop_subagent_cancels_running_background_child_without_inbox(monkeypatc
     try:
         launched = parent.tool_executor.execute(
             "subagent",
-            {"prompt": "long task", "label": "slow", "background": True},
+            {"prompt": "long task", "label": "slow"},
         )
         assert launched["success"] is True
         assert launched["status"] == "running"
@@ -443,7 +434,7 @@ def test_stop_subagent_cancels_running_background_child_without_inbox(monkeypatc
         parent.close()
 
 
-def test_failed_foreground_subagent_keeps_partial_response(monkeypatch, tmp_path):
+def test_failed_subagent_keeps_partial_response_in_inbox(monkeypatch, tmp_path):
     def make_provider(_name, _settings):
         # A content-filtered reply ends the child turn as failed with partial text.
         return _FakeProvider(
@@ -452,13 +443,119 @@ def test_failed_foreground_subagent_keeps_partial_response(monkeypatch, tmp_path
 
     parent = _make_agent(monkeypatch, tmp_path, make_provider)
     try:
-        result = parent.tool_executor.execute("subagent", {"prompt": "audit"})
-        assert result["success"] is False
-        assert result["agent_id"] == "a1"
-        text = format_tool_result(result)
-        assert "Subagent a1" in text
-        assert "partial findings" in text
-        assert "Unknown error" not in text
+        launched = parent.tool_executor.execute("subagent", {"prompt": "audit"})
+        assert launched["success"] is True
+        assert launched["agent_id"] == "a1"
+        ev = _wait_for_inbox(parent)[0]
+        assert "Subagent a1 (coder) failed" in ev.text
+        assert "Error:" in ev.text
+        assert "partial findings" in ev.text
+    finally:
+        parent.close()
+
+
+def _response_file(tmp_path, event):
+    # The pointer can precede or follow the preview and use native separators.
+    text = event.text.replace("\\", "/")
+    match = re.search(r"\.ene/processes/[^\n)]+?\.response\.md\b", text)
+    assert match, "Inbox notification omitted the response file path"
+    return tmp_path / match.group()
+
+
+def test_oversized_subagent_response_saves_clean_response_file(monkeypatch, tmp_path):
+    long_reply = "A" * (INBOX_RESPONSE_MAX_CHARS + 500) + "\nEND-MARKER"
+
+    def make_provider(_name, _settings):
+        return _FakeProvider(
+            lambda _r: CompletionResult(Message.assistant(long_reply), None, "stop")
+        )
+
+    parent = _make_agent(monkeypatch, tmp_path, make_provider)
+    try:
+        launched = parent.tool_executor.execute("subagent", {"prompt": "big report"})
+        assert launched["success"] is True
+        ev = _wait_for_inbox(parent)[0]
+        assert "truncated" in ev.text
+        saved = _response_file(tmp_path, ev)
+        assert saved.is_file()
+        assert saved.read_text(encoding="utf-8") == long_reply
+    finally:
+        parent.close()
+
+
+def test_continuation_waits_for_response_file(monkeypatch, tmp_path):
+    writing = threading.Event()
+    release = threading.Event()
+    first = "A" * (INBOX_RESPONSE_MAX_CHARS + 1)
+    second = "B" * (INBOX_RESPONSE_MAX_CHARS + 1)
+    replies = iter([first, second])
+    parent = _make_agent(monkeypatch, tmp_path, lambda _n, _s: _FakeProvider(
+        lambda _r: CompletionResult(Message.assistant(next(replies)), None, "stop")
+    ))
+    save = parent.subagents._save_response_file
+
+    def blocked_save(record, response):
+        if response == first:
+            writing.set()
+            assert release.wait(timeout=5.0)
+        return save(record, response)
+
+    monkeypatch.setattr(parent.subagents, "_save_response_file", blocked_save)
+    try:
+        launch = parent.tool_executor.execute
+        started = launch("subagent", {"prompt": "first"})
+        assert started["success"], started
+        followup = {"agent_id": started["agent_id"], "prompt": "next"}
+        assert writing.wait(timeout=5.0)
+        rejected = launch("subagent", followup)
+        assert not rejected["success"], rejected
+        assert "running" in rejected["error"]
+        assert parent.input_broker.inbox_size == 0
+
+        release.set()
+        ev1 = _wait_for_inbox(parent)[0]
+        resumed = launch("subagent", followup)
+        assert resumed["success"] and resumed["turns"] == 2, resumed
+        ev2 = _wait_for_inbox(parent)[0]
+        path1, path2 = _response_file(tmp_path, ev1), _response_file(tmp_path, ev2)
+        assert path1 != path2
+        assert path1.read_text(encoding="utf-8") == first
+        assert path2.read_text(encoding="utf-8") == second
+    finally:
+        release.set()
+        parent.close()
+
+
+def test_oversized_response_sanitizes_surrogates(monkeypatch, tmp_path):
+    tail = "🚀" * INBOX_RESPONSE_MAX_CHARS
+    monkeypatch.setattr(LLMAgent, "execute", lambda *_a, **_kw: "before\ud800after" + tail)
+    parent = _make_agent(monkeypatch, tmp_path, lambda _n, _s: _FakeProvider(None))
+    try:
+        launched = parent.tool_executor.execute("subagent", {"prompt": "report"})
+        assert launched["success"], launched
+        ev = _wait_for_inbox(parent)[0]
+        assert "before�after" in ev.text
+        assert _response_file(tmp_path, ev).read_text(encoding="utf-8") == "before�after" + tail
+    finally:
+        parent.close()
+
+
+def test_long_subagent_error_preserves_partial_response_pointer(monkeypatch, tmp_path):
+    partial = "partial findings\n" + "A" * INBOX_RESPONSE_MAX_CHARS
+
+    def failed_turn(child, *args, **kwargs):
+        child._last_turn_outcome = TurnOutcome.FAILED
+        child._last_error = "long error: " + "E" * INBOX_EVENT_TEXT_LIMIT
+        return partial
+
+    monkeypatch.setattr(LLMAgent, "execute", failed_turn)
+    parent = _make_agent(monkeypatch, tmp_path, lambda _n, _s: _FakeProvider(None))
+    try:
+        launched = parent.tool_executor.execute("subagent", {"prompt": "report"})
+        assert launched["success"], launched
+        ev = _wait_for_inbox(parent)[0]
+        assert "failed" in ev.text and "long error:" in ev.text
+        assert _response_file(tmp_path, ev).read_text(encoding="utf-8") == partial
     finally:
         parent.close()
 
@@ -493,7 +590,7 @@ def test_parallel_launches_cannot_exceed_concurrency_limit(monkeypatch, tmp_path
     try:
         threads = [
             threading.Thread(target=lambda: results.append(parent.tool_executor.execute(
-                "subagent", {"prompt": "task", "background": True}
+                "subagent", {"prompt": "task"}
             )))
             for _ in range(2)
         ]
@@ -508,7 +605,7 @@ def test_parallel_launches_cannot_exceed_concurrency_limit(monkeypatch, tmp_path
         parent.close()
 
 
-def test_subagent_inherits_parent_model_profile(monkeypatch, tmp_path):
+def test_subagent_inherits_parent_model_profile_and_effort(monkeypatch, tmp_path):
     parent = _make_agent(
         monkeypatch,
         tmp_path,
@@ -516,8 +613,10 @@ def test_subagent_inherits_parent_model_profile(monkeypatch, tmp_path):
     )
     try:
         parent.model_profile = "claude"
-        kwargs, _alias, _effort = parent.subagents._resolve_model(None, None)
+        kwargs = parent.subagents._parent_model_kwargs()
         assert kwargs["model_profile"] == "claude"
+        assert kwargs["reasoning_effort"] == "medium"
+        assert kwargs["model_alias"] == "test"
     finally:
         parent.close()
 

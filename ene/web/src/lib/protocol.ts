@@ -10,6 +10,8 @@ export type SessionSummary = {
   model: string
   host: string
   conversation_id: string
+  /** Owner-only: pins a share selection to the conversation displayed in the picker. */
+  share_epoch?: string
   preview: string
   /** 'web' when this hub owns the session, 'terminal' when a terminal does, '' when free. */
   attached_by: string

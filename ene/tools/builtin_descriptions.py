@@ -161,7 +161,6 @@ def _describe_subagent(args: dict[str, Any]) -> ToolCallDescription:
         quote_tool_call_value(primary),
         f"continue {args['agent_id']}" if args.get("agent_id") else "",
         str(args["persona"]) if args.get("persona") else "",
-        "background" if args.get("background") else "",
         f"cwd {args['cwd']}" if args.get("cwd") else "",
     )
 

@@ -27,7 +27,9 @@ export default defineConfig({
   },
   server: {
     proxy: {
-      '/api': {
+      // Keep guest documents in Vite. Forward only API requests, with the
+      // original Host and Origin headers so the hub can check them.
+      '^(?:/s/[^/?]+)?/api(?:/|\\?|$)': {
         target: 'http://127.0.0.1:8765',
         ws: true,
       },

@@ -31,7 +31,7 @@ You coordinate one bounded project work item through fresh implementor and revie
 - Use a fresh subagent (omit `agent_id`) for every phase; an implementor must never review its own work.
 
 ## Workflow
-1. Load `code-review`. Launch each subagent with `subagent(..., background=true)` and a concise `label`, then end your turn with a one-line status so the user can send input or cancel while it runs. The child's completion arrives as an inbox notification that starts your next round. Never launch a second child while one is active. If new input invalidates the active task or the user cancels, stop it with `stop_subagent` before relaunching.
+1. Load `code-review`. Launch each subagent with `subagent(...)` and a concise `label`, then end your turn with a one-line status so the user can send input or cancel while it runs. The child's completion arrives as an inbox notification that starts your next round. Never launch a second child while one is active. If new input invalidates the active task or the user cancels, stop it with `stop_subagent` before relaunching.
 2. Choose the mode from the user's requested outcome and pass the authorization boundary to each child:
    - **Review-only** (review, audit, recommendations): run **Review** and report. Findings are the deliverable, not permission to fix them.
    - **Review-and-fix** (fixes explicitly requested): start with **Review**.

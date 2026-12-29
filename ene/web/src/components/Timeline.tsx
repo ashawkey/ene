@@ -115,7 +115,7 @@ export const Timeline = memo(function Timeline({
   /** Moves the current match when it changes: +1 next, -1 previous. */
   findStep?: number
   onFindStatus?: (status: FindStatus) => void
-  onOpenFile: (path: string) => void
+  onOpenFile?: (path: string) => void
   /** Run a turn command on a reply; omitted when the commands are unavailable. */
   onTurn?: (action: TurnAction, at: number) => void
   forkTimes?: ReadonlySet<number>
@@ -430,7 +430,7 @@ export const Timeline = memo(function Timeline({
   const mark = (key: string) => (currentKey === key ? 'current' : '')
 
   return (
-    <OpenFileContext.Provider value={onOpenFile}>
+    <OpenFileContext.Provider value={onOpenFile ?? null}>
       <div
         className="timeline-scroller"
         ref={scroller}
@@ -446,7 +446,7 @@ export const Timeline = memo(function Timeline({
             <div className="notice debug" ref={sentinel}><Spinner size={14} /><span>Loading earlier history…</span></div>
           ) : null}
           {nodes.length === 0 && historyBefore === null ? (
-            <Empty icon={MessagesSquare}>Send a message to start.</Empty>
+            <Empty icon={MessagesSquare}>{onOpenFile ? 'Send a message to start.' : 'No messages yet.'}</Empty>
           ) : null}
           {nodes.flatMap((node, index) => [...(index === condensedAt ? [(
             <div className="notice debug" key="condensed">

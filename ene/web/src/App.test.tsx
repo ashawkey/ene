@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import App from './App'
+import * as ui from './components/ui'
+import { FakeSocket, control, session } from './test-socket'
 import { gitBranch } from './lib/api'
 import { playChime } from './lib/chime'
 
@@ -15,42 +17,6 @@ vi.mock('./lib/api', async (importOriginal) => ({
   sessionOptions: vi.fn(async () => ({ models: [], default_model: '', personas: [], reasoning_efforts: [] })),
   gitBranch: vi.fn(async () => ({ git: false, branch: '', detached: false })),
 }))
-
-class FakeSocket {
-  static all: FakeSocket[] = []
-  static OPEN = 1
-  static CONNECTING = 0
-  readyState = 0
-  onopen: (() => void) | null = null
-  onmessage: ((event: { data: string }) => void) | null = null
-  onclose: ((event: { code: number }) => void) | null = null
-
-  constructor(public url: string) {
-    FakeSocket.all.push(this)
-  }
-
-  send() {}
-
-  close() {
-    this.readyState = 3
-  }
-
-  open() {
-    this.readyState = 1
-    this.onopen?.()
-  }
-
-  push(message: Record<string, unknown>) {
-    this.onmessage?.({ data: JSON.stringify(message) })
-  }
-}
-
-const control = () => FakeSocket.all.filter((socket) => !socket.url.includes('session=')).at(-1)!
-
-const session = (state: string) => ({
-  id: 's1', title: 'one', name: 'one', cwd: '/work', model: 'm', host: '', conversation_id: 'c',
-  preview: '', attached_by: 'web', state, watchers: 0, background: 0,
-})
 
 let visibility: DocumentVisibilityState = 'visible'
 
@@ -79,6 +45,95 @@ afterEach(() => {
 })
 
 describe('App', () => {
+  it('keeps find and star in the header with the inspector last, and sharing and lifecycle actions in the sidebar', async () => {
+    const fetch = vi.fn(async (path: string, _init?: RequestInit) => Response.json({
+      sessions: [{ ...session('idle'), starred: path === '/api/starred' }], starred: [],
+    }))
+    vi.stubGlobal('fetch', fetch)
+    signIn('idle')
+    const pane = screen.getByRole('region', { name: 'one' })
+    expect(within(pane).queryByRole('button', { name: /share session|manage share links/i })).toBeNull()
+    const header = pane.querySelector('header')!
+    const toolbar = within(header.querySelector<HTMLElement>('.header-actions')!)
+    expect(toolbar.getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual([
+      expect.stringMatching(/^Find in conversation/), 'Star session', 'Files, terminal, library, statistics, tasks, info',
+    ])
+    expect(within(header).queryByRole('status')).toBeNull()
+    expect(within(header).queryByRole('button', { name: /detach|end session/i })).toBeNull()
+
+    const sidebar = within(screen.getByRole('navigation', { name: 'Sessions' }))
+    expect(sidebar.getByRole('button', { name: 'Detach (keeps running)' })).toBeInTheDocument()
+    expect(sidebar.getByRole('button', { name: 'End session' })).toBeInTheDocument()
+    expect(sidebar.getByRole('button', { name: 'Share sessions' })).toBeVisible()
+    expect(sidebar.queryByRole('button', { name: /star session|^share session$|manage share links/i })).toBeNull()
+    await act(async () => fireEvent.click(toolbar.getByRole('button', { name: 'Star session' })))
+    expect(fetch).toHaveBeenCalledWith('/api/starred', expect.objectContaining({ method: 'POST', body: '{"runtime_id":"s1"}' }))
+    expect(sidebar.getByRole('img', { name: 'Starred' })).toBeInTheDocument()
+    const unstar = toolbar.getByRole('button', { name: 'Unstar session' })
+    expect(unstar).toHaveAttribute('aria-pressed', 'true')
+    await act(async () => fireEvent.click(unstar))
+    expect(fetch).toHaveBeenCalledWith('/api/starred/remove', expect.objectContaining({ method: 'POST', body: '{"runtime_id":"s1"}' }))
+    expect(sidebar.queryByRole('img', { name: 'Starred' })).toBeNull()
+  })
+
+  it('manages global links for selected sessions, revealing the secret only at creation', async () => {
+    const first = { ...session('idle'), share_epoch: 'epoch-one' }
+    const second = { ...first, id: 's2', name: '', title: 'Second conversation', share_epoch: 'epoch-two' }
+    const third = { ...first, id: 's3', name: 'Unselected', title: 'Older title', attached_by: '', share_epoch: 'epoch-three' }
+    const existing = { id: 'previous', session_ids: [third.id], mode: 'read', expires_at: 2000000000 }
+    const created = { ...existing, id: 'created', session_ids: [first.id, second.id], mode: 'collab', token: 'secret' }
+    const fetch = vi.fn(async (path: string, init?: RequestInit) => Response.json(path === '/api/shares'
+      ? init?.method === 'POST' ? created : { shares: [existing] }
+      : {}))
+    vi.stubGlobal('fetch', fetch)
+    const copy = vi.spyOn(ui, 'copyText').mockResolvedValue(true)
+    signIn('idle')
+    act(() => control().push({ type: 'sessions', sessions: [first, second, third] }))
+    const sidebar = within(screen.getByRole('navigation', { name: 'Sessions' }))
+    fireEvent.click(sidebar.getByRole('button', { name: /Second conversation/ }))
+    fireEvent.click(sidebar.getByRole('button', { name: 'Share sessions' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'Share sessions' }))
+    await dialog.findByRole('button', { name: 'Revoke link previous' })
+    const shareRequests = () => fetch.mock.calls.filter(([url]) => url === '/api/shares')
+    expect(shareRequests().map(([, init]) => init?.method ?? 'GET')).toEqual(['GET'])
+    expect(dialog.getByRole('region', { name: 'Active links' })).toHaveTextContent(third.name)
+    const firstBox = dialog.getByRole('checkbox', { name: first.name })
+    const secondBox = dialog.getByRole('checkbox', { name: second.title })
+    expect(firstBox).not.toBeChecked()
+    expect(secondBox).toBeChecked()
+    expect(dialog.getByRole('checkbox', { name: third.name })).not.toBeChecked()
+    const create = dialog.getByRole('button', { name: 'Create link' })
+    fireEvent.click(secondBox)
+    expect(create).toBeDisabled()
+    fireEvent.click(firstBox)
+    fireEvent.click(secondBox)
+    expect(dialog.getByRole('radio', { name: 'Read-only' })).toBeChecked()
+    expect(dialog.getByText('Expires in 24h')).toBeVisible()
+    expect(dialog.queryByLabelText('New share link')).toBeNull()
+    fireEvent.click(dialog.getByRole('radio', { name: 'Collaborator' }))
+    expect(dialog.getByRole('note')).toHaveTextContent(/shell access/)
+    fireEvent.click(create)
+    const url = `${location.origin}/s/created/#secret`
+    expect(await dialog.findByLabelText('New share link')).toHaveValue(url)
+    const bodies = shareRequests().filter(([, init]) => init?.method === 'POST').map(([, init]) => JSON.parse(String(init?.body)))
+    expect(bodies).toEqual([{
+      session_ids: [first.id, second.id], mode: 'collab',
+      expected_epochs: { [first.id]: first.share_epoch, [second.id]: second.share_epoch },
+    }])
+    fireEvent.click(dialog.getByRole('radio', { name: 'Read-only' }))
+    const createdRow = within(dialog.getByLabelText('New share link').closest('li')!)
+    expect(createdRow.getByText('Collaborator')).toBeVisible()
+    expect(createdRow.getByText(first.name)).toBeVisible()
+    expect(createdRow.getByText(second.title)).toBeVisible()
+    await act(async () => fireEvent.click(createdRow.getByRole('button', { name: 'Copy share link' })))
+    expect(copy).toHaveBeenCalledExactlyOnceWith(url)
+    await act(async () => fireEvent.click(createdRow.getByRole('button', { name: 'Revoke link created' })))
+    expect(fetch).toHaveBeenCalledWith('/api/shares/created/revoke', expect.objectContaining({ method: 'POST' }))
+    expect(dialog.queryByLabelText('New share link')).toBeNull()
+    expect(dialog.queryByRole('button', { name: 'Revoke link created' })).toBeNull()
+    expect(dialog.getByRole('button', { name: 'Revoke link previous' })).toBeVisible()
+  })
+
   it('gets peer choices for the active composer without attaching to or sending to a peer', async () => {
     const peer = { peer_id: '7'.repeat(32), name: 'Notes', cwd: '/other', state: 'ready' }
     const fetch = vi.fn(async (path: string, _init?: RequestInit) => Response.json(
@@ -303,6 +358,23 @@ describe('App', () => {
     expect(document.title).not.toMatch(/^\(1\) /)
   })
 
+  it.each(['Settings', 'Share sessions'])('leaves page shortcuts alone while %s is open', async (name) => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ shares: [] })))
+    signIn('idle')
+    await act(async () => fireEvent.click(screen.getByRole('button', { name })))
+    const dialog = screen.getByRole('dialog', { name })
+    const target = within(dialog).getByRole('button', { name: 'Close' })
+    target.focus()
+    for (const [key, shiftKey] of [['f', false], ['p', false], ['f', true], ['k', false], ['b', false]] as const) {
+      expect(fireEvent.keyDown(target, { key, shiftKey, ctrlKey: true })).toBe(true)
+      expect(target).toHaveFocus()
+    }
+    expect(screen.queryByRole('search', { name: 'Conversation history' })).toBeNull()
+    expect(screen.queryByRole('complementary')).toBeNull()
+    fireEvent.keyDown(target, { key: 'Escape' })
+    expect(dialog).not.toBeInTheDocument()
+  })
+
   it('leaves Ctrl+letter text editing alone on macOS and uses Cmd', () => {
     vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel')
     signIn()
@@ -415,6 +487,27 @@ describe('App', () => {
       control().push({ type: 'focus', id: 's2', source: 's1' })
     })
     expect(screen.getByRole('region', { name: 'zero' })).toHaveClass('active')
+  })
+
+  it('removes an unavailable star by saved conversation identity from owner Settings only', async () => {
+    const missing = { workspace: '/old', conversation_id: 'abc', name: 'Lost history', available: false }
+    const saved = { ...missing, workspace: '/saved', name: 'Kept history', available: true }
+    const live = { ...session('done'), starred: true }
+    const fetch = vi.fn(async () => Response.json({ sessions: [live], starred: [saved] }))
+    vi.stubGlobal('fetch', fetch)
+    signIn('idle')
+    act(() => control().push({ type: 'sessions', sessions: [live], starred: [missing, saved] }))
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    const section = within(screen.getByRole('region', { name: 'Unavailable starred history' }))
+    expect(section.getAllByRole('button')).toHaveLength(1)
+    await act(async () => fireEvent.click(section.getByRole('button', { name: 'Remove star for Lost history' })))
+    expect(fetch).toHaveBeenCalledWith('/api/starred/remove', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ workspace: '/old', conversation_id: 'abc' }),
+    }))
+    expect(screen.queryByRole('region', { name: 'Unavailable starred history' })).toBeNull()
+    expect(screen.queryByText('Lost history')).toBeNull()
+    expect(screen.getByText('Kept history')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Unstar session' })).toBeInTheDocument()
   })
 
   it('opens the settings dialog from the sidebar to update appearance and chime presets', () => {

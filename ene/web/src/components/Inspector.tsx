@@ -3,6 +3,7 @@ import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 
 import { errorMessage, stopProcess } from '../lib/api'
 import { duration } from '../lib/format'
+import { shareBase } from '../lib/share'
 import { store } from '../lib/storage'
 import type { ContextSnapshot, RoundStats, SessionSummary } from '../lib/protocol'
 import type { LiveProcesses } from '../lib/session'
@@ -21,7 +22,7 @@ export type InspectorTab = 'files' | 'terminal' | 'library' | 'stats' | 'tasks' 
 export const isInspectorTab = (value: unknown): value is InspectorTab =>
   value === 'files'
   || value === 'terminal'
-  || value === 'library'
+  || (!shareBase && value === 'library')
   || value === 'stats'
   || value === 'tasks'
   || value === 'info'
@@ -215,7 +216,7 @@ export function Inspector({
   return (
     <aside className="inspector glass" aria-label={current.label}>
       <div className="inspector-tabs" role="tablist">
-        {INSPECTOR_TABS.map((item) => (
+        {INSPECTOR_TABS.filter((item) => isInspectorTab(item.id)).map((item) => (
           <IconButton
             key={item.id}
             icon={item.icon}
@@ -245,7 +246,7 @@ export function Inspector({
             <TerminalPanel sessionId={sessionId} connected={connected} openAt={terminalAt} onOpened={terminalOpened} />
           </Suspense>
         ) : null}
-        {tab === 'library' ? (
+        {!shareBase && tab === 'library' ? (
           <LibraryPanel
             sessionId={sessionId}
             connected={connected}

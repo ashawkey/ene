@@ -20,6 +20,7 @@ import {
 import type { ClipboardEvent, DragEvent, KeyboardEvent } from 'react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
+import { shareBase } from '../lib/share'
 import { sessionOptions } from '../lib/api'
 import { compactNumber, duration, latency, tokenRate } from '../lib/format'
 import type { LiveIndicator } from '../lib/session'
@@ -493,7 +494,7 @@ export function Composer({
               ? 'Reconnecting… your draft is kept'
               : answering
                 ? 'Answer the question…'
-                : (busy ? 'Queue a follow-up…' : 'Message ene  ·  / commands  ·  @ files  ·  # peers  ·  ! shell')
+                : (busy ? 'Queue a follow-up…' : `Message ene  ·  / commands  ·  @ files  ·  ${shareBase ? '' : '# peers  ·  '}! shell`)
           }
           aria-label="Message"
           aria-autocomplete="list"
@@ -531,10 +532,10 @@ export function Composer({
         <div className="composer-bar">
           <IconButton icon={SquareSlash} label="Commands" size="sm" onClick={() => insertToken('/')} />
           <IconButton icon={AtSign} label="Mention a file (@)" size="sm" onClick={() => insertToken('@')} />
-          <IconButton icon={Hash} label="Mention a peer (#)" size="sm" onClick={() => insertToken('#')} />
+          {!shareBase && <IconButton icon={Hash} label="Mention a peer (#)" size="sm" onClick={() => insertToken('#')} />}
           <IconButton icon={Paperclip} label="Attach files (or drop or paste them)" size="sm" disabled={!connected} onClick={() => filePicker.current?.click()} />
           <span className="grow" />
-          <ModelPicker
+          {shareBase ? <span className="muted small clamp" data-tip="Use /model to change models">{model}</span> : <ModelPicker
             models={options.models}
             modelIds={options.model_ids}
             reload={reloadOptions}
@@ -542,7 +543,7 @@ export function Composer({
             detail={modelDetail}
             disabled={!connected || busy}
             onModel={onModel}
-          />
+          />}
           {effort ? (
             <EffortPicker
               efforts={efforts?.length ? efforts : options.reasoning_efforts}
@@ -680,6 +681,7 @@ function useSessionOptions(cwd: string): [{ models: string[]; model_ids: Record<
     reasoning_efforts: [],
   })
   const reload = useCallback(() => {
+    if (shareBase) return // The configured model directory is a hub endpoint.
     sessionOptions(cwd).then(
       (data) => setOptions({ models: data.models, model_ids: data.model_ids ?? {}, reasoning_efforts: data.reasoning_efforts }),
       () => {},

@@ -2,8 +2,8 @@
 
 Every path a browser supplies is relative to a live session's workspace and is
 resolved (following symlinks) before use. Listing, search, and diffs refuse
-anything that lands outside the workspace root; single-file previews may read
-any file the hub's user can read, since agents often point at paths elsewhere.
+anything that lands outside the workspace root. Owner previews may read any
+regular file the hub user can read; collaborator previews stay in the workspace.
 Nothing here writes to disk; uploads live in :mod:`ene.hub.transfers`.
 """
 
@@ -179,13 +179,12 @@ def _is_binary(sample: bytes) -> bool:
     return False
 
 
-def read_file(root: str | Path, relative: str) -> dict:
+def read_file(root: str | Path, relative: str, *, confined: bool = False) -> dict:
     """Return a preview of one file: text (bounded), image, video, audio, pdf, or binary marker.
 
-    The file may live outside the workspace; only regular files are read, and
-    never more than ``MAX_TEXT_BYTES`` of them.
+    Only regular files are previewed; text is bounded by ``MAX_TEXT_BYTES``.
     """
-    base, target = resolve_in_workspace(root, relative, confined=False)
+    base, target = resolve_in_workspace(root, relative, confined=confined)
     if not target.is_file():
         raise WorkspaceError("Not a file.")
     try:
@@ -217,7 +216,7 @@ def read_file(root: str | Path, relative: str) -> dict:
     return {**result, "kind": "text", "text": text, "truncated": truncated}
 
 
-def existing_files(root: str | Path, paths: list[str]) -> list[str]:
+def existing_files(root: str | Path, paths: list[str], *, confined: bool = False) -> list[str]:
     """The subset of *paths* that :func:`read_file` would open: readable regular files."""
     if len(paths) > MAX_EXISTS_PATHS:
         raise WorkspaceError("Too many paths.")
@@ -225,7 +224,7 @@ def existing_files(root: str | Path, paths: list[str]) -> list[str]:
     found = []
     for path in paths:
         try:
-            _, target = resolve_in_workspace(root, path, confined=False)
+            _, target = resolve_in_workspace(root, path, confined=confined)
         except WorkspaceError:
             continue
         if target.is_file() and os.access(target, os.R_OK):
@@ -233,13 +232,12 @@ def existing_files(root: str | Path, paths: list[str]) -> list[str]:
     return found
 
 
-def raw_media(root: str | Path, relative: str) -> tuple[Path, str]:
+def raw_media(root: str | Path, relative: str, *, confined: bool = False) -> tuple[Path, str]:
     """Return a raster image, video, audio, or PDF file's path and media type for direct serving.
 
-    Like :func:`read_file`, the file may live outside the workspace. Images and
-    PDFs are size-capped; video and audio are not, since players fetch them in ranges.
+    Images and PDFs are size-capped; video and audio are not, since players fetch them in ranges.
     """
-    _, target = resolve_in_workspace(root, relative, confined=False)
+    _, target = resolve_in_workspace(root, relative, confined=confined)
     suffix = target.suffix.lower()
     mime = (
         IMAGE_TYPES.get(suffix)

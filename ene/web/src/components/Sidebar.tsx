@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
-import { Activity, AlertTriangle, Bell, BellOff, LogOut, Monitor, PanelLeftClose, PanelLeftOpen, Plus, Power, Search, Settings, Star, StarOff, Terminal, Unlink, Users, X } from 'lucide-react'
+import { Activity, AlertTriangle, Bell, BellOff, LogOut, Monitor, PanelLeftClose, PanelLeftOpen, Plus, Power, Search, Settings, Share2, Star, Terminal, Unlink, Users, X } from 'lucide-react'
 import type { HTMLAttributes, PointerEvent, RefObject } from 'react'
 
 import { basename, sessionTitle } from '../lib/format'
@@ -23,9 +23,9 @@ type Drag = { group: number; from: number; gap: number }
 export const starredId = (item: Pick<StarredSession, 'workspace' | 'conversation_id'>) =>
   `starred:${item.workspace}\0${item.conversation_id}`
 
-function matches(session: SessionSummary, needle: string) {
+export function matchesSession(session: SessionSummary, needle: string) {
   if (!needle) return true
-  return [session.name, session.title, session.preview, session.cwd, session.model]
+  return [session.id, session.name, session.title, session.preview, session.cwd, session.model]
     .some((value) => value?.toLowerCase().includes(needle))
 }
 
@@ -35,7 +35,22 @@ function matchesStarred(item: StarredSession, needle: string) {
     .some((value) => value?.toLowerCase().includes(needle))
 }
 
-function SessionRow({
+export function SessionSearch({ searchRef, value, onChange, onEnter }: {
+  searchRef: RefObject<HTMLInputElement | null>; value: string; onChange: (text: string) => void; onEnter: () => void
+}) {
+  return <label className="filter">
+    <Search size={14} />
+    <input {...NO_AUTOFILL} type="search" aria-label="Search sessions" placeholder={`Search sessions  ${MOD_KEY}K`}
+      ref={searchRef} value={value} onChange={(event) => onChange(event.target.value)}
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing) return
+        if (event.key === 'Enter') { event.stopPropagation(); onEnter() }
+        if (event.key === 'Escape') { event.stopPropagation(); onChange(''); event.currentTarget.blur() }
+      }} />
+  </label>
+}
+
+export function SessionRow({
   session,
   active,
   unread,
@@ -44,7 +59,6 @@ function SessionRow({
   onAttach,
   onDetach,
   onEnd,
-  onToggleStar,
   onMove,
   rowClass = '',
   rowProps,
@@ -57,7 +71,6 @@ function SessionRow({
   onAttach: () => void
   onDetach: () => void
   onEnd: () => void
-  onToggleStar?: () => void
   /** Move the row one place up (-1) or down (1) in its group; absent when it cannot move. */
   onMove?: (delta: number) => void
   rowClass?: string
@@ -77,7 +90,8 @@ function SessionRow({
   const title = sessionTitle(session)
   const tasks = (session.watchers ?? 0) + (session.background ?? 0)
   const viewers = owned ? (session.viewers ?? 0) : 0
-  const shared = viewers > 1
+  const others = Math.max(0, viewers - (active && document.visibilityState !== 'hidden' ? 1 : 0))
+  const shared = others > 0
   return (
     <div {...rowProps} className={`session-row ${active ? 'active' : ''} ${owned ? 'owned' : ''} ${terminal ? 'locked' : ''} ${rowClass}`}>
       <button
@@ -105,13 +119,13 @@ function SessionRow({
             <span className="session-sub">
               {session.cwd ? <span className="clamp">{basename(session.cwd)}</span> : null}
               {shared ? (
-                <span className="session-viewers" data-tip={`${viewers} browsers viewing`}>
+                <span className="session-viewers" data-tip={`${viewers} ${viewers === 1 ? 'browser' : 'browsers'} viewing`}>
                   <Users size={11} aria-hidden="true" />{viewers}
                 </span>
               ) : null}
               {tasks ? (
                 <span className="session-tasks" data-tip="Background processes">
-                  <Activity size={11} aria-hidden="true" />{tasks}
+                  <Activity size={11} strokeWidth={2.2} aria-hidden="true" />{tasks}
                 </span>
               ) : null}
             </span>
@@ -121,17 +135,6 @@ function SessionRow({
       </button>
       {/* Floats over the row's end on hover instead of reserving width. */}
       <span className={`row-actions ${armed ? 'armed' : ''}`}>
-        {onToggleStar && session.conversation_id ? (
-          <IconButton
-            icon={Star}
-            size="sm"
-            className={`row-action star-btn ${session.starred ? 'starred' : ''}`}
-            label={session.starred ? 'Unstar session' : 'Star session'}
-            active={Boolean(session.starred)}
-            disabled={busy}
-            onClick={onToggleStar}
-          />
-        ) : null}
         {owned ? (
           <IconButton
             icon={Unlink}
@@ -148,7 +151,6 @@ function SessionRow({
                 onDetach()
               } else {
                 arm('detach')
-                const others = viewers - 1
                 toast(
                   `${others === 1 ? 'Another browser is' : `${others} other browsers are`} viewing this session — click Detach again to confirm.`,
                   'info',
@@ -174,7 +176,6 @@ function SessionRow({
               } else {
                 arm('end')
                 if (shared) {
-                  const others = viewers - 1
                   toast(
                     `${others === 1 ? 'Another browser is' : `${others} other browsers are`} viewing this session — click End again to confirm.`,
                     'info',
@@ -193,12 +194,10 @@ function StarredRow({
   item,
   busy,
   onResume,
-  onUnstar,
 }: {
   item: StarredSession
   busy: boolean
   onResume: () => void
-  onUnstar: () => void
 }) {
   const title = item.name || item.conversation_id.slice(0, 12)
   const tip = item.available
@@ -226,18 +225,19 @@ function StarredRow({
         </span>
         {busy ? <Spinner size={13} /> : null}
       </button>
-      <span className="row-actions">
-        <IconButton
-          icon={StarOff}
-          size="sm"
-          className="row-action"
-          label="Unstar session"
-          disabled={busy}
-          onClick={onUnstar}
-        />
-      </span>
     </div>
   )
+}
+
+export function SidebarFooter({ status, sound, onSound, onSettings, onLogout }: {
+  status: LinkStatus; sound: boolean; onSound: () => void; onSettings: () => void; onLogout?: () => void
+}) {
+  return <div className="sidebar-foot">
+    <LinkDot status={status} /><span className="grow" />
+    <IconButton icon={sound ? Bell : BellOff} size="sm" label={sound ? 'Sound: on' : 'Sound: off'} onClick={onSound} />
+    <IconButton icon={Settings} size="sm" label="Settings" onClick={onSettings} />
+    {onLogout && <IconButton icon={LogOut} size="sm" label="Sign out" onClick={onLogout} />}
+  </div>
 }
 
 export function Sidebar({
@@ -258,10 +258,9 @@ export function Sidebar({
   onDetach,
   onEnd,
   onReorder,
-  onToggleStar,
   onResumeStarred,
-  onUnstar,
   onNew,
+  onShare,
   sound,
   onSound,
   onSettings,
@@ -287,10 +286,9 @@ export function Sidebar({
   onEnd: (id: string) => void
   /** The full new session order (every id) after a row was moved. */
   onReorder: (ids: string[]) => void
-  onToggleStar?: (session: SessionSummary) => void
   onResumeStarred?: (item: StarredSession) => void
-  onUnstar?: (item: StarredSession) => void
   onNew: () => void
+  onShare: () => void
   /** Play notification sounds for completed work and new questions. */
   sound: boolean
   onSound: () => void
@@ -299,7 +297,7 @@ export function Sidebar({
 }) {
   const [filter, setFilter] = useState('')
   const needle = filter.trim().toLowerCase()
-  const visible = sessions.filter((session) => matches(session, needle))
+  const visible = sessions.filter((session) => matchesSession(session, needle))
   const visibleStarred = starred.filter((item) => matchesStarred(item, needle))
   const groups: Array<[string, SessionSummary[]]> = [
     ['Open here', visible.filter((session) => session.attached_by === 'web')],
@@ -416,6 +414,7 @@ export function Sidebar({
       <nav className="sidebar rail glass" aria-label="Sessions">
         <IconButton icon={PanelLeftOpen} label={`Expand sidebar (${MOD_KEY}B)`} onClick={onToggleRail} />
         <IconButton icon={Plus} label="New session" onClick={onNew} />
+        <IconButton icon={Share2} label="Share sessions" onClick={onShare} />
         <IconButton
           icon={Search}
           label={`Search sessions (${MOD_KEY}K)`}
@@ -471,34 +470,19 @@ export function Sidebar({
           <span className="brand" data-tip={host}>{host}</span>
           <span className="grow" />
           <IconButton icon={Plus} label="New session" onClick={onNew} />
+          <IconButton icon={Share2} label="Share sessions" onClick={onShare} />
           <IconButton icon={PanelLeftClose} label={`Collapse sidebar (${MOD_KEY}B)`} className="hide-narrow" onClick={onToggleRail} />
           <IconButton icon={X} label="Close" className="show-narrow" onClick={onClose} />
         </div>
-        <label className="filter">
-          <Search size={14} />
-          <input
-            {...NO_AUTOFILL}
-            ref={searchRef}
-            value={filter}
-            placeholder={`Search sessions  ${MOD_KEY}K`}
-            onChange={(event) => setFilter(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                // The first row shown that a click would act on (not one in a terminal).
-                const [first] = [...groups[0][1], ...groups[1][1]]
-                if (first?.attached_by === 'web') onSelect(first.id)
-                else if (first) onAttach(first.id)
-                else {
-                  const firstStarred = visibleStarred.find((item) => item.available)
-                  if (firstStarred && onResumeStarred) onResumeStarred(firstStarred)
-                }
-              } else if (event.key === 'Escape') {
-                setFilter('')
-                event.currentTarget.blur()
-              }
-            }}
-          />
-        </label>
+        <SessionSearch searchRef={searchRef} value={filter} onChange={setFilter} onEnter={() => {
+          const [first] = [...groups[0][1], ...groups[1][1]]
+          if (first?.attached_by === 'web') onSelect(first.id)
+          else if (first) onAttach(first.id)
+          else {
+            const firstStarred = visibleStarred.find((item) => item.available)
+            if (firstStarred && onResumeStarred) onResumeStarred(firstStarred)
+          }
+        }} />
         <div className={`session-groups ${drag ? 'reordering' : ''}`}>
           {sessions.length === 0 ? (
             <div className={`sidebar-empty ${visibleStarred.length ? 'compact' : ''}`}>
@@ -526,7 +510,6 @@ export function Sidebar({
                   onAttach={() => onAttach(session.id)}
                   onDetach={() => onDetach(session.id)}
                   onEnd={() => onEnd(session.id)}
-                  onToggleStar={onToggleStar ? () => onToggleStar(session) : undefined}
                 />
               ))}
             </section>
@@ -542,20 +525,13 @@ export function Sidebar({
                     item={item}
                     busy={busyId === key}
                     onResume={() => onResumeStarred?.(item)}
-                    onUnstar={() => onUnstar?.(item)}
                   />
                 )
               })}
             </section>
           ) : null}
         </div>
-        <div className="sidebar-foot">
-          <LinkDot status={status} />
-          <span className="grow" />
-          <IconButton icon={sound ? Bell : BellOff} size="sm" label={sound ? 'Sound: on' : 'Sound: off'} onClick={onSound} />
-          <IconButton icon={Settings} size="sm" label="Settings" onClick={onSettings} />
-          <IconButton icon={LogOut} size="sm" label="Sign out" onClick={onLogout} />
-        </div>
+        <SidebarFooter status={status} sound={sound} onSound={onSound} onSettings={onSettings} onLogout={onLogout} />
       </nav>
     </>
   )

@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { ApiError, pathCompletions, sessionPeers } from '../lib/api'
 import { basename } from '../lib/format'
 import type { SessionPeer } from '../lib/protocol'
+import { shareBase } from '../lib/share'
 import { QueryCache, narrowMatches } from '../lib/search'
 
 type Base = { value: string; label: string }
@@ -48,7 +49,7 @@ export function useComposerSuggestions(
 ) {
   const head = open ? draft.slice(0, cursor) : ''
   const pathQuery = head.match(/(?:^|\s)@([^\s@]*)$/)?.[1] ?? null
-  const hash = head.match(/(?:^|\s)#([^\s#]*)$/)?.[1] ?? null
+  const hash = shareBase ? null : head.match(/(?:^|\s)#([^\s#]*)$/)?.[1] ?? null
   // Once a full address has been inserted, Enter submits the draft normally.
   const peerQuery = hash !== null && !runtimeId.test(hash.toLowerCase()) ? hash.toLowerCase() : null
   const lookupPeers = connected && peerQuery !== null

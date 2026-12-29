@@ -104,8 +104,6 @@ BUILTIN_TOOL_NAMES = frozenset(_BUILTIN_TABLE)
 
 # Read-only built-in tools whose handlers do not mutate workspace state or
 # console output and may run concurrently within one assistant tool-call batch.
-# ``subagent`` is also safe to dispatch concurrently so multiple foreground
-# delegations issued in one assistant turn run in parallel.
 CONCURRENCY_SAFE_BUILTIN_TOOLS = frozenset({
     "read_file",
     "read_image",
@@ -117,7 +115,6 @@ CONCURRENCY_SAFE_BUILTIN_TOOLS = frozenset({
     "inspect_processes",
     "list_peers",
     "peer_recent",
-    "subagent",
 })
 
 

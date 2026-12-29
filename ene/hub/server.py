@@ -38,23 +38,26 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 from prompt_toolkit.document import Document
-from starlette.websockets import WebSocketDisconnect
+from starlette.websockets import WebSocketDisconnect, WebSocketState
 
 from ene.hub import files as hubfiles
 from ene.hub import library as hublibrary
 from ene.hub import transfers as hubtransfers
 from ene.hub.link import WorkerLink
+from ene.hub.sharing import MAX_SHARE_MEMBERS, ShareGrant, ShareLimitError, ShareMode, ShareStore
 from ene.hub.terminal import SUPPORTED as TERMINALS_SUPPORTED
 from ene.hub.terminal import TerminalError, TerminalManager, clamp_size
 from ene.live import (
     LiveBusyError,
     LiveError,
+    REQUEST_TIMEOUT,
     _atomic_write,
     find_conversation,
     kill_session,
     list_records,
     merge_indicator_update,
     start_session,
+    wait_session_stopped,
 )
 from ene.plan import normalize_plan
 from ene.starred import (
@@ -71,7 +74,10 @@ from ene.starred import (
     validate_conversation_id,
 )
 from ene.terminal import AtFileCompleter
-from ene.utils.io import EventHub, is_slash_command
+from ene.utils.io import (
+    OWNER_ONLY_COMMANDS as _OWNER_ONLY_COMMANDS,
+    AgentEvent, EventHub, is_slash_command, shared_input_error,
+)
 from ene.utils.persistence import atomic_write_json
 
 
@@ -134,7 +140,17 @@ ACTION_THREADS = 8
 _SUMMARY_EVENTS = frozenset({
     "operation_start", "operation_end", "pending_set", "pending_cleared",
     "background_status", "session_meta", "model_changed", "user_message",
-    "prompt_open", "prompt_resolved",
+    "prompt_open", "prompt_resolved", "timeline_reset",
+})
+
+# A read-only stream is the conversation, not the whole worker event bus.
+# Use the same projection for replay, live events and paged history. In
+# particular, draft text and background process commands/logs are not public.
+_READ_TIMELINE_EVENTS = frozenset({
+    "user_message", "assistant_message", "assistant_delta", "thinking", "thinking_delta",
+    "tool_start", "tool_result", "diff", "output", "system", "warning", "error",
+    "timeline_reset", "operation_start", "operation_end", "round_stats", "round_history",
+    "plan_update",
 })
 
 # Slash commands handled by the hub itself rather than forwarded to the worker
@@ -142,6 +158,70 @@ _SUMMARY_EVENTS = frozenset({
 HUB_COMMANDS = {
     "clear": "Close the current session and start a new unnamed live session",
 }
+
+
+def _collab_submit_error(text: str) -> str | None:
+    return shared_input_error(text, _OWNER_ONLY_COMMANDS)
+
+
+def _guest_input_visible(data: dict) -> bool:
+    # Status snapshots and older journal records need not carry provenance.
+    # Inspect the whole input, never a truncated preview or a source label.
+    text = data.get("text", "")
+    return not data.get("owner_only") and isinstance(text, str) and _collab_submit_error(text) is None
+
+
+def _guest_round(record: dict) -> dict:
+    # Statistics can outlive a withdrawn turn. Its opener is not authoritative
+    # transcript text, even in an otherwise current worker snapshot.
+    return {**record, "prompt": ""}
+
+
+def _guest_rounds(records: object) -> list[dict]:
+    return [_guest_round(r) for r in records if isinstance(r, dict)] if isinstance(records, list) else []
+
+
+def _collab_summary(summary: dict) -> dict:
+    # A truncated worker preview has neither provenance nor a transcript cursor.
+    result = {**summary, "preview": ""}
+    result.pop("starred", None)
+    result.pop("share_epoch", None)
+    return result
+
+
+def _browser_event(event: AgentEvent, mode: ShareMode | None) -> dict | None:
+    """One projection for live delivery, reconnect replay and older pages."""
+    if mode is not None:
+        if event.data.get("owner_only"):
+            return None
+        if event.type in {"user_message", "pending_set", "pending_cleared", "draft_set"}:
+            if not _guest_input_visible(event.data):
+                return None
+        command = event.data.get("command")
+        if command is True or "command_name" in event.data:
+            name = event.data.get("command_name")
+            if (mode == "read" or command is not True or not isinstance(name, str)
+                    or not is_slash_command(name) or len(name.split()) != 1
+                    or name.strip().lower() in _OWNER_ONLY_COMMANDS):
+                return None
+        elif event.type in {"output", "system", "error", "warning", "debug"} and command is not False:
+            # Older workers didn't classify every free-form notice. Even a
+            # plain system line may be an auth result, not conversation text.
+            return None
+        if mode == "read" and event.type not in _READ_TIMELINE_EVENTS:
+            return None
+        if event.type in {"round_stats", "round_progress"}:
+            return {**event.to_dict(), "data": _guest_round(event.data)}
+        if event.type == "round_history":
+            return {**event.to_dict(), "data": {"rounds": _guest_rounds(event.data.get("rounds"))}}
+        if event.type == "session_forked":
+            return None
+        if event.type == "prompt_open" and event.data.get("kind") != "choice":
+            return None
+        if event.type == "prompt_resolved":
+            # Closing a prompt doesn't require relaying the owner's typed answer.
+            return {**event.to_dict(), "data": {"id": event.data.get("id", "")}}
+    return event.to_dict()
 
 
 def _is_clear_command(text: str) -> bool:
@@ -280,6 +360,9 @@ def _registry_digest(records: list[dict]) -> list[tuple]:
             record.get("workspace", ""),
             record.get("model", ""),
             record.get("conversation_id", ""),
+            record.get("share_epoch"),
+            record.get("share_mutations_v1") is True,
+            "unreachable_since" in record,
             record.get("status", ""),
             bool(record.get("attached")),
             record.get("attached_by", ""),
@@ -333,6 +416,7 @@ def _pending_summary(data: dict) -> dict:
         "source": data.get("source", ""),
         "action_id": data.get("action_id"),
         "appendable": bool(data.get("appendable")),
+        **({"owner_only": True} if data.get("owner_only") else {}),
         "steer": data.get("steer") is not False,
         "ready_at": ready_at if isinstance(ready_at, (int, float)) else None,
     }
@@ -386,6 +470,13 @@ class RemoteSession:
         self.id = session_id
         self.meta = meta                 # {title, name, cwd, model}
         self.link: WorkerLink | None = None
+        self.share_epoch = ""  # never invent an identity on behalf of a worker
+        self.share_mutations_v1 = False
+        self.on_share_ready = None
+        self.on_timeline_reset = None
+        # Replaced with the Hub registry lock before a worker reader starts.
+        self._identity_lock = threading.RLock()
+        self.on_share_boundary = None
         # The transcript lets browsers scroll back through the conversation
         # after its tool activity has left the bounded buffer.
         self.events = EventHub(keep_transcript=True)
@@ -418,7 +509,7 @@ class RemoteSession:
         self.on_forked = None
         # action key -> future resolving to the forwarded verdict (see
         # Hub._deduplicated_forward). Lives on the event loop only.
-        self.actions: OrderedDict[str, asyncio.Future] = OrderedDict()
+        self.actions: OrderedDict[tuple, asyncio.Future] = OrderedDict()
         # Browser sockets currently viewing this session (active pane, visible
         # tab). Guarded by _viewers_lock so summary() can read it safely from
         # any thread.
@@ -497,6 +588,13 @@ class RemoteSession:
             pass
         return self.events.after(after_seq)
 
+    def attach_status(self, status: dict) -> None:
+        with self._identity_lock:
+            self.hydrate(status)
+            self.share_mutations_v1 = status.get("share_mutations_v1") is True
+            epoch = status.get("share_epoch")
+            self.share_epoch = epoch if self.share_mutations_v1 and isinstance(epoch, str) and epoch.strip() else ""
+
     def hydrate(self, status: dict) -> None:
         """Seed derived state from a worker's attach payload.
 
@@ -551,12 +649,12 @@ class RemoteSession:
         pending = status.get("pending")
         self.pending = _pending_summary(pending) if isinstance(pending, dict) else None
         preview = status.get("last_user_message")
-        if isinstance(preview, str) and preview:
+        if isinstance(preview, str):
             self.meta["preview"] = preview[:PREVIEW_LIMIT]
         name = status.get("name")
-        if isinstance(name, str) and name:
+        if isinstance(name, str):
             self.meta["name"] = name
-            self.meta["title"] = name
+            self.meta["title"] = name or self.id[:8]
         conversation_id = status.get("conversation_id")
         if isinstance(conversation_id, str):
             self.meta["conversation_id"] = conversation_id
@@ -565,6 +663,42 @@ class RemoteSession:
         """Consume one worker event: update derived state and re-publish it."""
         etype = event.get("type", "")
         data = event.get("data", {}) or {}
+        if etype in {"share_boundary", "share_ready", "session_meta", "timeline_reset"}:
+            # Serialize identity/title changes with owner snapshots and grant
+            # compare-and-bind, but don't lock ordinary transcript traffic.
+            with self._identity_lock:
+                if etype == "share_ready":
+                    epoch, cid, name = (data.get(k) for k in ("share_epoch", "conversation_id", "name"))
+                    if (not self.share_mutations_v1 or not isinstance(epoch, str) or not epoch.strip()
+                            or not isinstance(cid, str) or not isinstance(name, str)):
+                        return False
+                    if self.share_epoch and self.share_epoch != epoch and self.on_share_boundary:
+                        self.on_share_boundary(self)
+                    if self.share_epoch != epoch:
+                        self.meta["preview"] = ""
+                    self.share_epoch = epoch
+                    self.meta.update(conversation_id=cid, name=name, title=name or self.id[:8])
+                    if self.on_share_ready:
+                        self.on_share_ready(self)
+                elif etype == "timeline_reset":
+                    self.meta["preview"] = ""
+                    if self.on_timeline_reset:
+                        self.on_timeline_reset(self)
+                elif etype == "share_boundary" or (
+                    "conversation_id" in data and data["conversation_id"] != self.meta.get("conversation_id")
+                ):
+                    self.share_epoch = ""
+                    self.meta["preview"] = ""
+                    if self.on_share_boundary is not None:
+                        self.on_share_boundary(self)
+                if etype == "session_meta":
+                    for key in ("conversation_id", "name", "title"):
+                        if isinstance(data.get(key), str):
+                            self.meta[key] = data[key]
+            if etype in {"share_ready", "share_boundary"}:
+                if self.on_summary_change is not None:
+                    self.on_summary_change()
+                return False  # worker/Hub control, never a transcript event
         if etype == "prompt_open":
             self.prompt = _prompt_summary(data)
         elif etype == "prompt_resolved":
@@ -611,13 +745,6 @@ class RemoteSession:
             data.get("context_tokens"), (int, float)
         ):
             self.context_status = _context_snapshot(data)
-        elif etype == "session_meta":
-            name = data.get("name")
-            title = data.get("title")
-            if isinstance(name, str):
-                self.meta["name"] = name
-            if isinstance(title, str):
-                self.meta["title"] = title
         elif etype == "model_changed":
             model = data.get("model")
             if isinstance(model, str) and model:
@@ -706,7 +833,12 @@ class Hub:
         self._sessions: dict[str, RemoteSession] = {}
         # Sessions currently executing a hub-side /clear replacement.
         self._clearing: set[str] = set()
-        self._registry_lock = threading.Lock()
+        self._registry_lock = threading.RLock()
+        self._refresh_lock = threading.Lock()
+        # Serialized polls consume this set under _registry_lock. Changes to
+        # a slot during sampling outrank that slot's probe (even its absence).
+        self._poll_changes: set[str] = set()
+        self._shares = ShareStore(self._registry_lock, self._share_epoch_locked, self._notify_control)
         # Last polled snapshot of every live session on this machine, attached
         # by this hub or not.
         self._records: list[dict] = []
@@ -794,8 +926,12 @@ class Hub:
         worker-side state and terminal ownership.
         """
         with self._registry_lock:
-            attached = {sid: s.summary() for sid, s in self._sessions.items()}
             records = list(self._records)
+            by_id = {r.get("runtime_id"): r for r in records}
+            attached = {
+                sid: {**s.summary(), "share_epoch": self._snapshot_epoch(by_id.get(sid), s)}
+                for sid, s in self._sessions.items()
+            }
             order = list(self._order)
             starred = list(self._starred)
         starred_set = {
@@ -829,6 +965,7 @@ class Hub:
             listing.append({
                 "id": runtime_id,
                 "title": name,
+                "share_epoch": self._snapshot_epoch(record, None),
                 "name": record.get("name", ""),
                 "cwd": cwd,
                 "model": record.get("model", ""),
@@ -896,8 +1033,14 @@ class Hub:
             if (item["workspace"], item["conversation_id"]) not in live_keys
         ]
 
-    def _summary_with_starred(self, summary: dict) -> dict:
+    def _owner_summary(self, session: RemoteSession) -> dict:
         with self._registry_lock:
+            summary = session.summary()
+            # An attach/create result may already have been unpublished. Don't
+            # label that old title with its replacement's current epoch.
+            summary["share_epoch"] = (
+                self._share_epoch_locked(session.id) if self._sessions.get(session.id) is session else ""
+            )
             starred_set = {
                 (item.get("workspace", ""), item.get("conversation_id", ""))
                 for item in self._starred
@@ -953,20 +1096,61 @@ class Hub:
             except OSError:
                 pass
 
+    @staticmethod
+    def _snapshot_epoch(record: dict | None, session: RemoteSession | None) -> str:
+        """Use an epoch only if all sources of this summary agree on it."""
+        epoch = session.share_epoch if session is not None else (record or {}).get("share_epoch")
+        if record is not None and (record.get("share_mutations_v1") is not True
+                                   or "unreachable_since" in record or record.get("share_epoch") != epoch):
+            return ""
+        return epoch if isinstance(epoch, str) and epoch.strip() else ""
+
+    def _share_epoch_locked(self, runtime_id: str) -> str | None:
+        record = next((r for r in self._records if r.get("runtime_id") == runtime_id), None)
+        session = self._sessions.get(runtime_id)
+        if session is None and record is None:
+            return None
+        return self._snapshot_epoch(record, session)
+
     def refresh_records(self) -> list[dict]:
         """Re-poll the live-session registry and publish any change.
 
         ``list_records`` probes each worker over TCP, so this must never run on
         the event loop.
         """
+        with self._refresh_lock:
+            return self._refresh_records()
+
+    def _refresh_records(self) -> list[dict]:
+        with self._registry_lock:
+            self._poll_changes.clear()
         try:
             records = list_records()
         except Exception:
-            # A transient registry read failure must not kill the poller.
-            return []
+            # Retain discovery, but do not authorize from a stale status.
+            with self._registry_lock:
+                records = [{k: v for k, v in r.items() if k != "share_epoch"} for r in self._records]
         with self._registry_lock:
+            overtaken = self._poll_changes
+            if overtaken:
+                records = [r for r in records if r.get("runtime_id") not in overtaken]
+                records.extend(r for r in self._records if r.get("runtime_id") in overtaken)
+                # list_records supplies creation order for the unarranged sidebar.
+                records.sort(key=lambda r: float(r.get("created_at", 0)))
             changed = _registry_digest(records) != _registry_digest(self._records)
+            removed = {str(r.get("runtime_id", "")) for r in self._records} - {
+                str(r.get("runtime_id", "")) for r in records
+            }
+            for sid in removed:
+                self._shares.clear(sid)
             self._records = records
+            for r in records:
+                sid = r.get("runtime_id")
+                epoch = r.get("share_epoch")
+                if sid not in overtaken and isinstance(epoch, str) and "unreachable_since" not in r:
+                    # A missing probe isn't evidence of loss.
+                    self._shares.observe(sid, epoch)
+            self._shares.prune()
             has_starred = bool(self._starred)
         starred_changed = self._refresh_starred(force=changed and has_starred)
         if changed or starred_changed:
@@ -980,17 +1164,62 @@ class Hub:
 
     # -- attachments --------------------------------------------------------
 
-    def attach_session(self, runtime_id: str) -> RemoteSession:
+    def _reset_record_preview(self, session: RemoteSession) -> dict | None:
+        # Ordered link callbacks hold _registry_lock; ignore unpublished links.
+        if self._sessions.get(session.id) is session:
+            self._poll_changes.add(session.id)
+            for record in self._records:
+                if record.get("runtime_id") == session.id:
+                    record["last_user_message"] = ""
+                    return record
+        return None
+
+    def _share_boundary(self, session: RemoteSession) -> None:
+        if self._sessions.get(session.id) is session:
+            record = self._reset_record_preview(session)
+            if record is not None and "share_epoch" in record:
+                record["share_epoch"] = ""
+            self._shares.clear(session.id)
+
+    def _share_ready(self, session: RemoteSession) -> None:
+        # Keep the new title and epoch together. Missing status stays uncertain.
+        record = self._reset_record_preview(session)
+        if record is not None and "share_epoch" in record:
+            record.update(share_epoch=session.share_epoch, name=session.meta["name"],
+                          conversation_id=session.meta["conversation_id"])
+
+    def _member_epoch(self, grant: ShareGrant, sid: str) -> str:
+        current = self._shares.get(grant.id, sid)
+        if current is None or current.mode != "collab" or current.members[sid] is not grant.members.get(sid):
+            raise LiveError("Share no longer valid.")
+        return current.members[sid].epoch
+
+    def _member_request(self, grant: ShareGrant, sid: str, link: WorkerLink, action: dict) -> dict:
+        # Runs on the dispatch thread, after executor/attachment lock waits.
+        with self._registry_lock:
+            epoch = self._member_epoch(grant, sid)
+            session = self._sessions.get(sid)
+            if session is None or session.link is not link:
+                raise LiveError("The session is no longer attached.")
+            if action.get("type") == "submit":
+                # Once dispatched, a disconnect cannot prove non-delivery. Pin
+                # references before end/revocation can race the worker's ACK.
+                self._keep_attachments(sid, str(action.get("text", "")))
+        return link.request({"type": "share_action", "share_epoch": epoch, "action": action})
+
+    def attach_session(self, runtime_id: str, grant: ShareGrant | None = None) -> RemoteSession:
         """Take the worker's attachment slot and stream it to browsers.
 
         Raises :class:`~ene.live.LiveBusyError` when a terminal owns the
         session and :class:`~ene.live.LiveError` when it cannot be reached.
         """
         with self._attach_lock:
-            return self._attach_session(runtime_id)
+            return self._attach_session(runtime_id, grant)
 
-    def _attach_session(self, runtime_id: str) -> RemoteSession:
+    def _attach_session(self, runtime_id: str, grant: ShareGrant | None = None) -> RemoteSession:
         with self._registry_lock:
+            if grant is not None:
+                self._member_epoch(grant, runtime_id)
             existing = self._sessions.get(runtime_id)
             records = list(self._records)
         if existing is not None:
@@ -1024,24 +1253,39 @@ class Hub:
             "preview": str(record.get("last_user_message", ""))[:PREVIEW_LIMIT],
         })
         session._loop = self._loop
+        session._identity_lock = self._registry_lock
         session.on_summary_change = self._notify_control
+        session.on_share_boundary = self._share_boundary
+        session.on_share_ready = self._share_ready
+        session.on_timeline_reset = self._reset_record_preview
         session.on_forked = lambda fork_id: self._open_fork(runtime_id, fork_id)
         session.link = WorkerLink(
             record,
+            on_status=session.attach_status,
             on_event=session.ingest,
-            on_closed=lambda: self._on_link_closed(runtime_id),
+            on_closed=lambda: self._on_link_closed(runtime_id, session),
         )
-        status = session.link.attach()
-        session.hydrate(status)
+        if grant is None:
+            session.link.attach()
+        else:
+            epoch = self._member_epoch(grant, runtime_id)
+            try:
+                session.link.attach(epoch)
+            except LiveError:
+                self.refresh_records()  # a stale probe may have admitted this request
+                raise
         with self._registry_lock:
             self._sessions[runtime_id] = session
+            self._poll_changes.add(runtime_id)
+            self._shares.observe(runtime_id, session.share_epoch)
+            self._shares.prune()
             count = len(self._sessions)
         if session.link.stopped.is_set():
             # The worker closed before registration, so _on_link_closed found
             # nothing to drop; undo the registration instead of keeping a ghost.
             with self._registry_lock:
                 if self._sessions.get(runtime_id) is session:
-                    self._sessions.pop(runtime_id)
+                    self._forget_link_status(runtime_id)
             session.link.detach()
             self.refresh_records()
             raise LiveError("Live session closed while attaching")
@@ -1054,19 +1298,23 @@ class Hub:
         )
         return session
 
-    def detach_session(self, runtime_id: str) -> bool:
+    def detach_session(self, runtime_id: str, grant: ShareGrant | None = None) -> bool:
         """Release the worker's attachment slot, leaving the session running."""
         with self._attach_lock:
-            return self._detach_session(runtime_id)
+            return self._detach_session(runtime_id, grant)
 
-    def _detach_session(self, runtime_id: str) -> bool:
-        with self._registry_lock:
-            session = self._sessions.pop(runtime_id, None)
-            count = len(self._sessions)
+    def _detach_session(self, runtime_id: str, grant: ShareGrant | None = None) -> bool:
+        session = self.get_session(runtime_id)
         if session is None:
             return False
+        if grant is not None:
+            self._release_member_link(session, grant, "detach")
+        with self._registry_lock:
+            self._sessions.pop(runtime_id, None)
+            self._poll_changes.add(runtime_id)
+            count = len(self._sessions)
         self.terminals.close_session(runtime_id)
-        if session.link is not None:
+        if grant is None and session.link is not None:
             session.link.detach()
         session.touch()  # unblock browser readers so they re-check
         self._log(
@@ -1077,16 +1325,45 @@ class Hub:
         self._notify_control()
         return True
 
-    def _on_link_closed(self, runtime_id: str) -> None:
+    def _release_member_link(self, session: RemoteSession, grant: ShareGrant, action: str) -> None:
+        link = session.link
+        if link is None:
+            raise LiveError("The session is no longer attached.")
+        result = self._member_request(grant, session.id, link, {"type": action})
+        if result.get("ok") is not True:
+            raise LiveError(str(result.get("error") or "Shared action rejected."))
+        if not link.stopped.wait(REQUEST_TIMEOUT):
+            raise LiveError("The worker did not release the attachment.")
+
+    def _on_link_closed(self, runtime_id: str, expected: RemoteSession | None = None) -> None:
         """Drop a session whose worker closed the connection (``/exit``, crash).
 
         Runs on the link's reader thread, so registry refresh is safe here but
         must stay off the event loop.
         """
-        with self._registry_lock:
-            session = self._sessions.pop(runtime_id, None)
-        if session is None:
+        # Owner detach has already unpublished the link and may be joining
+        # this reader. Scoped release waits for its verdict before unpublishing.
+        if self.get_session(runtime_id) is None:
             return
+        with self._attach_lock:
+            self._drop_closed_session(runtime_id, expected)
+
+    def _forget_link_status(self, runtime_id: str) -> None:
+        # Called under _registry_lock. EOF proves loss of the slot, not the
+        # worker. Suspend until a fresh probe establishes which one it was.
+        self._sessions.pop(runtime_id)
+        self._poll_changes.add(runtime_id)
+        for record in self._records:
+            if record.get("runtime_id") == runtime_id:
+                record.pop("share_epoch", None)
+        self._shares.prune()
+
+    def _drop_closed_session(self, runtime_id: str, expected: RemoteSession | None) -> None:
+        with self._registry_lock:
+            session = self._sessions.get(runtime_id)
+            if session is None or (expected is not None and session is not expected):
+                return
+            self._forget_link_status(runtime_id)
         self.terminals.close_session(runtime_id)
         session.touch()
         self._discard_attachments(runtime_id)
@@ -1208,11 +1485,13 @@ class Hub:
         self.warm_path_index(session)
         return session
 
-    def end_session(self, runtime_id: str) -> None:
+    def end_session(self, runtime_id: str, grant: ShareGrant | None = None) -> None:
         """Stop a live worker. Refuses one that a terminal currently owns."""
         with self._attach_lock:
             with self._registry_lock:
-                attached = runtime_id in self._sessions
+                if grant is not None:
+                    self._member_epoch(grant, runtime_id)
+                attached = self._sessions.get(runtime_id)
                 records = list(self._records)
             record = next(
                 (r for r in records if str(r.get("runtime_id", "")) == runtime_id),
@@ -1230,9 +1509,22 @@ class Hub:
                 raise LiveError(f"Live session not found: {runtime_id}")
             if record.get("attached") and not attached and record.get("attached_by", "terminal") != "web":
                 raise LiveBusyError("A terminal is attached to this session.")
-            if attached:
-                self._detach_session(runtime_id)
-            kill_session(record)
+            if grant is None:
+                if attached:
+                    self._detach_session(runtime_id)
+                kill_session(record)
+            elif attached is not None:
+                self._release_member_link(attached, grant, "end")
+                with self._registry_lock:
+                    self._sessions.pop(runtime_id, None)
+                    self._poll_changes.add(runtime_id)
+                    self._shares.clear(runtime_id)
+                self.terminals.close_session(runtime_id)
+                attached.touch()
+                wait_session_stopped(record)
+            else:
+                kill_session(record, share_epoch=self._member_epoch(grant, runtime_id))
+            self._shares.clear(runtime_id)
         self._discard_attachments(runtime_id)
         self._log(f"ended: {record.get('name') or runtime_id[:8]} (session {runtime_id[:8]})")
         self.refresh_records()
@@ -1456,7 +1748,7 @@ class Hub:
 
     def _create_app(self):
         try:
-            from fastapi import FastAPI, HTTPException, Request, WebSocket
+            from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket
             from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
             from fastapi.staticfiles import StaticFiles
             from starlette.middleware.gzip import GZipMiddleware
@@ -1465,6 +1757,8 @@ class Hub:
             raise RuntimeError(
                 "Web UI dependencies are missing. Install or update ene."
             ) from exc
+
+        shares = self._shares
 
         @asynccontextmanager
         async def lifespan(_app):
@@ -1475,12 +1769,14 @@ class Hub:
             with self._registry_lock:
                 for session in self._sessions.values():
                     session._loop = self._loop
+                    session._identity_lock = self._registry_lock
                 self._order = order
             self._refresh_starred(force=True)
             self._start_poller()
             try:
                 yield
             finally:
+                shares.clear()
                 # Stop cross-thread wakeups before the loop closes.
                 self._poll_stop.set()
                 self._loop = None
@@ -1526,9 +1822,38 @@ class Hub:
             if remaining >= 1:
                 set_login_cookie(request, response, login_id, math.ceil(remaining))
 
+        def member_current(grant, sid):
+            current = shares.get(grant.id, sid)
+            return current is not None and current.members[sid] is grant.members[sid]
+
+        async def guarded_body(body, grant, sid):
+            async for chunk in body:
+                if not member_current(grant, sid):
+                    return
+                yield chunk
+
         @app.middleware("http")
         async def security_headers(request: Request, call_next):
             response = await call_next(request)
+            # A worker/registry thread can advance identity while an endpoint
+            # builds its result (notably across the attach handshake).
+            grant = getattr(request.state, "share", None)
+            if grant is not None:
+                sid = request.path_params.get("session_id")
+                while True:
+                    current = shares.get(grant.id, sid)
+                    if current is None or (sid is not None and current.members[sid] is not grant.members[sid]):
+                        response = JSONResponse({"detail": "Share no longer valid."}, status_code=403)
+                    elif sid is not None:
+                        # Downloads can outlive authorization after headers commit.
+                        response.body_iterator = guarded_body(response.body_iterator, grant, sid)
+                    elif current is not grant:
+                        # A grant-wide response (listing or exchange) included a
+                        # since-retired member. Rebuild for the surviving subset.
+                        grant = current
+                        response = request.state.rebuild(request, grant)
+                        continue
+                    break
             # Build output under /assets is content-hashed, so it can be cached
             # for good; everything else (the page, API data) is never stored.
             response.headers["Cache-Control"] = (
@@ -1622,6 +1947,7 @@ class Hub:
             )
 
         @app.get("/")
+        @app.get("/s/{share_id}/")
         async def index():
             return FileResponse(assets / "index.html")
 
@@ -1682,9 +2008,8 @@ class Hub:
         def check_csrf(request: Request, csrf: str | None) -> None:
             if csrf is None:
                 raise HTTPException(status_code=403, detail=LOGIN_EXPIRED)
-            if not hmac.compare_digest(
-                request.headers.get("x-csrf-token", ""), csrf
-            ):
+            supplied = request.headers.get("x-csrf-token", "")
+            if not supplied.isascii() or not hmac.compare_digest(supplied, csrf):
                 raise HTTPException(status_code=403, detail=CSRF_MISMATCH)
 
         def require_login(request: Request) -> str:
@@ -1704,10 +2029,23 @@ class Hub:
                 authenticate_cookie(request.cookies.get(COOKIE_NAME), refresh=False),
             )
 
+        def recheck_member(request: Request) -> None:
+            grant = getattr(request.state, "share", None)
+            if grant is not None and not member_current(grant, request.path_params["session_id"]):
+                raise HTTPException(status_code=403, detail="Share no longer valid.")
+
+        def dispatch(request, fn, *args):
+            # Executor queues and request-body waits can outlive a grant.
+            recheck_member(request)
+            return fn(*args)
+
         async def read_json_body(request: Request, limit: int) -> dict:
-            raw_body = await request.body()
-            if len(raw_body) > limit:
-                raise HTTPException(status_code=413, detail="Request too large.")
+            raw_body = bytearray()
+            async for chunk in request.stream():
+                if len(raw_body) + len(chunk) > limit:
+                    raise HTTPException(status_code=413, detail="Request too large.")
+                raw_body.extend(chunk)
+            recheck_member(request)
             try:
                 body = json.loads(raw_body)
             except (json.JSONDecodeError, TypeError, ValueError) as exc:
@@ -1735,13 +2073,151 @@ class Hub:
                 ) from exc
             return resolved
 
+        # -- owner share management and scoped authentication ---------------
+
+        @app.get("/api/sessions/{session_id}/shares")
+        async def list_shares(request: Request, session_id: str):
+            require_login(request)
+            return {"shares": shares.list(session_id)}
+
+        @app.get("/api/shares")
+        async def list_all_shares(request: Request):
+            require_login(request)
+            return {"shares": shares.list()}
+
+        async def issue_share(request: Request, singleton: str | None = None):
+            require_csrf(request)
+            body = await read_json_body(request, MAX_BODY_BYTES)
+            mode = body.get("mode")
+            if mode not in ("read", "collab"):
+                raise HTTPException(status_code=400, detail="Expected read or collab mode.")
+            ids = body.get("session_ids")
+            if singleton is not None:
+                if "session_ids" in body and ids != [singleton]:
+                    raise HTTPException(status_code=400, detail="Expected only the session in the URL.")
+                ids = [singleton]
+            if (not isinstance(ids, list) or not 1 <= len(ids) <= MAX_SHARE_MEMBERS
+                    or not all(isinstance(sid, str) and sid.strip() for sid in ids)
+                    or len(set(ids)) != len(ids)):
+                raise HTTPException(status_code=400, detail=f"Expected 1 to {MAX_SHARE_MEMBERS} distinct session IDs.")
+            expected = None
+            if "expected_epochs" in body:
+                expected = body["expected_epochs"]
+                if (not isinstance(expected, dict) or expected.keys() != set(ids)
+                        or not all(isinstance(epoch, str) and epoch.strip() for epoch in expected.values())):
+                    raise HTTPException(status_code=400, detail="Expected one nonempty epoch per selected session.")
+            try:
+                with self._registry_lock:
+                    grant, token = shares.create(ids, mode, expected)
+                    for sid in ids:
+                        session = self._sessions.get(sid)
+                        if session is not None:
+                            session.on_share_boundary = self._share_boundary
+            except KeyError as exc:
+                raise HTTPException(status_code=404, detail="Session not found.") from exc
+            except ShareLimitError as exc:
+                raise HTTPException(status_code=429, detail=str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            return {**grant.describe(), "token": token}
+
+        @app.post("/api/shares")
+        async def create_group_share(request: Request):
+            return await issue_share(request)
+
+        @app.post("/api/sessions/{session_id}/shares")
+        async def create_share(request: Request, session_id: str):
+            return await issue_share(request, session_id)
+
+        def revoke(request: Request, share_id: str, singleton: str | None = None):
+            require_csrf(request)
+            if not shares.revoke(share_id, singleton):
+                raise HTTPException(status_code=404, detail="Share not found.")
+            return {"ok": True}
+
+        @app.post("/api/shares/{share_id}/revoke")
+        async def revoke_group_share(request: Request, share_id: str):
+            return revoke(request, share_id)
+
+        @app.post("/api/sessions/{session_id}/shares/{share_id}/revoke")
+        async def revoke_share(request: Request, session_id: str, share_id: str):
+            return revoke(request, share_id, session_id)
+
+        @app.post("/s/{share_id}/api/exchange")
+        async def exchange_share(request: Request, share_id: str):
+            origin = request.headers.get("origin")
+            if origin is not None and not valid_origin(origin, request.headers.get("host")):
+                raise HTTPException(status_code=403, detail="Invalid origin.")
+            body = await read_json_body(request, MAX_BODY_BYTES)
+            grant = shares.get(share_id)
+            if grant is None or not grant.accepts_token(body.get("token")):
+                raise HTTPException(status_code=403, detail="Invalid or expired share.")
+            request.state.share = grant
+            request.state.rebuild = exchange_response
+            return exchange_response(request, grant)
+
+        def exchange_response(request, grant):
+            response = JSONResponse({"ok": True, "csrf": grant.csrf, **grant.describe()})
+            response.set_cookie(
+                grant.cookie_name, grant.cookie, path=f"/s/{grant.id}/", httponly=True,
+                samesite="strict", secure=request.url.scheme == "https",
+                max_age=math.ceil(grant.expires_at - time.time()),
+            )
+            return response
+
+        def cookie_grant(connection, session_id: str | None = None) -> ShareGrant | None:
+            grant = shares.get(connection.path_params["share_id"], session_id)
+            if grant and grant.accepts_cookie(connection.cookies.get(grant.cookie_name)):
+                return grant
+            return None
+
+        async def owner_access(request: Request) -> None:
+            if request.method == "GET":
+                require_login(request)
+            else:
+                require_csrf(request)
+
+        async def collab_access(request: Request, session_id: str) -> None:
+            grant = cookie_grant(request, session_id)
+            if grant is None or grant.mode != "collab":
+                raise HTTPException(status_code=403, detail="Collaboration access required.")
+            request.state.share = grant
+            if request.method != "GET":
+                check_csrf(request, grant.csrf)
+
+        def collab_route(method: str, suffix: str):
+            """Expose an explicitly shared session operation in both namespaces.
+
+            Each route has exactly one auth guard. A scoped request cannot
+            fall back to owner auth, even when the browser sends both cookies.
+            """
+            path = "/api/sessions/{session_id}/" + suffix
+
+            def register(endpoint):
+                for prefix, guard in (("", owner_access), ("/s/{share_id}", collab_access)):
+                    app.add_api_route(
+                        prefix + path, endpoint, methods=[method], dependencies=[Depends(guard)]
+                    )
+                return endpoint
+
+            return register
+
+        @app.get("/s/{share_id}/api/sessions")
+        async def shared_sessions(request: Request):
+            grant = cookie_grant(request)
+            if grant is None:
+                raise HTTPException(status_code=403, detail="Invalid or expired share.")
+            request.state.share = grant
+            request.state.rebuild = listing_response
+            return listing_response(request, grant)
+
+        def listing_response(_request, grant):
+            return JSONResponse(self._control_listing(grant))
+
         @app.get("/api/sessions")
         async def sessions(request: Request):
             require_login(request)
-            return {
-                "sessions": self._session_list(),
-                "starred": self._starred_list(),
-            }
+            return self._control_listing()
 
         @app.get("/api/fs")
         async def browse(request: Request, path: str = ""):
@@ -1820,12 +2296,11 @@ class Hub:
             except OSError as exc:
                 raise HTTPException(status_code=503, detail="Peer list unavailable.") from exc
 
-        @app.get("/api/sessions/{session_id}/path-completions")
+        @collab_route("GET", "path-completions")
         async def path_completions(
             request: Request, session_id: str, query: str = ""
         ):
             """Complete an @ path relative to an attached session's workspace."""
-            require_login(request)
             if len(query) > 1024 or any(char.isspace() for char in query):
                 raise HTTPException(status_code=400, detail="Invalid path query.")
             session = self.get_session(session_id)
@@ -2019,7 +2494,7 @@ class Hub:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             except LiveError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
-            return {"session": self._summary_with_starred(session.summary())}
+            return {"session": self._owner_summary(session)}
 
         @app.post("/api/sessions/order")
         async def reorder(request: Request):
@@ -2041,13 +2516,16 @@ class Hub:
                 ) from exc
             return {"sessions": self._session_list()}
 
-        @app.post("/api/sessions/{session_id}/attach")
+        def scope_args(request):
+            grant = getattr(request.state, "share", None)
+            return (grant,) if grant is not None else ()
+
+        @collab_route("POST", "attach")
         async def attach(session_id: str, request: Request):
-            require_csrf(request)
             loop = asyncio.get_running_loop()
             try:
                 session = await loop.run_in_executor(
-                    None, self.attach_session, session_id
+                    None, self.attach_session, session_id, *scope_args(request)
                 )
             except LiveBusyError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -2055,31 +2533,35 @@ class Hub:
                 raise HTTPException(status_code=404, detail=str(exc)) from exc
             # Off the loop: the hub lock may be held by a running completion.
             await loop.run_in_executor(None, self.warm_path_index, session)
-            return {"session": self._summary_with_starred(session.summary())}
+            if "share_id" in request.path_params:
+                return {"session": _collab_summary(session.summary())}
+            return {"session": self._owner_summary(session)}
 
-        @app.post("/api/sessions/{session_id}/detach")
+        @collab_route("POST", "detach")
         async def detach(session_id: str, request: Request):
-            require_csrf(request)
             loop = asyncio.get_running_loop()
-            detached = await loop.run_in_executor(
-                None, self.detach_session, session_id
-            )
+            try:
+                detached = await loop.run_in_executor(None, self.detach_session, session_id, *scope_args(request))
+            except LiveError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
             if not detached:
                 raise HTTPException(
                     status_code=404, detail="Session is not attached."
                 )
             return {"ok": True}
 
-        @app.post("/api/sessions/{session_id}/end")
+        @collab_route("POST", "end")
         async def end(session_id: str, request: Request):
-            require_csrf(request)
             loop = asyncio.get_running_loop()
             try:
-                await loop.run_in_executor(None, self.end_session, session_id)
+                await loop.run_in_executor(None, self.end_session, session_id, *scope_args(request))
             except LiveBusyError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             except LiveError as exc:
                 raise HTTPException(status_code=404, detail=str(exc)) from exc
+            # A successful end intentionally revokes its caller. This is only
+            # an acknowledgement, not a session-data response.
+            request.state.share = None
             return {"ok": True}
 
         @app.post("/api/starred")
@@ -2164,7 +2646,7 @@ class Hub:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             except (StarredError, LiveError) as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
-            return {"session": self._summary_with_starred(session.summary())}
+            return {"session": self._owner_summary(session)}
 
         # -- forks and managed processes of an attached session -------------
 
@@ -2212,7 +2694,7 @@ class Hub:
             await asyncio.to_thread(self.warm_path_index, session)
             return {"runtime_id": runtime_id}
 
-        @app.get("/api/sessions/{session_id}/processes/{process_id}/output")
+        @collab_route("GET", "processes/{process_id}/output")
         async def process_output(
             request: Request,
             session_id: str,
@@ -2222,14 +2704,15 @@ class Hub:
             before: int | None = None,
             limit: int | None = None,
         ):
-            require_login(request)
             if stream not in {"log", "events"}:
                 raise HTTPException(status_code=400, detail="Unknown stream.")
             if any(value is not None and value < 0 for value in (offset, before, limit)):
                 raise HTTPException(status_code=400, detail="Invalid range.")
             link = attached_link(session_id)
+            grant = getattr(request.state, "share", None)
             message = {
                 "type": "process_read", "process_id": process_id[:64], "stream": stream,
+                **({"share_epoch": grant.members[session_id].epoch} if grant is not None else {}),
                 **{
                     name: value
                     for name, value in (("offset", offset), ("before", before), ("limit", limit))
@@ -2239,7 +2722,7 @@ class Hub:
             loop = asyncio.get_running_loop()
             try:
                 response = await loop.run_in_executor(
-                    self._action_executor, link.request, message
+                    self._action_executor, dispatch, request, link.request, message
                 )
             except LiveError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -2251,17 +2734,19 @@ class Hub:
                 response.pop(key, None)
             return response
 
-        @app.post("/api/sessions/{session_id}/processes/{process_id}/stop")
+        @collab_route("POST", "processes/{process_id}/stop")
         async def process_stop(request: Request, session_id: str, process_id: str):
-            require_csrf(request)
             link = attached_link(session_id)
             loop = asyncio.get_running_loop()
+            message = {"type": "process_stop", "process_id": process_id[:64]}
+            grant = getattr(request.state, "share", None)
             try:
-                response = await loop.run_in_executor(
-                    self._action_executor,
-                    link.request,
-                    {"type": "process_stop", "process_id": process_id[:64]},
-                )
+                if grant is None:
+                    response = await loop.run_in_executor(self._action_executor, link.request, message)
+                else:
+                    response = await loop.run_in_executor(
+                        self._action_executor, self._member_request, grant, session_id, link, message
+                    )
             except LiveError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             if not response.get("ok"):
@@ -2275,17 +2760,15 @@ class Hub:
         def terminal_error(exc: TerminalError) -> HTTPException:
             return HTTPException(status_code=exc.status, detail=str(exc))
 
-        @app.get("/api/sessions/{session_id}/terminals")
+        @collab_route("GET", "terminals")
         async def terminals_list(request: Request, session_id: str):
-            require_login(request)
             return {
                 "supported": TERMINALS_SUPPORTED,
                 "terminals": self.terminals.list(session_id),
             }
 
-        @app.post("/api/sessions/{session_id}/terminals")
+        @collab_route("POST", "terminals")
         async def terminals_create(request: Request, session_id: str):
-            require_csrf(request)
             body = await read_json_body(request, MAX_BODY_BYTES)
             session = self.get_session(session_id)
             if session is None:
@@ -2305,7 +2788,7 @@ class Hub:
             try:
                 terminal = await loop.run_in_executor(
                     None,
-                    self.terminals.create,
+                    dispatch, request, self.terminals.create,
                     session_id,
                     cwd,
                     body.get("cols"),
@@ -2313,21 +2796,21 @@ class Hub:
                 )
             except TerminalError as exc:
                 raise terminal_error(exc) from exc
-            if self.get_session(session_id) is None:
-                # Detached while the shell was starting; do not leak it.
+            grant = getattr(request.state, "share", None)
+            if self.get_session(session_id) is not session or (grant is not None and not member_current(grant, session_id)):
+                # Detached or deauthorized while the shell was starting; do not leak it.
                 self.terminals.remove(session_id, terminal.id)
                 raise HTTPException(status_code=409, detail="The session is not attached.")
             self._log_dim(f"terminal opened: {terminal.title} (session {session_id[:8]})")
             return {"terminal": terminal.describe()}
 
-        @app.post("/api/sessions/{session_id}/terminals/{terminal_id}/close")
+        @collab_route("POST", "terminals/{terminal_id}/close")
         async def terminals_close(request: Request, session_id: str, terminal_id: str):
-            require_csrf(request)
-            if not self.terminals.remove(session_id, terminal_id):
+            if not dispatch(request, self.terminals.remove, session_id, terminal_id):
                 raise HTTPException(status_code=404, detail="Terminal not found.")
             return {"ok": True}
 
-        # -- workspace browsing (read-only; only previews leave the workspace)
+        # -- workspace browsing (read-only; only owner previews leave the workspace)
 
         def session_workspace(session_id: str) -> str:
             workspace = self.workspace_of(session_id)
@@ -2335,10 +2818,9 @@ class Hub:
                 raise HTTPException(status_code=404, detail="Session not found.")
             return workspace
 
-        async def browse_call(fn, *args):
-            loop = asyncio.get_running_loop()
+        async def browse_call(fn, *args, **kwargs):
             try:
-                return await loop.run_in_executor(None, fn, *args)
+                return await asyncio.to_thread(fn, *args, **kwargs)
             except hubfiles.WorkspaceError as exc:
                 raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
 
@@ -2348,33 +2830,31 @@ class Hub:
                 return f'attachment; filename="{filename}"'
             return f"attachment; filename*=utf-8''{quoted}"
 
-        @app.get("/api/sessions/{session_id}/files")
+        @collab_route("GET", "files")
         async def workspace_files(request: Request, session_id: str, path: str = ""):
-            require_login(request)
             return await browse_call(
                 hubfiles.list_directory, session_workspace(session_id), path
             )
 
-        @app.get("/api/sessions/{session_id}/file")
+        @collab_route("GET", "file")
         async def workspace_file(request: Request, session_id: str, path: str = ""):
-            require_login(request)
             return await browse_call(
-                hubfiles.read_file, session_workspace(session_id), path
+                hubfiles.read_file, session_workspace(session_id), path,
+                confined="share_id" in request.path_params,
             )
 
-        @app.get("/api/sessions/{session_id}/files/exists")
+        @collab_route("GET", "files/exists")
         async def workspace_exists(request: Request, session_id: str):
             """Which ``path`` params name files a preview can open (for reply links)."""
-            require_login(request)
             paths = request.query_params.getlist("path")
             files = await browse_call(
-                hubfiles.existing_files, session_workspace(session_id), paths
+                hubfiles.existing_files, session_workspace(session_id), paths,
+                confined="share_id" in request.path_params,
             )
             return {"files": files}
 
-        @app.get("/api/sessions/{session_id}/files/find")
+        @collab_route("GET", "files/find")
         async def workspace_find(request: Request, session_id: str, query: str = ""):
-            require_login(request)
             workspace = session_workspace(session_id)
 
             def find() -> dict:
@@ -2385,7 +2865,7 @@ class Hub:
 
             return await browse_call(find)
 
-        @app.get("/api/sessions/{session_id}/files/search")
+        @collab_route("GET", "files/search")
         async def workspace_search(
             request: Request,
             session_id: str,
@@ -2396,7 +2876,6 @@ class Hub:
             include: str = "",
             exclude: str = "",
         ):
-            require_login(request)
             workspace = session_workspace(session_id)
             return await browse_call(
                 lambda: self._text_search.search(
@@ -2411,11 +2890,11 @@ class Hub:
                 )
             )
 
-        @app.get("/api/sessions/{session_id}/raw")
+        @collab_route("GET", "raw")
         async def workspace_raw(request: Request, session_id: str, path: str = ""):
-            require_login(request)
             target, mime = await browse_call(
-                hubfiles.raw_media, session_workspace(session_id), path
+                hubfiles.raw_media, session_workspace(session_id), path,
+                confined="share_id" in request.path_params,
             )
             response = FileResponse(target, media_type=mime)
             if mime == "application/pdf":
@@ -2432,9 +2911,8 @@ class Hub:
                 response.headers["Content-Security-Policy"] = "sandbox; default-src 'none'"
             return response
 
-        @app.get("/api/sessions/{session_id}/download")
+        @collab_route("GET", "download")
         async def workspace_download(request: Request, session_id: str, path: str = ""):
-            require_login(request)
             target = await browse_call(
                 hubfiles.download_target, session_workspace(session_id), path
             )
@@ -2445,14 +2923,13 @@ class Hub:
             response.headers["X-Content-Type-Options"] = "nosniff"
             return response
 
-        @app.get("/api/sessions/{session_id}/download/zip")
+        @collab_route("GET", "download/zip")
         async def workspace_download_zip(request: Request, session_id: str, check: str = ""):
             """Stream a zip of the ``path`` params (files or folders) as it is built.
 
             With ``check``, only report what the archive would hold, so the
             browser can show limit errors before it starts saving.
             """
-            require_login(request)
             name, files, total = await browse_call(
                 hubtransfers.zip_plan,
                 session_workspace(session_id),
@@ -2495,10 +2972,11 @@ class Hub:
             loop = asyncio.get_running_loop()
             upload = None
             try:
-                upload = await browse_call(open_upload)
+                upload = await browse_call(dispatch, request, open_upload)
                 buffer = bytearray()
                 received = 0
                 async for chunk in request.stream():
+                    recheck_member(request)
                     received += len(chunk)
                     if received > declared:
                         raise HTTPException(status_code=400, detail="The upload is larger than declared.")
@@ -2511,7 +2989,8 @@ class Hub:
                     raise HTTPException(status_code=400, detail="The upload was incomplete.")
                 if buffer:
                     await loop.run_in_executor(None, upload.write, bytes(buffer))
-                result = await browse_call(upload.commit)
+                recheck_member(request)
+                result = await browse_call(dispatch, request, upload.commit)
                 upload = None
                 return result
             except ClientDisconnect as exc:
@@ -2530,15 +3009,14 @@ class Hub:
         def flag(value: str) -> bool:
             return value.lower() in {"1", "true", "yes"}
 
-        @app.post("/api/sessions/{session_id}/upload")
+        @collab_route("POST", "upload")
         async def workspace_upload(
             request: Request, session_id: str, dir: str = "", name: str = "", overwrite: str = "", folder: str = ""
         ):
             """Save a raw file body, or create a single empty folder with ``folder=1``."""
-            require_csrf(request)
             workspace = session_workspace(session_id)
             if flag(folder):
-                return await browse_call(hubtransfers.create_folder, workspace, dir, name)
+                return await browse_call(dispatch, request, hubtransfers.create_folder, workspace, dir, name)
             result = await stream_upload(
                 request,
                 lambda: hubtransfers.prepare_upload(workspace, dir, name, flag(overwrite)),
@@ -2546,10 +3024,9 @@ class Hub:
             self._log_dim(f"upload: {result['path']} ({result['size']} bytes)")
             return result
 
-        @app.post("/api/sessions/{session_id}/upload/check")
+        @collab_route("POST", "upload/check")
         async def workspace_upload_check(request: Request, session_id: str):
             """Which of ``names`` would replace an existing entry in ``dir``."""
-            require_csrf(request)
             body = await read_json_body(request, MAX_UPLOAD_CHECK_BYTES)
             names = body.get("names")
             if not isinstance(names, list) or not all(isinstance(item, str) for item in names):
@@ -2562,10 +3039,9 @@ class Hub:
             )
             return {"existing": existing}
 
-        @app.post("/api/sessions/{session_id}/attachments")
+        @collab_route("POST", "attachments")
         async def upload_attachment(request: Request, session_id: str, name: str = ""):
             """Save the raw body as a message attachment under ``.ene/uploads/``."""
-            require_csrf(request)
             workspace = session_workspace(session_id)
             session = self.get_session(session_id)
             bucket = str(session.meta.get("conversation_id", "")) if session is not None else ""
@@ -2577,29 +3053,26 @@ class Hub:
                 self._attachments.setdefault(session_id, set()).add((workspace, result["path"]))
             return result
 
-        @app.post("/api/sessions/{session_id}/attachments/delete")
+        @collab_route("POST", "attachments/delete")
         async def delete_attachment(request: Request, session_id: str):
-            require_csrf(request)
             body = await read_json_body(request, MAX_BODY_BYTES)
             workspace = session_workspace(session_id)
             path = str(body.get("path", ""))
-            await browse_call(hubtransfers.delete_attachment, workspace, path)
+            await browse_call(dispatch, request, hubtransfers.delete_attachment, workspace, path)
             with self._attachment_lock:
                 self._attachments.get(session_id, set()).discard((workspace, path))
             return {"ok": True}
 
-        @app.get("/api/sessions/{session_id}/diff")
+        @collab_route("GET", "diff")
         async def workspace_diff(
             request: Request, session_id: str, path: str = "", commit: str = ""
         ):
-            require_login(request)
             return await browse_call(
                 hubfiles.git_diff, session_workspace(session_id), path, commit
             )
 
-        @app.get("/api/sessions/{session_id}/log")
+        @collab_route("GET", "log")
         async def workspace_log(request: Request, session_id: str, path: str = ""):
-            require_login(request)
             return await browse_call(
                 hubfiles.git_log, session_workspace(session_id), path
             )
@@ -2608,9 +3081,8 @@ class Hub:
         # during a scan share its result instead of stacking slow scans.
         change_scans: dict[str, asyncio.Future] = {}
 
-        @app.get("/api/sessions/{session_id}/changes")
+        @collab_route("GET", "changes")
         async def workspace_changes(request: Request, session_id: str):
-            require_login(request)
             workspace = session_workspace(session_id)
             scan = change_scans.get(workspace)
             if scan is None:
@@ -2626,9 +3098,8 @@ class Hub:
             # A disconnecting requester must not cancel a scan others await.
             return await asyncio.shield(scan)
 
-        @app.get("/api/sessions/{session_id}/branch")
+        @collab_route("GET", "branch")
         async def workspace_branch(request: Request, session_id: str):
-            require_login(request)
             return await browse_call(hubfiles.git_branch, session_workspace(session_id))
 
         # -- skill & persona library (local discovery + Git-backed ene lib) -
@@ -2737,8 +3208,10 @@ class Hub:
 
         # -- browser websocket: control channel or per-session stream -------
 
-        async def serve_socket(websocket, channel: str, make_serve) -> None:
-            """Authenticate a browser websocket and run ``make_serve(csrf, require_login)``.
+        async def serve_socket(
+            websocket, channel: str, make_serve, session_id: str, *, collab_only: bool = False
+        ) -> None:
+            """Authenticate in this route's namespace before starting either relay.
 
             Shared by every browser socket: cookie plus same-origin check, the
             client cap, and closing the socket when the login ends.
@@ -2752,11 +3225,22 @@ class Hub:
                 warn_origin(origin, host)
                 await websocket.close(code=CLOSE_BAD_ORIGIN)
                 return
-            login_id = websocket.cookies.get(COOKIE_NAME)
-            csrf = authenticate_cookie(login_id)
-            if csrf is None:
-                await websocket.close(code=4403)
-                return
+            grant = None
+            if "share_id" in websocket.path_params:
+                grant = cookie_grant(websocket, session_id or None)
+                if grant is None or (collab_only and grant.mode != "collab"):
+                    await websocket.close(code=4403)
+                    return
+                csrf = grant.csrf
+                websocket.state.share = grant
+                revoked = grant.members[session_id].revoked if session_id else grant.revoked
+            else:
+                login_id = websocket.cookies.get(COOKIE_NAME)
+                csrf = authenticate_cookie(login_id)
+                if csrf is None:
+                    await websocket.close(code=4403)
+                    return
+                revoked = login_revocations[login_id]
             with self._client_lock:
                 if self._clients >= MAX_CLIENTS:
                     await websocket.close(code=4429)
@@ -2765,17 +3249,24 @@ class Hub:
                 count = self._clients
             self._log_dim(f"web client connected ({channel}, {count} sockets)")
 
-            def require_socket_login():
+            def require_socket_login() -> ShareGrant | None:
+                if grant is not None:
+                    current = shares.get(grant.id, session_id or None)
+                    if current is None or (session_id and current.members[session_id] is not grant.members[session_id]):
+                        raise WebSocketDisconnect(code=4403)
+                    return current
                 if authenticate_cookie(login_id, refresh=False) is None:
                     raise WebSocketDisconnect(code=4403)
-
-            revoked = login_revocations[login_id]
+                return None
 
             async def watch_login():
                 while True:
                     require_socket_login()
-                    with self._login_lock:
-                        expires = self._logins[login_id][0]
+                    if grant is not None:
+                        expires = grant.expires_at
+                    else:
+                        with self._login_lock:
+                            expires = self._logins[login_id][0]
                     try:
                         await asyncio.wait_for(
                             revoked.wait(), max(0.001, expires - time.time())
@@ -2787,9 +3278,11 @@ class Hub:
                     raise WebSocketDisconnect(code=4403)
 
             try:
-                await self._race(make_serve(csrf, require_socket_login), watch_login())
+                await self._race(make_serve(csrf, require_socket_login, grant), watch_login())
             except WebSocketDisconnect as exc:
-                if exc.code == 4403:
+                # A missing session can already have closed the relay while
+                # its member-revocation event was waking the watchdog.
+                if exc.code == 4403 and websocket.application_state == WebSocketState.CONNECTED:
                     await websocket.close(code=4403)
             except Exception:
                 pass
@@ -2799,28 +3292,49 @@ class Hub:
                     count = self._clients
                 self._log_dim(f"web client disconnected ({channel}, {count} sockets)")
 
+        def guard_outbound(ws: WebSocket, session_id: str) -> WebSocket:
+            # Control listings check their exact membership snapshot after
+            # serialization in send_listing; all member frames bind to one ID.
+            if "share_id" not in ws.path_params or not session_id:
+                return ws
+
+            async def send(message):
+                # Validate AFTER frame materialization: the worker reader or
+                # registry poller can advance identity on another thread.
+                if message["type"] == "websocket.send" and not member_current(ws.state.share, session_id):
+                    raise WebSocketDisconnect(code=4403)
+                await ws.send(message)
+
+            return WebSocket(ws.scope, ws.receive, send)
+
         @app.websocket("/api/ws")
+        @app.websocket("/s/{share_id}/api/ws")
         async def websocket_endpoint(websocket: WebSocket):
             session_id = websocket.query_params.get("session", "")
+            websocket = guard_outbound(websocket, session_id)
             channel = f"session {session_id[:8]}" if session_id else "control"
 
-            def make_serve(csrf, require_socket_login):
+            def make_serve(csrf, require_socket_login, grant):
                 if session_id:
                     return self._serve_browser_session(
-                        websocket, csrf, session_id, require_socket_login
+                        websocket, csrf, session_id, require_socket_login,
+                        grant=grant,
                     )
-                return self._serve_browser_control(websocket, csrf, require_socket_login)
+                return self._serve_browser_control(websocket, csrf, require_socket_login, grant)
 
-            await serve_socket(websocket, channel, make_serve)
+            await serve_socket(websocket, channel, make_serve, session_id)
 
         @app.websocket("/api/sessions/{session_id}/terminals/{terminal_id}/ws")
+        @app.websocket("/s/{share_id}/api/sessions/{session_id}/terminals/{terminal_id}/ws")
         async def terminal_socket(websocket: WebSocket, session_id: str, terminal_id: str):
+            websocket = guard_outbound(websocket, session_id)
             await serve_socket(
                 websocket,
                 f"terminal {terminal_id[:6]}",
-                lambda _csrf, require_socket_login: self._serve_terminal(
+                lambda _csrf, require_socket_login, _grant: self._serve_terminal(
                     websocket, session_id, terminal_id, require_socket_login
                 ),
+                session_id, collab_only=True,
             )
 
         # Compressed here rather than app-wide: API responses carry secrets
@@ -2838,29 +3352,51 @@ class Hub:
 
     # -- browser: control channel (session list) ---------------------------
 
-    async def _serve_browser_control(self, websocket, csrf: str, require_login) -> None:
-        require_login()
-        await websocket.send_json({
-            "type": "sessions",
-            "csrf": csrf,
-            "host": self.hostname,
-            "sessions": self._session_list(),
-            "starred": self._starred_list(),
-        })
+    def _control_listing(self, grant: ShareGrant | None = None) -> dict:
+        if grant is None:
+            return {"sessions": self._session_list(), "starred": self._starred_list()}
+        selected = {s["id"]: s for s in self._session_list() if s["id"] in grant.members}
+        listing = [selected[sid] for sid in grant.members if sid in selected]
+        if grant.mode == "read":
+            # Keep the SessionSummary wire shape without disclosing the owner's
+            # absolute path, saved conversation id, host or process metadata.
+            listing = [{
+                **{key: s[key] for key in ("id", "name", "title", "attached_by", "state")},
+                "cwd": "", "conversation_id": "", "host": "", "model": "", "preview": "",
+            } for s in listing]
+        else:
+            listing = [_collab_summary(entry) for entry in listing]
+        return {"sessions": listing, "share_mode": grant.mode}
+
+    async def _serve_browser_control(
+        self, websocket, csrf: str, require_login, grant: ShareGrant | None = None
+    ) -> None:
+        async def send_listing(**fields):
+            while True:
+                snapshot = require_login()
+                frame = {"type": "sessions", **fields, **self._control_listing(snapshot)}
+                if grant is None:
+                    await websocket.send_json(frame)
+                    return
+                # Validate the exact membership used to build this frame, not
+                # just a still-valid cookie. Never close a surviving control
+                # socket or send a stale list; retry with the smaller snapshot.
+                text = json.dumps(frame, separators=(",", ":"), ensure_ascii=False)
+                if require_login() is snapshot:
+                    await websocket.send_text(text)
+                    return
+
         seq = self._control.latest_seq
+        await send_listing(csrf=csrf, **({"host": self.hostname} if grant is None else {}))
 
         async def push_updates():
             nonlocal seq
             while True:
                 if self._control.latest_seq != seq:
                     require_login()
-                    events = self._control.after(seq)
+                    events = self._control.after(seq) if grant is None else ()
                     seq = self._control.latest_seq
-                    await websocket.send_json({
-                        "type": "sessions",
-                        "sessions": self._session_list(),
-                        "starred": self._starred_list(),
-                    })
+                    await send_listing()
                     # One-shot hints after the list that contains their target.
                     for event in events:
                         if event.type == "session_focus":
@@ -2895,8 +3431,10 @@ class Hub:
     # -- browser: per-session event stream ---------------------------------
 
     async def _serve_browser_session(
-        self, websocket, csrf: str, session_id: str, require_login
+        self, websocket, csrf: str, session_id: str, require_login, *, grant: ShareGrant | None = None
     ) -> None:
+        share_mode = grant.mode if grant else None
+        read_only = share_mode == "read"
         session = self.get_session(session_id)
         if session is None:
             await websocket.close(code=4404)
@@ -2919,7 +3457,8 @@ class Hub:
             one whose cursor fell out of retained history) starts at the newest
             page and scrolls back with ``history`` requests.
             """
-            if after_seq > 0 and not s.events.has_replay_gap(after_seq):
+            floor = s.events.reset_seq if share_mode else 0
+            if after_seq > 0 and after_seq >= floor and not s.events.has_replay_gap(after_seq):
                 return after_seq, {"history_before": None, "detail_from": None}
             # Streaming replays from the bounded buffer, so the first page
             # never starts in the transcript-only part.
@@ -2941,7 +3480,8 @@ class Hub:
                 "session": session_id,
                 "stream_id": s.events.stream_id,
                 "before": before,
-                "events": [event.to_dict() for event in page.events],
+                "events": [frame for event in page.events
+                           if (frame := _browser_event(event, share_mode)) is not None],
                 "history_before": (
                     page.events[0].seq if page.events and page.more else None
                 ),
@@ -2952,6 +3492,10 @@ class Hub:
             s: RemoteSession, after_seq: int, history: dict, *, resync: bool = False
         ) -> dict:
             require_login()
+            active_round = s.active_round
+            pending = s.pending
+            if share_mode and pending is not None and not _guest_input_visible(pending):
+                pending = None
             return {
                 "type": "state",
                 "csrf": csrf,
@@ -2964,19 +3508,24 @@ class Hub:
                 "resync": resync,
                 "max_frame_bytes": MAX_WS_FRAME_BYTES,
                 "operation_id": s.operation_id,
-                "process_status": s.process_status,
-                "processes": s.processes,
-                "context_status": s.context_status,
-                "active_indicator": s.active_indicator,
-                "commands": s.commands,
-                "prompt": s.prompt,
+                **({} if read_only else {
+                    "process_status": s.process_status,
+                    "processes": s.processes,
+                    "context_status": s.context_status,
+                    "active_indicator": s.active_indicator,
+                    "commands": s.commands,
+                    "prompt": (
+                        s.prompt if not share_mode or (s.prompt and s.prompt["kind"] == "choice")
+                        else None
+                    ),
+                    "pending": pending,
+                    "info": s.info,
+                }),
                 "plan": s.plan,
-                "pending": s.pending,
                 "replay_from": after_seq + 1,
                 **history,
-                "info": s.info,
-                "rounds": s.rounds,
-                "active_round": s.active_round,
+                "rounds": _guest_rounds(s.rounds) if share_mode else s.rounds,
+                "active_round": _guest_round(active_round) if share_mode and active_round is not None else active_round,
                 "viewers": s.viewers,
             }
 
@@ -3016,8 +3565,10 @@ class Hub:
                         )
                         continue
                     for event in pending:
-                        require_login()
-                        await websocket.send_json(event.to_dict())
+                        frame = _browser_event(event, share_mode)
+                        if frame is not None:
+                            require_login()
+                            await websocket.send_json(frame)
                         seq = event.seq
 
             async def receive_actions():
@@ -3056,6 +3607,14 @@ class Hub:
                                 history_frame(current, payload.get("before"))
                             )
                         continue
+                    # Only the explicitly handled viewing operations above are
+                    # available on a read-only link, including on reconnect.
+                    if read_only:
+                        await websocket.send_json({
+                            "type": "rejected", "error": "This share is read-only.",
+                            "action_id": payload.get("action_id", ""),
+                        })
+                        continue
                     if action not in {
                         "submit", "withdraw_pending", "prompt_response",
                         "prompt_cancel", "cancel",
@@ -3064,6 +3623,39 @@ class Hub:
                             "type": "rejected", "error": "Unknown action type."
                         })
                         continue
+                    if action == "submit" and share_mode == "collab":
+                        error = _collab_submit_error(str(payload.get("text", "")))
+                        if error:
+                            await websocket.send_json({
+                                "type": "rejected", "error": error,
+                                "action_id": payload.get("action_id", ""),
+                            })
+                            continue
+                    if share_mode == "collab" and action in {"prompt_response", "prompt_cancel", "cancel"}:
+                        current = self.get_session(session_id)
+                        prompt = current.prompt if current is not None else None
+                        # Only ask_user has a distinct kind. Generic select/text
+                        # prompts can be owner dialogs; do not infer intent from labels.
+                        if action == "cancel":
+                            # Cancelling an operation can also dismiss its open prompt.
+                            if (
+                                current is None or not current.operation_id
+                                or current.operation_id != payload.get("operation_id")
+                                or (prompt is not None and prompt["kind"] != "choice")
+                            ):
+                                error = ("Only the owner can dismiss this prompt." if prompt and prompt["kind"] != "choice"
+                                         else "This operation is no longer active.")
+                                await websocket.send_json({"type": "cancel_ack", "ok": False, "error": error})
+                                continue
+                        elif (
+                            prompt is None or prompt["kind"] != "choice"
+                            or not prompt["id"] or prompt["id"] != payload.get("id")
+                        ):
+                            await websocket.send_json({
+                                "type": "prompt_ack", "ok": False,
+                                "error": "Collaborators may only answer or dismiss the current ask_user question.",
+                            })
+                            continue
                     if action == "prompt_response":
                         answer = str(payload.get("answer", ""))
                         if len(answer.encode("utf-8")) > MAX_ANSWER_BYTES:
@@ -3074,8 +3666,10 @@ class Hub:
                             })
                             continue
                     try:
-                        ok, duplicate = await self._deduplicated_forward(session_id, payload)
+                        ok, duplicate = await self._deduplicated_forward(session_id, payload, grant)
                         prompt_error = self._prompt_errors.pop(id(payload), "")
+                    except LiveError as exc:
+                        ok, duplicate, prompt_error = False, False, str(exc)
                     finally:
                         self._prompt_errors.pop(id(payload), None)
                     if action in {"submit", "withdraw_pending"}:
@@ -3089,7 +3683,7 @@ class Hub:
                         else:
                             await websocket.send_json({
                                 "type": "rejected",
-                                "error": "The session is no longer attached.",
+                                "error": prompt_error or "The session is no longer attached.",
                                 "action_id": action_id,
                             })
                     elif action in {"prompt_response", "prompt_cancel"}:
@@ -3099,7 +3693,8 @@ class Hub:
                             **({"error": prompt_error} if not ok and prompt_error else {}),
                         })
                     elif action == "cancel":
-                        await websocket.send_json({"type": "cancel_ack", "ok": ok})
+                        await websocket.send_json({"type": "cancel_ack", "ok": ok,
+                                                   **({"error": prompt_error} if not ok and prompt_error else {})})
 
             await self._race(send_events(), receive_actions())
         finally:
@@ -3253,7 +3848,7 @@ class Hub:
             terminal.unsubscribe(on_output)
 
     async def _deduplicated_forward(
-        self, session_id: str, payload: dict
+        self, session_id: str, payload: dict, grant: ShareGrant | None = None
     ) -> tuple[bool, bool]:
         """Forward an action at most once per ``action_id``; return (ok, duplicate).
 
@@ -3265,6 +3860,7 @@ class Hub:
         """
         action = payload.get("type")
         action_id = payload.get("action_id")
+        scope = (grant,) if grant is not None else ()
         session = self.get_session(session_id)
         if (
             session is None
@@ -3273,8 +3869,8 @@ class Hub:
             or not action_id
             or len(action_id) > MAX_ACTION_ID_LENGTH
         ):
-            return await self._forward_to_worker(session_id, payload), False
-        key = f"{action}:{action_id}"
+            return await self._forward_to_worker(session_id, payload, *scope), False
+        key = (grant.members[session_id].epoch if grant is not None else None, action, action_id)
         known = session.actions.get(key)
         if known is not None:
             session.actions.move_to_end(key)
@@ -3289,7 +3885,7 @@ class Hub:
         # The forward runs as its own task. Once sent, the worker may accept the
         # message even if the browser socket that asked goes away, so a retry
         # must find the verdict rather than forward a second copy.
-        forward = asyncio.ensure_future(self._forward_to_worker(session_id, payload))
+        forward = asyncio.ensure_future(self._forward_to_worker(session_id, payload, *scope))
         session.actions[key] = forward
         while len(session.actions) > MAX_REMEMBERED_ACTIONS:
             session.actions.popitem(last=False)
@@ -3303,7 +3899,7 @@ class Hub:
         forward.add_done_callback(forget_failure)
         return bool(await asyncio.shield(forward)), False
 
-    async def _forward_to_worker(self, session_id: str, payload: dict) -> bool:
+    async def _forward_to_worker(self, session_id: str, payload: dict, grant: ShareGrant | None = None) -> bool:
         """Send one browser action to the attached worker.
 
         ``submit``, ``withdraw_pending``, ``prompt_response``, and
@@ -3316,6 +3912,19 @@ class Hub:
         if session is None:
             return False
         action = payload.get("type")
+        if grant is not None:
+            if session.link is None:
+                return False
+            try:
+                result = await asyncio.get_running_loop().run_in_executor(
+                    self._action_executor, self._member_request, grant, session_id,
+                    session.link, {**payload, "source": "web"},
+                )
+            except LiveError:
+                return False
+            if result.get("ok") is not True:
+                raise LiveError(str(result.get("error") or "Shared action rejected."))
+            return True
         if action == "submit":
             text = str(payload.get("text", ""))
             if _is_clear_command(text):
@@ -3484,6 +4093,7 @@ class Hub:
             # blocking an immediate `ene attach`.
             with self._registry_lock:
                 sessions = list(self._sessions.values())
+                self._poll_changes.update(self._sessions)
                 self._sessions.clear()
             self.terminals.close_all(timeout=3)
             with self._attachment_lock:

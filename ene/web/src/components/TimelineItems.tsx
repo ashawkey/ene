@@ -467,9 +467,9 @@ export const DiffCard = memo(function DiffCard({ diff: item, onOpenFile }: { dif
     <div className={`diff glass-soft ${item.success ? '' : 'failed'}`}>
       <div className="diff-head">
         <FileDiff size={14} />
-        <button type="button" className="link mono clamp" onClick={() => onOpenFile?.(item.path)} data-tip="Open file">
+        {onOpenFile ? <button type="button" className="link mono clamp" onClick={() => onOpenFile(item.path)} data-tip="Open file">
           {item.path}
-        </button>
+        </button> : <span className="mono clamp">{item.path}</span>}
         {item.line !== null ? <span className="muted">:{item.line}</span> : null}
         {item.count > 1 ? <span className="pill-mini">×{item.count}</span> : null}
         <span className="grow" />

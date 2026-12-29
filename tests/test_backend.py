@@ -836,8 +836,9 @@ def test_command_output_is_marked_except_inside_rounds():
             agent.console.print("tool output")
     agent.console.print("plain")
 
-    flags = [e.data.get("command") for e in hub.snapshot() if e.type == "output"]
-    assert flags == [True, None, None]
+    outputs = [e.data for e in hub.snapshot() if e.type == "output"]
+    assert [data["command"] for data in outputs] == [True, False, False]
+    assert [data.get("command_name") for data in outputs] == ["/help", None, None]
 
 
 def test_tr_handles_missing_response_bad_usage_and_provider_failure(monkeypatch):
@@ -1322,7 +1323,7 @@ def test_ps_stop_dispatches_stop_process_tool():
     agent.tool_executor = NS(
         process_activity=lambda: [process],
         execute=lambda name, arguments, *, user_command: (
-            calls.append((name, arguments, user_command)) or {"success": True}
+            calls.append((name, arguments, user_command)) or {"success": True, "status": "exited"}
         ),
     )
 
@@ -2435,6 +2436,52 @@ def test_one_shot_wait_can_be_cancelled(monkeypatch, tmp_path):
         assert len(requests) == 2
     finally:
         canceller.join(timeout=10)
+        agent.close()
+
+
+@pytest.mark.parametrize("switch", ["resume", "persona"])
+def test_replacement_keeps_save_warning_private_on_new_timeline(monkeypatch, tmp_path, switch):
+    from ene.hub.server import _browser_event
+
+    agent, _ = _inbox_agent(monkeypatch, tmp_path, [])
+    try:
+        if switch == "resume":
+            target = agent._session_store_for("target")
+            state = agent._session_data() | {
+                "messages": [Message.user("shared question"), Message.assistant("shared reply")],
+                "model": "different-saved-model", "persona_digest": "older-digest",
+            }
+            target.commit(state, parent_id=None, code_parent_id=None, changes=[], reason="initial")
+        outgoing = agent._session_id
+        agent.context.add(Message.user("outgoing prompt"))
+        events = agent.console.events = EventHub()
+        save = agent.save_session
+
+        def fail_outgoing(name, **kwargs):
+            if name == outgoing:
+                raise OSError("private outgoing path")
+            return save(name, **kwargs)
+
+        monkeypatch.setattr(agent, "save_session", fail_outgoing)
+        agent._handle_command("/resume target" if switch == "resume" else "/persona reviewer")
+        assert agent._session_id != outgoing
+        assert events.reset_seq > 0
+        timeline = events.after(events.reset_seq)
+        warning, = [e for e in timeline if "private outgoing path" in e.data.get("text", "")]
+        assert warning.type == "warning" and _browser_event(warning, None) == warning.to_dict()
+        for mode in ("read", "collab"):
+            assert _browser_event(warning, mode) is None
+            reset, = [e for e in events.snapshot() if e.type == "timeline_reset"]
+            assert _browser_event(reset, mode)
+        if switch == "resume":
+            # The target's restore diagnostics also belong after the reset.
+            assert any("different-saved-model" in e.data.get("text", "") for e in timeline)
+            assert any("changed since" in e.data.get("text", "") for e in timeline)
+            for mode in ("read", "collab"):
+                shared = [e.data.get("text") for e in timeline if _browser_event(e, mode)]
+                assert "shared question" in shared and "shared reply" in shared
+                assert "── Session context (replay) ──" in shared
+    finally:
         agent.close()
 
 

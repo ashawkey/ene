@@ -30,7 +30,7 @@ from rich.text import Text
 from rich.theme import Theme
 
 from ene.models import model_icon
-from ene.utils.io import EVENT_TEXT_LIMIT, encode_choice_answer
+from ene.utils.io import EVENT_TEXT_LIMIT, encode_choice_answer, shared_input_error
 
 if TYPE_CHECKING:
     from ene.utils.io import EventHub, PromptBroker
@@ -1230,23 +1230,32 @@ class AgentConsole:
             self._console.quiet = was_quiet
 
     @contextmanager
-    def command_output(self, active: bool = True) -> Iterator[None]:
-        """Mark output printed on this thread as a slash command's answer.
+    def command_output(self, active: bool = True, *, name: str = "") -> Iterator[None]:
+        """Identify command answers for guest projection and inline rendering.
 
-        Web clients show it inline rather than as tool output. Per thread,
-        because instant commands print while a round runs on another thread.
+        Per thread, because instant commands print while a round runs on
+        another thread. Model rounds and authoritative replay opt back out.
         """
         previous = getattr(self._command_state, "active", False)
+        previous_name = getattr(self._command_state, "name", "")
         self._command_state.active = active
+        self._command_state.name = name
         try:
             yield
         finally:
             self._command_state.active = previous
+            self._command_state.name = previous_name
 
     def _emit(self, event_type: str, **data) -> None:
         if self.events is not None and not self.quiet:
-            if event_type == "output" and getattr(self._command_state, "active", False):
+            if getattr(self._command_state, "active", False):
                 data["command"] = True
+                if self._command_state.name:
+                    data["command_name"] = self._command_state.name
+            elif event_type in {"output", "system", "error", "warning", "debug"}:
+                # Missing provenance on these free-form notices is ambiguous
+                # (older workers emitted private command results this way).
+                data["command"] = False
             self.events.publish(event_type, **data)
 
     def _render_plain(self, *objects, markup: bool = True, width: int = 120) -> str:
@@ -1512,7 +1521,8 @@ class AgentConsole:
                 self.timeline_reset_sink()
             else:
                 print("\033[3J\033[2J\033[H", end="", file=self._console.file, flush=True)
-        self._emit("timeline_reset")
+        with self.command_output(False):
+            self._emit("timeline_reset")
 
     # -- block helper -------------------------------------------------------
 
@@ -1541,9 +1551,9 @@ class AgentConsole:
             self._block(msg, style="error", icon=_CROSS)
             self._emit("error", text=msg)
 
-    def warn(self, msg: str, *, exc_info: bool = False):
+    def warn(self, msg: str, *, exc_info: bool = False, owner_only: bool = False):
         self._block(msg, style="warning", icon=_WARN)
-        self._emit("warning", text=msg)
+        self._emit("warning", text=msg, **({"owner_only": True} if owner_only else {}))
         if exc_info:
             self._console.print_exception()
 
@@ -1895,6 +1905,10 @@ class AgentConsole:
             self._console.print(header)
             self._console.print(_Gutter(body if body is not None else Text(msg, style="input"), _BODY))
         data: dict[str, Any] = {"text": msg, "source": source, "created_at": stamp}
+        # Echoes precede command dispatch (including instant commands), and
+        # recorded inputs can be replayed outside any command-output scope.
+        if shared_input_error(msg):
+            data["owner_only"] = True
         if submission_id is not None:
             data["submission_id"] = submission_id
         if steer:

@@ -23,14 +23,14 @@ Built-in tools (availability depends on the model and persona; run `/tools` in a
 | `list_peers` | Find reachable live sessions in this worktree (default) or across this user's workspaces (`scope="user"`) |
 | `notify_peer` | Deliver a short inbox message to one live peer by full runtime UUID |
 | `peer_recent` | Read excerpts of a peer's recent completed user turns without waking it |
-| `subagent` | Delegate a self-contained task to an in-process Ene subagent (foreground parallel or background inbox-notified), or continue an existing `agent_id` |
-| `stop_subagent` | Stop a running background subagent or close a finished subagent's retained conversation |
+| `subagent` | Launch an in-process background Ene subagent (or continue an existing `agent_id`) and notify via inbox when it finishes |
+| `stop_subagent` | Stop a running subagent or close a finished subagent's retained conversation |
 | `update_plan` | Publish the full task checklist (`pending` / `in_progress` / `completed`, at most one in progress), shown live in the terminal status line and Web UI |
 | `ask_user` | Ask one question with 2–6 options (optional descriptions, multiple choice, and a typed answer) and wait for the answer; not offered to autonomous runs |
 
 `web_fetch` honors `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `SOCKS_PROXY`, and `NO_PROXY`.
 
-Contiguous concurrency-safe tool calls in one assistant turn (`read_file`, `read_image`, `ls`, `glob_files`, `grep_files`, `web_search`, `web_fetch`, `inspect_processes`, `list_peers`, `peer_recent`, `subagent`) run concurrently.
+Contiguous concurrency-safe tool calls in one assistant turn (`read_file`, `read_image`, `ls`, `glob_files`, `grep_files`, `web_search`, `web_fetch`, `inspect_processes`, `list_peers`, `peer_recent`) run concurrently.
 
 - All calls in the batch are shown at once; the status line lists the calls still running.
 - Each result is shown as soon as its call finishes. In the terminal, results are prefixed with their call.
@@ -102,7 +102,7 @@ The agent never blocks waiting for background work. Notifications queue in an in
 | `start_process(notify="exit")` (default) | The process exits on its own; `stop_process` never notifies |
 | `start_process(notify="output", pattern=REGEX)` | An output line matches, then on exit |
 | `start_process(notify="jsonl")` | An output line is a JSON object, then on exit |
-| `subagent(background=true)` | The subagent finishes its turn; `stop_subagent` never notifies |
+| `subagent` | The subagent finishes its turn; `stop_subagent` never notifies |
 | `notify_peer` | Another live session sends a targeted handoff |
 | `ene notify NAME_OR_ID [TEXT]` | Another program sends a message ([command](commands.md#top-level-commands)) |
 

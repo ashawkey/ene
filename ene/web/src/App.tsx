@@ -7,10 +7,12 @@ import { ResizeHandle } from './components/ResizeHandle'
 import type { InspectorTab } from './components/Inspector'
 import { isInspectorTab, rememberInspectorTab } from './components/Inspector'
 import { SessionPane } from './components/SessionPane'
+import { ShareDialog } from './components/ShareDialog'
+import { SharedSidebar } from './components/SharedSidebar'
 import { SettingsDialog } from './components/Settings'
 import { Sidebar, starredId } from './components/Sidebar'
 import { TooltipLayer } from './components/Tooltip'
-import { IconButton, LinkBanner, Spinner, Toasts, useMedia } from './components/ui'
+import { IconButton, LinkBanner, Spinner, Toasts, modalOpen, useMedia } from './components/ui'
 import type { ChimeKind, ChimePreset } from './lib/chime'
 import { armChime, loadChimeSelection, loadSound, playChime, saveChimePreset, saveSound } from './lib/chime'
 import { attachSession, detachSession, endSession, errorMessage, listSessions, logout, reorderSessions, resumeStarred, setCsrf, starSession, unstarSession } from './lib/api'
@@ -19,6 +21,7 @@ import { hasShortcutModifier } from './lib/platform'
 import type { SessionSummary, StarredSession } from './lib/protocol'
 import { requestFilesFocus } from './lib/search'
 import { sortByOrder } from './lib/sessionOrder'
+import { exchangeShare, shareBase, ShareRejected, type ShareMode } from './lib/share'
 import { useSocket } from './lib/socket'
 import { store } from './lib/storage'
 import type { StyleChoice, ThemeChoice } from './lib/theme'
@@ -35,8 +38,36 @@ function loadInspector(): InspectorTab | null {
 }
 
 export default function App() {
-  // null: unknown (connecting), false: needs login, true: signed in.
+  // null: connecting; false: invalid share or owner login required.
   const [auth, setAuth] = useState<boolean | null>(null)
+  const [exchangeState, setExchangeState] = useState<'pending' | 'ready' | 'retry'>(shareBase ? 'pending' : 'ready')
+  const exchanged = exchangeState === 'ready'
+  const [shareMode, setShareMode] = useState<ShareMode | null>(null)
+  const [sharing, setSharing] = useState(false)
+  const exchange = useRef<Promise<void> | null>(null)
+  useEffect(() => {
+    if (!shareBase) return
+    // Reopening the original link can be a same-document navigation. Boot a new
+    // guest document so neither an old exchange result nor old sockets survive.
+    const reopen = () => { if (location.hash.length > 1) location.reload() }
+    window.addEventListener('hashchange', reopen)
+    return () => window.removeEventListener('hashchange', reopen)
+  }, [])
+  useEffect(() => {
+    if (exchangeState !== 'pending') return
+    let current = true
+    // StrictMode can re-run this effect after the fragment has been removed.
+    exchange.current ??= exchangeShare()
+    exchange.current.then(() => { if (current) setExchangeState('ready') }, (error) => {
+      if (!current) return
+      if (error instanceof ShareRejected) setAuth(false)
+      else {
+        exchange.current = null
+        setExchangeState('retry')
+      }
+    })
+    return () => { current = false }
+  }, [exchangeState])
   const [sessions, setSessions] = useState<SessionSummary[]>([])
   const [starred, setStarred] = useState<StarredSession[]>([])
   // The hub's machine name, used to tell several hubs apart; falls back to
@@ -58,12 +89,15 @@ export default function App() {
       return !value
     })
   }, [])
-  const [inspector, setInspectorState] = useState<InspectorTab | null>(loadInspector)
+  const [selectedInspector, setInspectorState] = useState<InspectorTab | null>(loadInspector)
+  const readOnly = !!shareBase && shareMode !== 'collab'
+  const inspector = readOnly ? null : selectedInspector
   const [inspectorMaximized, setInspectorMaximized] = useState(false)
   const toggleInspectorWidth = useCallback(() => setInspectorMaximized((value) => !value), [])
   const [findOpen, setFindOpen] = useState(false)
   const [creating, setCreating] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const openSettings = () => { setSettingsOpen(true); setSidebarOpen(false) }
   const [originRefused, setOriginRefused] = useState(false)
   const [theme, setTheme] = useState<ThemeChoice>(loadTheme)
   const [style, setStyle] = useState<StyleChoice>(loadStyle)
@@ -86,6 +120,7 @@ export default function App() {
   }, [])
   const searchRef = useRef<HTMLInputElement>(null)
   const previousStates = useRef(new Map<string, string>())
+  const initialSummary = useRef(true)
   const listSignature = useRef('')
   const starredSignature = useRef('')
   // An order sent to the hub but not yet confirmed; lists that predate it
@@ -157,13 +192,15 @@ export default function App() {
   }, [])
 
   const control = useSocket({
-    enabled: auth !== false,
-    url: () => `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/ws`,
+    enabled: exchanged && auth !== false,
+    url: () => `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${shareBase}/api/ws`,
     // 4400: the hub refused this page's origin, so signing in cannot help.
-    fatalCodes: [4400, 4403],
+    fatalCodes: shareBase ? [4400, 4401, 4403, 4404] : [4400, 4403],
     onFatal: (code) => (code === 4400 ? setOriginRefused(true) : setAuth(false)),
+    onOpen: () => { initialSummary.current = true },
     onMessage: (message) => {
       if (message.type === 'focus') {
+        if (shareBase) return
         if (message.reason === 'fork') {
           if (typeof message.id === 'string' && typeof message.source === 'string' && message.source === legacyForkSource.current) {
             legacyForkSource.current = null
@@ -182,6 +219,13 @@ export default function App() {
         return
       }
       if (message.type !== 'sessions') return
+      if (shareBase) {
+        if ((message.share_mode !== 'read' && message.share_mode !== 'collab') || !Array.isArray(message.sessions)) {
+          setAuth(false)
+          return
+        }
+        setShareMode(message.share_mode)
+      }
       if (typeof message.csrf === 'string') setCsrf(message.csrf)
       if (typeof message.host === 'string' && message.host) setHost(message.host)
       setAuth(true)
@@ -190,18 +234,25 @@ export default function App() {
       // A session that finishes while not in view gets an unread marker.
       const finished: string[] = []
       let chime = false
+      let question = false
+      const readSummary = !!shareBase && message.share_mode === 'read'
       for (const session of list) {
         const before = previousStates.current.get(session.id)
+        // Read-only streams omit prompts. Use a live transition, not a newly
+        // listed session or the first snapshot after a reconnect.
+        if (readSummary && !initialSummary.current && before !== undefined && before !== 'input' && session.state === 'input') question = true
         if (before === 'working' && session.state !== 'working' &&
           (session.id !== activeRef.current || document.visibilityState === 'hidden')) {
           finished.push(session.id)
-          // Web panes chime on the live question itself, not this summary.
-          if (session.state !== 'input' || session.attached_by !== 'web') chime = true
+          // Interactive web panes chime on the live question itself.
+          if (session.state !== 'input' || (!readSummary && session.attached_by !== 'web')) chime = true
         }
       }
+      initialSummary.current = false
       previousStates.current = new Map(list.map((session) => [session.id, session.state]))
       // One chime per update, however many sessions finished together.
-      if (chime && soundRef.current) playChime()
+      if (question) onQuestion()
+      else if (chime && soundRef.current) playChime()
       setUnread((current) => {
         const alive = new Set(list.map((session) => session.id))
         const next = new Set([...current, ...finished].filter((id) => alive.has(id)))
@@ -214,7 +265,7 @@ export default function App() {
         listSignature.current = signature
         setSessions(list)
       }
-      if (Array.isArray(message.starred)) {
+      if (!shareBase && Array.isArray(message.starred)) {
         const nextStarred = message.starred as StarredSession[]
         const nextStarredSig = JSON.stringify(nextStarred)
         if (nextStarredSig !== starredSignature.current) {
@@ -237,8 +288,11 @@ export default function App() {
   // Keep the active pane valid as sessions come and go.
   useEffect(() => {
     if (auth !== true) return
-    if (activeId && attached.some((session) => session.id === activeId)) return
-    const fallback = attached[0]?.id ?? null
+    // A read-only guest can select a detached row to see its waiting state,
+    // but must never attach it just by navigating.
+    const selectable = shareBase && readOnly ? sessions : attached
+    if (activeId && selectable.some((session) => session.id === activeId)) return
+    const fallback = attached[0]?.id ?? (shareBase && readOnly ? sessions[0]?.id : null) ?? null
     if (fallback !== activeId) {
       if (activeId) fallbackFrom.current = activeId
       activeRef.current = fallback
@@ -246,7 +300,7 @@ export default function App() {
       store.set('ene.active', fallback)
       if (fallback) markRead(fallback)
     }
-  }, [attached, activeId, auth, markRead])
+  }, [attached, sessions, activeId, auth, markRead, readOnly])
 
   const run = useCallback(async (id: string, action: () => Promise<void>) => {
     if (busyId) return
@@ -263,7 +317,7 @@ export default function App() {
   const markOwned = useCallback((session: SessionSummary) => {
     updateSessions((current) => current.some((item) => item.id === session.id)
       ? current.map((item) => (item.id === session.id ? { ...item, ...session } : item))
-      : [...current, session])
+      : shareBase ? current : [...current, session])
   }, [updateSessions])
 
   const attach = useCallback((id: string) => run(id, async () => {
@@ -297,6 +351,12 @@ export default function App() {
     }
   }, [updateSessions, updateStarred])
 
+  const removeUnavailableStar = (item: StarredSession) => run(starredId(item), async () => {
+    const result = await unstarSession({ workspace: item.workspace, conversation_id: item.conversation_id })
+    updateStarred(result.starred)
+    updateSessions(result.sessions)
+  })
+
   const resumeStarredItem = useCallback((item: StarredSession) => run(starredId(item), async () => {
     const session = await resumeStarred(item.workspace, item.conversation_id)
     markOwned(session)
@@ -305,20 +365,6 @@ export default function App() {
     ))
     select(session.id)
   }), [markOwned, run, select, updateStarred])
-
-  const unstarItem = useCallback(async (item: StarredSession) => {
-    try {
-      const result = await unstarSession({
-        workspace: item.workspace,
-        conversation_id: item.conversation_id,
-      })
-      updateSessions(result.sessions)
-      updateStarred(result.starred)
-      toast('Removed from starred.', 'success', 2500)
-    } catch (exc) {
-      toast(errorMessage(exc))
-    }
-  }, [updateSessions, updateStarred])
 
   const reorder = useCallback(async (ids: string[]) => {
     pendingOrder.current = ids
@@ -352,34 +398,36 @@ export default function App() {
     setAuth(false)
   }, [updateSessions, updateStarred])
 
+  const selectedSession = sessions.find((session) => session.id === activeId)
+  const hasTranscript = selectedSession?.attached_by === 'web'
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      // A focused terminal gets every key (Ctrl+B, Ctrl+F, … mean something there).
-      if (inTerminal(event.target)) return
+      // Leave modal and terminal shortcuts to their local handlers.
+      if (auth !== true || originRefused || event.defaultPrevented || modalOpen() || inTerminal(event.target)) return
       // Cmd on macOS, where Ctrl+B/F/K/P move the caret or delete in text fields.
       const mod = hasShortcutModifier(event)
       const key = event.key.toLowerCase()
       if (mod && key === 'k' && !event.shiftKey) {
         event.preventDefault()
         setSidebarOpen(true)
-        if (!narrowRef.current) {
+        if (!shareBase && !narrowRef.current) {
           setCollapsed(false)
           store.set('ene.sidebar', null)
         }
         window.setTimeout(() => {
+          if (modalOpen()) return
           searchRef.current?.focus()
           searchRef.current?.select()
         }, 30)
-      } else if (mod && !event.altKey && activeRef.current && ((key === 'p' && !event.shiftKey) || (key === 'f' && event.shiftKey))) {
+      } else if (!readOnly && mod && !event.altKey && hasTranscript && ((key === 'p' && !event.shiftKey) || (key === 'f' && event.shiftKey))) {
         // Cmd/Ctrl+P finds files; Cmd/Ctrl+Shift+F searches their contents.
         event.preventDefault()
         setInspector('files')
         requestFilesFocus(key === 'p' ? 'find' : 'search')
-      } else if (mod && key === 'f' && !event.shiftKey && activeRef.current && !event.defaultPrevented) {
-        // A dialog that handled Cmd/Ctrl+F itself (the file viewer's find) keeps it.
+      } else if (mod && key === 'f' && !event.shiftKey && hasTranscript) {
         event.preventDefault()
         setFindOpen(true)
-      } else if (mod && key === 'b' && !event.shiftKey) {
+      } else if (!shareBase && mod && key === 'b' && !event.shiftKey) {
         event.preventDefault()
         if (narrowRef.current) setSidebarOpen((open) => !open)
         else toggleRail()
@@ -387,14 +435,13 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [toggleRail, setInspector])
+  }, [auth, originRefused, toggleRail, setInspector, readOnly, hasTranscript])
 
   const reviewCount = unread.size
-  const activeSession = attached.find((session) => session.id === activeId)
   useEffect(() => {
-    const name = activeSession ? sessionTitle(activeSession) : ''
+    const name = selectedSession ? sessionTitle(selectedSession) : ''
     document.title = `${reviewCount ? `(${reviewCount}) ` : ''}${name ? `${name} · ` : ''}${host}`
-  }, [reviewCount, activeSession, host])
+  }, [reviewCount, selectedSession, host])
 
   if (originRefused) {
     return (
@@ -406,19 +453,33 @@ export default function App() {
       </main>
     )
   }
+  if (exchangeState === 'retry') return (
+    <main className="boot">
+      <p className="boot-error" role="alert">Could not connect to the hub to open this share. Retry here after checking your connection. If you reload or close this tab, reopen the original share link.</p>
+      <button type="button" className="btn" onClick={() => setExchangeState('pending')}>Retry</button>
+    </main>
+  )
+  if (auth === false && shareBase) return (
+    <main className="boot"><p className="boot-error" role="alert">This share is unavailable. Reopen the original share link. If it is invalid, expired or revoked, ask the owner for a new link.</p></main>
+  )
   if (auth === false) return <><Login onSuccess={() => setAuth(null)} /><Toasts /><TooltipLayer /></>
   if (auth === null) {
     return (
       <main className="boot">
         <Spinner size={22} />
-        <LinkBanner status={control.status} onRetry={() => control.retry()} />
+        {exchanged ? <LinkBanner status={control.status} onRetry={control.retry} /> : <span>Opening shared session…</span>}
       </main>
     )
   }
 
   return (
-    <div className={`app ${inspector ? 'with-inspector' : ''} ${rail ? 'rail-mode' : ''}`}>
-      <Sidebar
+    <div className={`app ${inspector ? 'with-inspector' : ''} ${!shareBase && rail ? 'rail-mode' : ''}`}>
+      {shareBase ? <SharedSidebar
+        sessions={sessions} activeId={activeId} unread={unread} onSelect={select} searchRef={searchRef}
+        open={sidebarOpen} onClose={() => setSidebarOpen(false)}
+        busy={busyId !== null} actions={shareMode === 'collab' ? { attach, detach, end } : undefined}
+        status={control.status} sound={sound} onSound={() => setSoundEnabled(!sound)} onSettings={openSettings}
+      /> : <Sidebar
         sessions={sessions}
         starred={starred}
         host={host}
@@ -436,35 +497,30 @@ export default function App() {
         onDetach={detach}
         onEnd={end}
         onReorder={reorder}
-        onToggleStar={toggleStar}
         onResumeStarred={resumeStarredItem}
-        onUnstar={unstarItem}
+        onShare={() => { setSharing(true); setSidebarOpen(false) }}
         onNew={() => {
           setCreating(true)
           setSidebarOpen(false)
         }}
         sound={sound}
         onSound={() => setSoundEnabled(!sound)}
-        onSettings={() => {
-          setSettingsOpen(true)
-          setSidebarOpen(false)
-        }}
+        onSettings={openSettings}
         onLogout={signOut}
-      />
+      />}
       <main className="workspace">
-        {rail ? null : <ResizeHandle panel="sidebar" />}
+        {shareBase || rail ? null : <ResizeHandle panel="sidebar" />}
         {attached.map((session) => (
           <SessionPane
-            key={session.id}
+            key={`${session.id}:${shareMode}`}
             summary={session}
+            mode={shareMode}
             active={session.id === activeId}
             inspector={inspector}
             onInspector={setInspector}
             inspectorMaximized={inspectorMaximized}
             onToggleInspectorWidth={toggleInspectorWidth}
-            onDetach={() => detach(session.id)}
-            onToggleStar={() => toggleStar(session)}
-            detaching={busyId === session.id}
+            onToggleStar={shareBase ? undefined : () => toggleStar(session)}
             onGone={() => updateSessions((current) => current.map((item) => (item.id === session.id ? { ...item, attached_by: '' } : item)))}
             onForked={onForked}
             onLegacyFork={onLegacyFork}
@@ -474,17 +530,26 @@ export default function App() {
             onFindOpen={setFindOpen}
           />
         ))}
-        {attached.length === 0 ? (
+        {(shareBase ? !hasTranscript : attached.length === 0) ? (
           <div className="welcome">
-            <IconButton icon={PanelLeft} label="Sessions" className="menu-btn floating" onClick={() => setSidebarOpen(true)} />
-            <img src="/favicon.svg" alt="" className="welcome-logo" />
-            <p className="welcome-hint">Start or attach a session from the sidebar.</p>
+            {shareBase ? <>
+              <IconButton icon={PanelLeft} label="Shared sessions" className="menu-btn floating" onClick={() => setSidebarOpen(true)} />
+              <strong>{selectedSession ? sessionTitle(selectedSession) : 'Shared sessions'}</strong>
+              <p className="welcome-hint">{!sessions.length ? 'No shared sessions available.'
+                : selectedSession?.attached_by === 'terminal' ? 'This session is attached in a terminal.'
+                : shareMode === 'collab' ? 'Select an available session in the sidebar to attach.' : 'Waiting for the session to be attached.'}</p>
+            </> : <>
+              <IconButton icon={PanelLeft} label="Sessions" className="menu-btn floating" onClick={() => setSidebarOpen(true)} />
+              <img src="/favicon.svg" alt="" className="welcome-logo" />
+              <p className="welcome-hint">Start or attach a session from the sidebar.</p>
+            </>}
           </div>
         ) : null}
       </main>
       {attached.length === 0 ? (
         <div className="global-banner"><LinkBanner status={control.status} onRetry={() => control.retry()} /></div>
       ) : null}
+      {sharing && !shareBase && <ShareDialog sessions={sessions} initialId={activeId} onClose={() => setSharing(false)} />}
       {creating ? (
         <NewSessionDialog
           onClose={() => setCreating(false)}
@@ -505,6 +570,9 @@ export default function App() {
           onStyle={setStyle}
           onSound={setSoundEnabled}
           onChime={setChimePreset}
+          unavailableStars={shareBase ? undefined : {
+            items: starred.filter((item) => !item.available), busy: busyId !== null, remove: removeUnavailableStar,
+          }}
           onClose={() => setSettingsOpen(false)}
         />
       ) : null}

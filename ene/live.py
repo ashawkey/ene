@@ -579,19 +579,27 @@ def notify_session(record: dict[str, Any], text: str, source: str = "") -> None:
         raise LiveError("Lost connection while notifying the live session") from exc
 
 
-def kill_session(record: dict[str, Any]) -> None:
+def kill_session(record: dict[str, Any], *, share_epoch: str | None = None) -> None:
+    # The scoped hello is deliberately unknown to older workers. Never send
+    # an ordinary kill, even as a fallback, for a member-scoped stop.
     try:
-        pid = int(record.get("pid", 0))
-    except (TypeError, ValueError):
-        pid = 0
-    try:
-        with connect(record, "kill") as sock:
+        with (connect(record, "kill") if share_epoch is None else
+              connect(record, "share_end", share_epoch=share_epoch)) as sock:
             recv_frame(sock)
     except LiveError:
         raise
     except (OSError, EOFError, ValueError, json.JSONDecodeError) as exc:
         raise LiveError("Lost connection while stopping the live session") from exc
 
+    wait_session_stopped(record)
+
+
+def wait_session_stopped(record: dict[str, Any]) -> None:
+    """Finish cleanup after the worker accepted a stop on either connection."""
+    try:
+        pid = int(record.get("pid", 0))
+    except (TypeError, ValueError):
+        pid = 0
     if not process_exited(pid, STOP_TIMEOUT):
         raise LiveError("Session did not stop cleanly")
 

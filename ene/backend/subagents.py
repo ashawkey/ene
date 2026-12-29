@@ -11,17 +11,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from ene.config import CONFIG_PATH, conf
-from ene.models import (
-    REASONING_EFFORTS,
-    parse_configured_reasoning_efforts,
-    resolve_model_alias,
-)
+from ene.config import conf
 from ene.personas import DEFAULT_PERSONA, discover_personas, get_persona
-from ene.providers import provider_names
 from ene.ui import AgentConsole
-from ene.utils.interrupt import CancelWatcher, TurnOutcome
-from ene.utils.io import AgentEvent, CancellationToken, EventHub, PromptBroker
+from ene.utils.interrupt import TurnOutcome
+from ene.utils.io import (
+    INBOX_EVENT_TEXT_LIMIT, AgentEvent, CancellationToken, EventHub, PromptBroker, sanitize_unicode,
+)
 
 MAX_DELEGATION_DEPTH = 1
 MAX_CONCURRENT_SUBAGENTS = 8
@@ -54,6 +50,13 @@ def _result_text(header: str, error: str | None, response: str | None) -> str:
     """Join a subagent status header, error, and response for the parent model."""
     parts = [header]
     if error:
+        # Preserve the bounded response (including its recovery path) when the
+        # provider also returned a long error. The broker clips the whole event.
+        budget = INBOX_EVENT_TEXT_LIMIT - len(header) - len("\n\nError: ")
+        if response:
+            budget -= len(response) + 2
+        if len(error) > budget:
+            error = error[:max(0, budget - 1)] + "…"
         parts.append(f"Error: {error}")
     if response:
         parts.append(response)
@@ -185,14 +188,11 @@ class _SubagentRecord:
     label: str
     persona: str
     cwd: str
-    model_alias: str
-    reasoning_effort: str
     log_path: str
     events_path: str
     started_at: float
     ended_at: float | None = None
     running: bool = False
-    background: bool = False
     watching: bool = False
     stop_requested: bool = False
     turns: int = 0
@@ -207,7 +207,6 @@ class _SubagentRecord:
     event_log: _SubagentEventLog | None = None
     cancellation: CancellationToken | None = None
     thread: threading.Thread | None = None
-    done_event: threading.Event = field(default_factory=threading.Event)
     notify_lock: threading.Lock = field(default_factory=threading.Lock)
 
 
@@ -302,7 +301,7 @@ class SubagentManager:
             "command": f"subagent ({record.persona})",
             "label": record.label,
             "cwd": record.cwd,
-            "notify": "exit" if record.background else "none",
+            "notify": "exit",
             "log_path": record.log_path,
             "events_path": record.events_path,
             "started_at": record.started_at,
@@ -327,21 +326,11 @@ class SubagentManager:
         agent_id: str | None = None,
         label: str | None = None,
         persona: str | None = None,
-        background: bool = False,
         cwd: str | None = None,
-        model_alias: str | None = None,
-        reasoning_effort: str | None = None,
     ) -> dict[str, Any]:
-        """Start a new subagent or continue an existing one."""
+        """Start a new background subagent or continue an existing one."""
         if not isinstance(prompt, str) or not prompt.strip():
             return {"error": "prompt must be a non-empty string.", "success": False}
-        if not isinstance(background, bool):
-            return {"error": "background must be a boolean.", "success": False}
-        if reasoning_effort is not None and reasoning_effort not in REASONING_EFFORTS:
-            return {
-                "error": f"reasoning_effort must be one of: {', '.join(REASONING_EFFORTS)}",
-                "success": False,
-            }
 
         if agent_id is not None:
             record, error = self._prepare_resume(
@@ -349,9 +338,6 @@ class SubagentManager:
                 label=label,
                 persona=persona,
                 cwd=cwd,
-                model_alias=model_alias,
-                reasoning_effort=reasoning_effort,
-                background=background,
             )
             if error is not None or record is None:
                 return {"error": error or "Could not resume subagent.", "success": False}
@@ -361,9 +347,6 @@ class SubagentManager:
                 label=label,
                 persona=persona,
                 cwd=cwd,
-                model_alias=model_alias,
-                reasoning_effort=reasoning_effort,
-                background=background,
             )
             if error is not None or record is None:
                 return {"error": error or "Could not start subagent.", "success": False}
@@ -375,27 +358,24 @@ class SubagentManager:
 
         thread = threading.Thread(
             target=self._run_turn,
-            args=(record, prompt, background),
+            args=(record, prompt),
             name=f"ene-subagent-{record.agent_id}",
             daemon=True,
         )
         with self._lock:
             record.thread = thread
+        launched = {
+            "success": True,
+            "agent_id": record.agent_id,
+            "status": "running",
+            "label": record.label,
+            "persona": record.persona,
+            "cwd": record.cwd,
+            "turns": record.turns,
+        }
         thread.start()
         self._emit_status(force=True)
-
-        if background:
-            return {
-                "success": True,
-                "agent_id": record.agent_id,
-                "status": "running",
-                "label": record.label,
-                "persona": record.persona,
-                "cwd": record.cwd,
-                "turns": record.turns,
-            }
-
-        return self._wait_foreground(record)
+        return launched
 
     def _prepare_resume(
         self,
@@ -404,17 +384,17 @@ class SubagentManager:
         label: str | None,
         persona: str | None,
         cwd: str | None,
-        model_alias: str | None,
-        reasoning_effort: str | None,
-        background: bool,
     ) -> tuple[_SubagentRecord | None, str | None]:
         with self._lock:
             record = self._records.get(agent_id)
             if record is None:
                 return None, f"Unknown subagent: {agent_id}"
+        # Completion publishes the inbox event and retires the turn under
+        # notify_lock. A recipient may resume as soon as the event arrives.
+        with record.notify_lock, self._lock:
             if record.running:
                 return None, f"Subagent '{agent_id}' is still running."
-            if record.agent is None:
+            if record.agent is None or record.stop_requested:
                 return (
                     None,
                     f"Subagent '{agent_id}' is closed and cannot be continued. "
@@ -434,31 +414,20 @@ class SubagentManager:
                         f"Cannot change cwd on existing subagent '{agent_id}' "
                         f"(current: '{record.cwd}').",
                     )
-            if model_alias is not None and model_alias != record.model_alias:
-                return (
-                    None,
-                    f"Cannot change model_alias on existing subagent '{agent_id}' "
-                    f"(current: '{record.model_alias}').",
-                )
             if self._active_count_locked() >= MAX_CONCURRENT_SUBAGENTS:
                 return (
                     None,
                     f"Too many concurrent subagents running (limit: {MAX_CONCURRENT_SUBAGENTS}).",
                 )
-            if reasoning_effort is not None:
-                record.reasoning_effort = reasoning_effort
-                record.agent.reasoning_effort = reasoning_effort
             if label:
                 record.label = _clip_line(label, _LABEL_MAX_CHARS)
             record.running = True
-            record.background = background
-            record.watching = background
+            record.watching = True
             record.stop_requested = False
             record.ended_at = None
             record.exit_code = None
             record.outcome = "running"
             record.turns += 1
-            record.done_event = threading.Event()
         return record, None
 
     def _prepare_new(
@@ -468,9 +437,6 @@ class SubagentManager:
         label: str | None,
         persona: str | None,
         cwd: str | None,
-        model_alias: str | None,
-        reasoning_effort: str | None,
-        background: bool,
     ) -> tuple[_SubagentRecord | None, str | None]:
         resolved_cwd = self._resolve_cwd(cwd)
         if not resolved_cwd.exists() or not resolved_cwd.is_dir():
@@ -482,12 +448,7 @@ class SubagentManager:
         except ValueError as exc:
             return None, str(exc)
 
-        try:
-            model_kwargs, resolved_alias, resolved_effort = self._resolve_model(
-                model_alias, reasoning_effort
-            )
-        except ValueError as exc:
-            return None, str(exc)
+        model_kwargs = self._parent_model_kwargs()
 
         with self._lock:
             if self._active_count_locked() >= MAX_CONCURRENT_SUBAGENTS:
@@ -507,9 +468,6 @@ class SubagentManager:
                 persona=resolved_persona,
                 cwd=resolved_cwd,
                 model_kwargs=model_kwargs,
-                model_alias=resolved_alias,
-                reasoning_effort=resolved_effort,
-                background=background,
             )
             registered = record is not None
             return record, error
@@ -527,15 +485,10 @@ class SubagentManager:
         persona: str,
         cwd: Path,
         model_kwargs: dict[str, Any],
-        model_alias: str,
-        reasoning_effort: str,
-        background: bool,
     ) -> tuple[_SubagentRecord | None, str | None]:
         """Build and register a new subagent in its reserved slot."""
         resolved_persona = persona
         resolved_cwd = cwd
-        resolved_alias = model_alias
-        resolved_effort = reasoning_effort
         parent_dir = Path(self._parent.work_dir)
         proc_dir = parent_dir / ".ene" / "processes"
         proc_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -557,14 +510,11 @@ class SubagentManager:
             label=display_label,
             persona=resolved_persona,
             cwd=str(resolved_cwd),
-            model_alias=resolved_alias,
-            reasoning_effort=resolved_effort,
             log_path=str(log_file.relative_to(parent_dir)),
             events_path=str(events_file.relative_to(parent_dir)),
             started_at=time.time(),
             running=True,
-            background=background,
-            watching=background,
+            watching=True,
             turns=1,
         )
 
@@ -592,7 +542,6 @@ class SubagentManager:
                 **model_kwargs,
                 verbose=False,
                 stream=True,
-                reasoning_effort=resolved_effort,
                 persona=resolved_persona,
                 exec_mode=True,
                 delegation_depth=getattr(self._parent, "delegation_depth", 0) + 1,
@@ -618,7 +567,7 @@ class SubagentManager:
             self._starting -= 1
             retained = [
                 item for item in self._records.values()
-                if item.agent is not None and not item.running
+                if item.agent is not None and not item.running and not item.watching
             ]
             if len(retained) > MAX_RETAINED_SUBAGENTS:
                 retained.sort(key=lambda item: item.ended_at or item.started_at)
@@ -641,65 +590,26 @@ class SubagentManager:
             path = base / path
         return path.resolve()
 
-    def _resolve_model(
-        self,
-        model_alias: str | None,
-        reasoning_effort: str | None,
-    ) -> tuple[dict[str, Any], str, str]:
+    def _parent_model_kwargs(self) -> dict[str, Any]:
+        """Inherit the parent agent's provider, model, profile, and reasoning effort."""
         parent = self._parent
-        parent_alias = getattr(parent, "model_alias", "") or ""
-        if not model_alias or model_alias == parent_alias:
-            settings = parent._provider_settings
-            effort = reasoning_effort or parent.reasoning_effort
-            return (
-                {
-                    "model": parent.model,
-                    "api_key": settings.api_key,
-                    "base_url": settings.base_url,
-                    "api": settings.api,
-                    "provider_name": parent.provider_name,
-                    "model_alias": parent_alias,
-                    "context_length": parent.context_length,
-                    "max_output_tokens": parent.max_output_tokens,
-                    "compaction_ratio": parent.compaction_ratio,
-                    "model_profile": getattr(parent, "model_profile", None),
-                    "reasoning_efforts": getattr(parent, "_configured_reasoning_efforts", None),
-                },
-                parent_alias,
-                effort,
-            )
+        settings = parent._provider_settings
+        return {
+            "model": parent.model,
+            "api_key": settings.api_key,
+            "base_url": settings.base_url,
+            "api": settings.api,
+            "provider_name": parent.provider_name,
+            "model_alias": getattr(parent, "model_alias", "") or "",
+            "reasoning_effort": parent.reasoning_effort,
+            "context_length": parent.context_length,
+            "max_output_tokens": parent.max_output_tokens,
+            "compaction_ratio": parent.compaction_ratio,
+            "model_profile": getattr(parent, "model_profile", None),
+            "reasoning_efforts": getattr(parent, "_configured_reasoning_efforts", None),
+        }
 
-        model_configs = conf.get("openai", {})
-        if not isinstance(model_configs, dict) or not model_configs:
-            raise ValueError(f"No models found in config: {CONFIG_PATH}")
-        resolved_alias = resolve_model_alias(model_alias, model_configs)
-        model_conf = model_configs[resolved_alias]
-        provider_name = model_conf.get("provider", "openai")
-        if provider_name not in provider_names():
-            available = ", ".join(provider_names())
-            raise ValueError(f"Unknown provider '{provider_name}'. Available: {available}")
-        effort = reasoning_effort or model_conf.get("reasoning_effort", parent.reasoning_effort)
-        return (
-            {
-                "model": model_conf.get("model", resolved_alias),
-                "api_key": model_conf.get("api_key", ""),
-                "base_url": model_conf.get("base_url", ""),
-                "api": model_conf.get("api", "chat_completions"),
-                "provider_name": provider_name,
-                "model_alias": resolved_alias,
-                "context_length": model_conf.get("context_length"),
-                "max_output_tokens": model_conf.get("max_output_tokens"),
-                "compaction_ratio": model_conf.get("compaction_ratio"),
-                "model_profile": model_conf.get("model_profile"),
-                "reasoning_efforts": parse_configured_reasoning_efforts(
-                    model_conf.get("reasoning_efforts")
-                ),
-            },
-            resolved_alias,
-            effort,
-        )
-
-    # -- execution & waiting ------------------------------------------------
+    # -- execution ----------------------------------------------------------
 
     def _effective_notify_timeout(self) -> float:
         if self._notify_timeout is not None:
@@ -710,7 +620,7 @@ class SubagentManager:
         configured = conf.get("notify_timeout")
         return float(configured) if _valid_timeout(configured) else DEFAULT_NOTIFY_TIMEOUT
 
-    def _run_turn(self, record: _SubagentRecord, prompt: str, notify_inbox: bool) -> None:
+    def _run_turn(self, record: _SubagentRecord, prompt: str) -> None:
         child = record.agent
         cancellation = record.cancellation
         response: str | None = None
@@ -761,128 +671,94 @@ class SubagentManager:
             }
             record.events.publish("subagent_result", **event_payload)
 
-        with self._lock:
-            record.running = False
-            record.ended_at = time.time()
-            record.exit_code = exit_code
-            record.outcome = outcome
-            record.last_response = response
-            record.last_error = error
-            record.token_usage = token_usage
         if child is not None:
             try:
                 child.presence.close()
             except Exception:
                 pass
 
-        if notify_inbox:
-            self._post_completion_inbox(record, outcome, response, error, token_usage)
+        # Prepare the reply (including file I/O) while this turn still owns
+        # the running record. Resume cannot advance its turn number or label.
+        body = self._completion_message(record, outcome, response, error, token_usage)
+        source = f"agent:{record.agent_id}" + (f" {record.label}" if record.label else "")
+        with record.notify_lock:
+            with self._lock:
+                record.running = False
+                record.ended_at = time.time()
+                record.exit_code = exit_code
+                record.outcome = outcome
+                record.last_response = response
+                record.last_error = error
+                record.token_usage = token_usage
 
-        with self._lock:
-            record.watching = False
-            should_close = record.stop_requested
-            agent_to_close = record.agent if should_close else None
-            log_to_close = record.event_log if should_close else None
-            if should_close:
-                record.agent = None
-                record.event_log = None
+            sink = self._parent.tool_executor.inbox_sink
+            if sink is not None and not record.stop_requested:
+                try:
+                    sink(body, source)
+                except Exception:
+                    pass
+
+            with self._lock:
+                record.watching = False
+                should_close = record.stop_requested
+                agent_to_close = record.agent if should_close else None
+                log_to_close = record.event_log if should_close else None
+                if should_close:
+                    record.agent = None
+                    record.event_log = None
 
         if should_close:
             self._close_handles(agent_to_close, log_to_close)
 
-        record.done_event.set()
         self._emit_status(force=True)
 
-    def _post_completion_inbox(
+    def _save_response_file(self, record: _SubagentRecord, response: str) -> str | None:
+        """Persist an oversized subagent reply to its own clean file."""
+        try:
+            parent_dir = Path(self._parent.work_dir)
+            log_abs = parent_dir / record.log_path
+            target = log_abs.with_name(f"{log_abs.stem}.turn{record.turns}.response.md")
+            target.write_text(sanitize_unicode(response), encoding="utf-8")
+            try:
+                target.chmod(0o600)
+            except OSError:
+                pass
+            return str(target.relative_to(parent_dir))
+        except (OSError, UnicodeError):
+            return None
+
+    def _completion_message(
         self,
         record: _SubagentRecord,
         outcome: str,
         response: str | None,
         error: str | None,
         token_usage: dict[str, int],
-    ) -> None:
-        sink = getattr(self._parent.tool_executor, "inbox_sink", None)
-        if sink is None:
-            return
+    ) -> str:
         total = int(token_usage.get("total", 0)) if token_usage else 0
+        with self._lock:
+            other_running = [
+                item.agent_id
+                for item in self._records.values()
+                if item.agent_id != record.agent_id and item.running and not item.stop_requested
+            ]
         header = (
             f"Subagent {record.agent_id} ({record.persona}) {outcome} "
-            f"(turn {record.turns}, {total:,} tokens)."
+            f"(turn {record.turns}, {total:,} tokens). "
+            f'Continue it with agent_id="{record.agent_id}".'
         )
+        if other_running:
+            noun = "subagent" if len(other_running) == 1 else "subagents"
+            header += f"\nOther {noun} still running: {', '.join(other_running)}."
         if response and len(response) > INBOX_RESPONSE_MAX_CHARS:
+            saved_path = self._save_response_file(record, response)
+            pointer = saved_path or record.log_path
+            label = "full response" if saved_path else "full transcript"
             response = (
                 response[:INBOX_RESPONSE_MAX_CHARS]
-                + f"\n... (truncated; full transcript in {record.log_path})"
+                + f"\n... (truncated; {label} in {pointer})"
             )
-        body = _result_text(header, error, response)
-        source = f"agent:{record.agent_id}" + (f" {record.label}" if record.label else "")
-        with record.notify_lock:
-            if not record.stop_requested:
-                try:
-                    sink(body, source)
-                except Exception:
-                    pass
-
-    def _wait_foreground(self, record: _SubagentRecord) -> dict[str, Any]:
-        cancelled = False
-        try:
-            with CancelWatcher(self._parent.cancellation) as watcher:
-                while not record.done_event.wait(0.1):
-                    if watcher.is_cancelled:
-                        cancelled = True
-                        break
-        except KeyboardInterrupt:
-            cancelled = True
-
-        if cancelled:
-            self.stop(record.agent_id)
-            with self._lock:
-                outcome = TurnOutcome.USER_INTERRUPTED.value
-                response = record.last_response
-                error = "Subagent interrupted."
-                usage = dict(record.token_usage)
-                turns = record.turns
-        else:
-            with self._lock:
-                outcome = record.outcome
-                response = record.last_response
-                error = record.last_error
-                usage = dict(record.token_usage)
-                turns = record.turns
-        success = outcome == TurnOutcome.COMPLETED.value
-        if not success and not error:
-            error = f"Subagent {outcome}."
-        result: dict[str, Any] = {
-            "success": success,
-            "agent_id": record.agent_id,
-            "status": "exited",
-            "outcome": outcome,
-            "label": record.label,
-            "persona": record.persona,
-            "response": response,
-            "error": error,
-            "token_usage": usage,
-            "turns": turns,
-        }
-        if outcome == TurnOutcome.USER_INTERRUPTED.value:
-            result["interrupted"] = True
-        # The parent model reads one plain-text block: a status header, any
-        # error, then the child's (possibly partial) response verbatim.
-        total = int(usage.get("total", 0)) if usage else 0
-        header = (
-            f"Subagent {record.agent_id} ({record.persona}) {outcome} "
-            f"(turn {turns}, {total:,} tokens). Continue it with agent_id=\"{record.agent_id}\"."
-        )
-        if success:
-            result["content"] = _result_text(header, None, response or "(no response)")
-        else:
-            # Failed results are rendered from ``error``; keep the partial
-            # response there so the parent does not lose the child's findings.
-            parts = [header, error]
-            if response:
-                parts.append(f"Partial response:\n{response}")
-            result["error"] = "\n\n".join(parts)
-        return result
+        return _result_text(header, error, response)
 
     # -- stopping & shutdown ------------------------------------------------
 

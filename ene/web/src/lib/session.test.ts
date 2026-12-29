@@ -221,6 +221,16 @@ describe('session reducer', () => {
     expect(view.pending).toBeNull()
   })
 
+  it('reports a denied cancellation without treating any cancel acknowledgement as an operation end', () => {
+    const { view } = run([state(), ev(1, 'operation_start', { id: 'running' })])
+    const error = 'Only the owner can dismiss this prompt.'
+    expect(reduce(view, { type: 'cancel_ack', ok: false, error })).toEqual([view, [{ kind: 'error', text: error }]])
+    expect(reduce(view, { type: 'cancel_ack', ok: false })).toEqual([view, [{ kind: 'error', text: expect.any(String) }]])
+    expect(reduce(view, { type: 'cancel_ack', ok: true })).toEqual([view, []])
+    expect(reduce(view, state({ operation_id: null }))[0].operationId).toBeNull()
+    expect(reduce(view, ev(2, 'operation_end', { id: 'running' }))[0].operationId).toBeNull()
+  })
+
   it('tracks operation, indicator and prompt state', () => {
     const { view } = run([
       state(),

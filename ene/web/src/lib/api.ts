@@ -1,3 +1,5 @@
+import { shareBase, type Share, type ShareMode } from './share'
+export type { Share } from './share'
 import type {
   ConversationSummary,
   DirListing,
@@ -93,18 +95,26 @@ function post<T>(path: string, body?: unknown, timeout?: number) {
   )
 }
 
-const sid = (id: string) => `/api/sessions/${encodeURIComponent(id)}`
+const api = `${shareBase}/api`
+const sid = (id: string) => `${api}/sessions/${encodeURIComponent(id)}`
+
+export const listShares = () =>
+  get<{ shares: Share[] }>(`${api}/shares`).then((data) => data.shares)
+export const createShare = (sessionIds: string[], mode: ShareMode, expectedEpochs: Record<string, string>) =>
+  post<Share & { token: string }>(`${api}/shares`, { session_ids: sessionIds, mode, expected_epochs: expectedEpochs })
+export const revokeShare = (shareId: string) =>
+  post<{ ok: boolean }>(`${api}/shares/${encodeURIComponent(shareId)}/revoke`)
 
 export const login = (token: string) =>
-  post<{ ok: boolean; csrf: string }>('/api/login', { token }).then((data) => {
+  post<{ ok: boolean; csrf: string }>(`${api}/login`, { token }).then((data) => {
     setCsrf(data.csrf)
     return data
   })
-export const logout = () => post<{ ok: boolean }>('/api/logout')
+export const logout = () => post<{ ok: boolean }>(`${api}/logout`)
 
 // Starting a worker can take a while (model probing), so allow longer.
 export const createSession = (body: NewSessionRequest) =>
-  post<{ session: SessionSummary }>('/api/sessions', body, 120_000).then((data) => data.session)
+  post<{ session: SessionSummary }>(`${api}/sessions`, body, 120_000).then((data) => data.session)
 export const attachSession = (id: string) =>
   post<{ session: SessionSummary }>(`${sid(id)}/attach`, undefined, 60_000).then((data) => data.session)
 export type ForkChoice = { created_at: number; label: string }
@@ -112,17 +122,17 @@ export const forkChoices = (id: string) =>
   get<{ choices: ForkChoice[] }>(`${sid(id)}/fork-choices`).then((data) => data.choices)
 export const forkSession = (id: string, created_at: number, name?: string) =>
   post<{ runtime_id: string }>(`${sid(id)}/fork`, { created_at, name }, 120_000).then((data) => data.runtime_id)
-export const listSessions = () => get<{ sessions: SessionSummary[] }>('/api/sessions').then((data) => data.sessions)
+export const listSessions = () => get<{ sessions: SessionSummary[] }>(`${api}/sessions`).then((data) => data.sessions)
 export const reorderSessions = (ids: string[]) =>
-  post<{ sessions: SessionSummary[] }>('/api/sessions/order', { ids }).then((data) => data.sessions)
+  post<{ sessions: SessionSummary[] }>(`${api}/sessions/order`, { ids }).then((data) => data.sessions)
 export const detachSession = (id: string) => post<{ ok: boolean }>(`${sid(id)}/detach`, undefined, 60_000)
 export const endSession = (id: string) => post<{ ok: boolean }>(`${sid(id)}/end`, undefined, 60_000)
 export const starSession = (body: { runtime_id?: string; workspace?: string; conversation_id?: string }) =>
-  post<{ sessions: SessionSummary[]; starred: StarredSession[] }>('/api/starred', body)
+  post<{ sessions: SessionSummary[]; starred: StarredSession[] }>(`${api}/starred`, body)
 export const unstarSession = (body: { runtime_id?: string; workspace?: string; conversation_id?: string }) =>
-  post<{ sessions: SessionSummary[]; starred: StarredSession[] }>('/api/starred/remove', body)
+  post<{ sessions: SessionSummary[]; starred: StarredSession[] }>(`${api}/starred/remove`, body)
 export const resumeStarred = (workspace: string, conversation_id: string) =>
-  post<{ session: SessionSummary }>('/api/starred/resume', { workspace, conversation_id }, 120_000).then((data) => data.session)
+  post<{ session: SessionSummary }>(`${api}/starred/resume`, { workspace, conversation_id }, 120_000).then((data) => data.session)
 
 export const listFiles = (id: string, path: string) => get<DirListing>(`${sid(id)}/files`, { path })
 export const readFile = (id: string, path: string) => get<FilePreview>(`${sid(id)}/file`, { path })
@@ -239,15 +249,15 @@ export const readProcessOutput = (id: string, processId: string, range: OutputRa
 export const stopProcess = (id: string, processId: string) =>
   post<{ ok: boolean }>(`${sid(id)}/processes/${encodeURIComponent(processId)}/stop`)
 
-export const browseDirectories = (path: string) => get<FsListing>('/api/fs', path ? { path } : {})
+export const browseDirectories = (path: string) => get<FsListing>(`${api}/fs`, path ? { path } : {})
 /** Create folder *name* inside *path*; resolves to the new folder's path. */
 export const makeDirectory = (path: string, name: string) =>
-  post<{ path: string }>('/api/fs/mkdir', { path, name }).then((data) => data.path)
+  post<{ path: string }>(`${api}/fs/mkdir`, { path, name }).then((data) => data.path)
 export const recentWorkspaces = () =>
-  get<{ workspaces: string[] }>('/api/workspaces').then((data) => data.workspaces)
-export const sessionOptions = (cwd: string) => get<SessionOptions>('/api/options', cwd ? { cwd } : {})
+  get<{ workspaces: string[] }>(`${api}/workspaces`).then((data) => data.workspaces)
+export const sessionOptions = (cwd: string) => get<SessionOptions>(`${api}/options`, cwd ? { cwd } : {})
 export const conversations = (cwd: string) =>
-  get<{ conversations: ConversationSummary[] }>('/api/conversations', cwd ? { cwd } : {}).then(
+  get<{ conversations: ConversationSummary[] }>(`${api}/conversations`, cwd ? { cwd } : {}).then(
     (data) => data.conversations,
   )
 
