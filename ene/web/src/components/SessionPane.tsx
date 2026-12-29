@@ -276,7 +276,7 @@ export function SessionPane({
               disabled={!connected}
               onRename={(name) => session.command(`/name ${name}`)}
             />}
-            {mode && <span className="share-badge">{readOnly ? 'Read-only' : 'Collaborator'}</span>}
+            {mode && <span className={`share-badge ${readOnly ? 'readonly' : ''}`}>{readOnly ? 'Read-only' : 'Collaborator'}</span>}
             {(!readOnly || viewers > 1) && <div className="pane-chips">
               {!readOnly && <>
                 <button type="button" className="chip" onClick={() => onInspector('files')} data-tip={summary.cwd}>
