@@ -607,6 +607,7 @@ class LLMAgent(
             skills=self.skills,
             allow_delegation=self.allow_delegation,
         )
+        self._prompt_skills = self._advertised_catalog()
         return self.persona.build(ctx)
 
     def _maybe_announce_peers(self) -> None:
@@ -1115,6 +1116,7 @@ class LLMAgent(
             return False
 
         self.context.replace_messages(compacted)
+        self._sync_skill_catalog()
         self.context.compaction_state = state
         after_tokens = self._context_tokens()
         after_msgs = len(self.context.messages)
@@ -2154,8 +2156,9 @@ class LLMAgent(
         if persona is not None:
             self.persona = persona
             self.presence.update(persona=persona.name)
-            self.system_prompt = self._build_system_prompt()
-            self.context.system_prompt.content = self.system_prompt
+        # A fresh conversation must not inherit a resumed session's snapshot.
+        self.system_prompt = self._build_system_prompt()
+        self.context.system_prompt.content = self.system_prompt
         self._peers_announced = False
         self.tool_executor.clear_file_observations()
         self.context.compaction_state = CompactionState()

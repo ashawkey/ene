@@ -238,6 +238,10 @@ ene resume             # choose interactively
 ene resume SESSION_ID  # resume directly
 ```
 
+New sessions save a snapshot of the system prompt. Resuming a stopped session restores that prompt rather than rebuilding it from today’s persona and project instructions.
+
+- **Skills:** Ene compares the skills now advertised to the model with the saved catalog, including any later catalog notices in the conversation. It appends additions, removals, or changed descriptions without rewriting earlier messages. If an older session saved the prompt but not its catalog, Ene appends one complete listing instead.
+- **Model and tools:** the resumed session uses its current model configuration and tool permissions. A tool mentioned in the saved prompt is not necessarily available now.
 - **Storage:** `./.ene/`; Ene maintains a `.gitignore` containing `*` to exclude local state.
 - **`/rewind`:** preview an earlier prompt and restore conversation, tracked files, or both. Edit the restored prompt before branching.
 - **Backup limit:** files larger than 10 MiB are not backed up, including files inside deleted directories. A deleted directory with more than 2000 files or 64 MiB in total is not backed up at all. Writes and deletions still proceed with a warning; rewind across an incomplete backup offers conversation only. Existing backups are unchanged.

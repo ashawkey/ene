@@ -163,6 +163,7 @@ ROLE_TOOL = "tool"
 
 # Origin of a user-role message that the harness, not the user, wrote.
 ORIGIN_INBOX = "inbox"
+ORIGIN_SKILL_CATALOG = "skill_catalog"
 
 
 @dataclass

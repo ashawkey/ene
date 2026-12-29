@@ -26,6 +26,8 @@ Skills are discovered from three locations, in this precedence order:
 | `/<skill-name> <task>` | Apply a skill to the supplied task. |
 | `/<skill-name>` | Run its declared default invocation, or ask for a task. |
 
+- `/skills reload` appends a notice to the conversation only when the catalog advertised to the model changes (a skill is added or removed, or its description changes). It does not rewrite the system prompt or earlier messages.
+- Editing only a skill’s instructions does not change the catalog. Previously loaded instructions stay unchanged in history; use `/skills <name>` to load the revised text.
 - Built-in slash commands win name conflicts.
 - Sessions save loaded-skill state; usage summaries include it.
 - See [Bundled Skills](bundled-skills.md) for included workflows.

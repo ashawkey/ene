@@ -21,7 +21,7 @@ import sys
 from dataclasses import dataclass, replace
 from typing import Any, Callable
 
-from ene.messages import ContentPart, ImagePart, Message, TextPart, ToolCall
+from ene.messages import ORIGIN_SKILL_CATALOG, ContentPart, ImagePart, Message, TextPart, ToolCall
 from ene.plan import plan_from_history
 from ene.ui import AgentConsole
 from ene.utils.interrupt import RequestInterrupted
@@ -1024,7 +1024,8 @@ def _render_summary_input(messages: list[Message], keep_ends: bool = False) -> l
     """
     parts: list[str] = []
     for msg in messages:
-        if _is_summary(msg):
+        if _is_summary(msg) or msg.origin == ORIGIN_SKILL_CATALOG:
+            # The live catalog is reconciled separately after compaction.
             continue
         limit = _SUMMARY_TOOL_RESULT_CHARS if msg.is_tool else _SUMMARY_MESSAGE_CHARS
 
@@ -1104,6 +1105,8 @@ def render_transcript(messages: list[Message]) -> str:
     for msg in messages:
         if _is_summary(msg):
             label = "Earlier compaction summary"
+        elif msg.origin == ORIGIN_SKILL_CATALOG:
+            label = "Skill catalog update"
         elif msg.is_inbox:
             label = "Inbox notification"
         elif msg.is_user:

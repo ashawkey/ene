@@ -275,6 +275,9 @@ def test_load_installs_materialized_revision_and_restores_presence(worker, monke
         "messages": [Message.user("materialized body")], "session_name": "Saved name",
         "persona": "reviewer", "persona_digest": agent.personas["reviewer"].digest,
     }
+    # This synthetic reviewer revision predates prompt snapshots; do not pair
+    # its persona with the outgoing worker's unrelated prompt and catalog.
+    del state["system_prompt"], state["prompt_skills"]
     revision, _, _ = target.commit(state, parent_id=None, code_parent_id=None, changes=[],
                                    reason="initial", session_name="Saved name")
     summary = target.summary

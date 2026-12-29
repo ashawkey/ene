@@ -827,6 +827,14 @@ button.step-head:hover { background: var(--hover); }
 .tool-image { display: block; width: fit-content; max-width: 100%; padding: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: repeating-conic-gradient(var(--hover) 0% 25%, transparent 0% 50%) 50% / 16px 16px; cursor: zoom-in; }
 .tool-image img { display: block; max-width: 100%; max-height: 320px; object-fit: contain; }
 .output-wrap > .copy-btn { position: absolute; top: 4px; right: 4px; opacity: 0; }
+/* A command and its output share one panel: the prompt line, then a divider. */
+.tool-io { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--code-bg); overflow: hidden; }
+.tool-io .output { border: 0; border-radius: 0; background: transparent; }
+.tool-io > * + * { border-top: 1px solid var(--line); }
+.tool-io .output.tool-command { padding-left: 26px; }
+.tool-io .output.tool-command::before { content: '$'; position: absolute; left: 12px; color: var(--text-3); user-select: none; }
+.tool-io > .step-note { padding: 4px 12px 0; }
+.tool-io > .step-note + * { border-top: 0; }
 
 
 .activity-label { gap: 8px; }

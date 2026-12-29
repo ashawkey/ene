@@ -248,7 +248,8 @@ def build_skills_prompt_section(skills: dict[str, dict]) -> str:
         "",
         "Before acting, check whether a skill below matches the request and follow its",
         "instructions. Load them with **load_skill** unless they are already fully in",
-        "context; compaction can remove them.",
+        "context; compaction can remove them. Ene's skill catalog updates supersede this",
+        "initial listing; rules for individual skills apply only while they are listed.",
     ]
     if "skill-creator" in active_skills:
         lines.append(

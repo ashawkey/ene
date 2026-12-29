@@ -916,6 +916,7 @@ def _compaction_agent(token_readings):
         compaction_totals={"count": 0, "tokens_before": 0, "tokens_after": 0},
         _compaction_floor_tokens=None,
         _context_tokens=lambda: next(readings),
+        _sync_skill_catalog=lambda: None,
         _snapshot_before_compaction=lambda: None,
         _save_compaction_transcript=lambda text: None,
         _summarize=lambda prompt: "## Goal\nsummary",

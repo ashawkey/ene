@@ -4,8 +4,35 @@ import json
 import uuid
 from pathlib import Path
 
-from ene.messages import Message, ToolCall
+from ene.messages import ORIGIN_SKILL_CATALOG, Message, ToolCall
+from ene.personas import advertised_skills
+from ene.skills import build_skills_prompt_section
 from ene.tools import format_tool_result
+
+
+def _apply_catalog_notice(known: dict | None, message: Message) -> dict | None:
+    """Replay a stored notice, or require a complete listing if unreadable."""
+    try:
+        delta = json.loads(message.text.partition("\n")[2])
+    except ValueError:
+        return None
+
+    def catalog(value):
+        return isinstance(value, dict) and all(isinstance(v, str) for v in value.values())
+
+    if not isinstance(delta, dict):
+        return None
+    if "available" in delta:
+        return delta["available"] if catalog(delta["available"]) else None
+    removed = delta.get("removed")
+    if (known is None or not catalog(delta.get("added")) or not catalog(delta.get("updated"))
+            or not isinstance(removed, list) or not all(isinstance(k, str) for k in removed)):
+        return None
+    known.update(delta["added"])
+    known.update(delta["updated"])
+    for name in removed:
+        known.pop(name, None)
+    return known
 
 
 class SkillCommandsMixin:
@@ -47,28 +74,53 @@ class SkillCommandsMixin:
                 f"{len(shadowed)} lower-precedence duplicate skill(s) ignored: {preview}"
             )
 
-    def _skills_summary(self) -> str:
-        """Return discovered/advertised skill counts and prompt share."""
-        from ene.personas import filter_persona_skills
-        from ene.skills import build_skills_prompt_section
+    def _advertised_catalog(self) -> dict[str, str]:
+        skills = advertised_skills(self.persona, self.skills, exec_mode=self.exec_mode)
+        return {name: info.get("description", "") for name, info in skills.items()}
 
-        can_load = self.persona.tools is None or "load_skill" in self.persona.tools
-        advertised = (
-            filter_persona_skills(self.persona, self.skills, exec_mode=self.exec_mode)
-            if can_load
-            else {}
-        )
-        skills_section = build_skills_prompt_section(advertised)
-        # A persona template may omit {{ene:skills}} entirely, in which case
-        # nothing is advertised however permissive its skill policy is; report
-        # the prompt's truth rather than the policy's intent.
-        if not skills_section or skills_section not in self.system_prompt:
-            advertised = {}
-            skills_section = ""
+    def _sync_skill_catalog(self) -> None:
+        """Append only the delta still missing from this particular history."""
+        known = self._prompt_skills.copy() if self._prompt_skills is not None else None
+        for message in self.context.messages:
+            if message.origin == ORIGIN_SKILL_CATALOG:
+                known = _apply_catalog_notice(known, message)
+        current = self._advertised_catalog()
+        if known == current:
+            return
+        if known is None:
+            # An older prompt has no structured baseline. Don't guess at its
+            # Markdown; send a complete replacement listing once per history.
+            delta = {"available": current}
+            header = "Complete skill catalog (replaces all earlier listings; use load_skill for matching skills)."
+        else:
+            delta = {
+                "added": {k: current[k] for k in sorted(current.keys() - known.keys())},
+                "updated": {
+                    k: current[k] for k in sorted(known.keys() & current.keys())
+                    if known[k] != current[k]
+                },
+                "removed": sorted(known.keys() - current.keys()),
+            }
+            header = "Skill catalog update (supersedes earlier listings; use load_skill for matching skills)."
+        if "skill-creator" in current and (known is None or "skill-creator" not in known):
+            header += " Apply skill-creator before creating or modifying any skill."
+        self.context.add(Message(
+            role="user", origin=ORIGIN_SKILL_CATALOG, display_content="",
+            content=header + "\n" + json.dumps(delta, ensure_ascii=False),
+        ))
+
+    def _skills_summary(self) -> str:
+        """Current advertised count; token share of the frozen system prompt."""
+        advertised = self._advertised_catalog()
+        count = f"{len(advertised)}/{len(self.skills)} advertised"
+        if self._prompt_skills is None:
+            return f"{count} · prompt share unknown (legacy session)"
+        skills_section = build_skills_prompt_section({
+            name: {"description": desc} for name, desc in self._prompt_skills.items()
+        })
         total_tokens = self.token_estimator.chars_to_tokens(len(self.system_prompt))
         skill_tokens = self.token_estimator.chars_to_tokens(len(skills_section))
         percent = 100 * skill_tokens / total_tokens if total_tokens else 0
-        count = f"{len(advertised)}/{len(self.skills)} advertised"
         return f"{count} · ~{skill_tokens:,} tokens ({percent:.1f}% of prompt)"
 
     def _report_skills_summary(self):
@@ -119,7 +171,7 @@ class SkillCommandsMixin:
         )
 
     def _reload_skills(self):
-        """Re-discover skills from disk and refresh the system prompt.
+        """Re-discover skills from disk and append model-visible catalog changes.
 
         Picks up skills created or edited during the session (e.g. via
         skill-creator). Already-loaded skill bodies remain in the conversation;
@@ -138,11 +190,7 @@ class SkillCommandsMixin:
         self.tool_executor._loaded_skills &= set(self.skills)
         self._report_skill_issues(issues)
 
-        # Rebuild the system prompt so the advertised skill list stays current.
-        # The advertised tool surface follows the registry automatically via the
-        # `tools` property, so removed skills' tools stop being advertised.
-        self.system_prompt = self._build_system_prompt()
-        self.context.system_prompt.content = self.system_prompt
+        self._sync_skill_catalog()
         self._refresh_slash_commands()
         self._report_skills_summary()
 

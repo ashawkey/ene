@@ -260,12 +260,8 @@ def render_persona(persona: PersonaInfo, ctx: PersonaContext) -> str:
     """Expand a persona's recognized markers exactly once."""
     expansions = {
         "autonomous-mode": _AUTONOMOUS_MODE if ctx.exec_mode else "",
-        "skills": (
-            build_skills_prompt_section(
-                filter_persona_skills(persona, ctx.skills or {}, exec_mode=ctx.exec_mode)
-            )
-            if _allows(persona, "load_skill")
-            else ""
+        "skills": build_skills_prompt_section(
+            advertised_skills(persona, ctx.skills or {}, exec_mode=ctx.exec_mode)
         ),
         "project-instructions": _build_project_section(ctx.work_dir),
         "current-context": _build_context_section(ctx.work_dir),
@@ -283,6 +279,18 @@ def render_persona(persona: PersonaInfo, ctx: PersonaContext) -> str:
     if not ctx.allow_delegation:
         rendered.extend(("", _DELEGATION_LIMIT))
     return "\n".join(rendered).strip()
+
+
+def advertised_skills(
+    persona: PersonaInfo, skills: dict[str, dict], *, exec_mode: bool = False
+) -> dict[str, dict]:
+    """The catalog visible to the model, both at startup and on reload."""
+    if not _allows(persona, "load_skill") or not any(
+        line.strip() == "{{ene:skills}}" for line in persona.template.splitlines()
+    ):
+        return {}
+    selected = filter_persona_skills(persona, skills, exec_mode=exec_mode)
+    return {name: info for name, info in selected.items() if info.get("active", True)}
 
 
 def filter_persona_skills(

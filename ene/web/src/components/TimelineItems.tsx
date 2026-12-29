@@ -33,7 +33,7 @@ import { rawFileUrl } from '../lib/api'
 import { compactNumber, duration, fullTime, latency, messageClock, tokenRate } from '../lib/format'
 import { highlight, languageForPath, unwrapQuotedCommand } from '../lib/highlight'
 import type { ShellLanguage } from '../lib/highlight'
-import type { DiffData, TimelineItem, ToolImage } from '../lib/session'
+import type { DiffData, InboxEventItem, TimelineItem, ToolImage } from '../lib/session'
 import { messageTime, outputSplit } from '../lib/session'
 import { summarize } from '../lib/timeline'
 import type { ProcessActivity, RoundStats } from '../lib/protocol'
@@ -51,10 +51,13 @@ const lineCount = (text: string) => (text ? text.split('\n').length : 0)
  * One row of agent activity: chevron, icon, label, then an indented body.
  * Thinking, tool calls, and printed output all share this layout so they
  * align and fold the same way. *autoOpen* applies until the reader toggles.
+ * Folded, the label is a one-line summary; when the body shows that summary's
+ * full text, *openLabel* replaces it so nothing is shown twice.
  */
 function Step({
   icon,
   label,
+  openLabel,
   children,
   autoOpen,
   preview,
@@ -62,6 +65,8 @@ function Step({
 }: {
   icon: ReactNode
   label: ReactNode
+  /** Label while open; defaults to *label*. */
+  openLabel?: ReactNode
   children?: ReactNode
   autoOpen: boolean
   /** Shown in place of the body while folded. */
@@ -75,7 +80,7 @@ function Step({
     <>
       <span className="step-chev">{foldable ? <ChevronRight size={14} className="chev" /> : null}</span>
       <span className="step-icon">{icon}</span>
-      <span className="step-label">{label}</span>
+      <span className="step-label">{open && openLabel !== undefined ? openLabel : label}</span>
     </>
   )
   return (
@@ -131,6 +136,13 @@ function MessageTime({ item, className }: { item: { ts: number; at?: number | nu
   return <span className={className} data-tip={fullTime(at)}>{messageClock(at)}</span>
 }
 
+/** An inbox event's time of day, with the full stamp as a tooltip. */
+function EventTime({ event }: { event: InboxEventItem }) {
+  if (event.createdAt) return <span className="reply-time inbox-time" data-tip={fullTime(event.createdAt)}>{messageClock(event.createdAt)}</span>
+  if (!event.time) return null
+  return <span className="reply-time inbox-time" data-tip={event.time.replace('T', ' ')}>{event.time.replace(/^.*T/, '')}</span>
+}
+
 function InboxNotification({ item }: { item: ItemOf<'user'> }) {
   const payload = item.inbox
   const events = payload?.events ?? []
@@ -140,25 +152,27 @@ function InboxNotification({ item }: { item: ItemOf<'user'> }) {
   const summary = total > 1
     ? `${total} notifications · ${firstLine}`
     : firstLine || 'Notification'
+  // A lone event needs no per-event heading: its source titles the row.
+  const single = total === 1 && events.length === 1 ? events[0] : null
+  const title = single ? single.label || single.source : total > 1 ? `${total} notifications` : 'Notification'
+  const time = <MessageTime item={item} className="reply-time inbox-time" />
   return (
     <Step
       className="inbox-note"
       icon={<Bell size={14} />}
-      label={(
-        <>
-          <span className="clamp">{summary}</span>
-          <MessageTime item={item} className="reply-time inbox-time" />
-        </>
-      )}
+      label={<><span className="clamp">{summary}</span>{time}</>}
+      openLabel={<><span className="clamp inbox-source">{title}</span>{time}</>}
       autoOpen={false}
     >
-      {payload ? (
+      {single ? (
+        <OutputBlock text={single.text} className="inbox-text" copyLabel="Copy notification" />
+      ) : payload ? (
         <div className="inbox-events">
           {events.map((event, index) => (
             <div key={index} className="inbox-event">
               <div className="inbox-event-head">
                 <span className="inbox-source">{event.label || event.source}</span>
-                {event.time ? <span className="reply-time inbox-time">{event.time}</span> : null}
+                <EventTime event={event} />
               </div>
               <OutputBlock text={event.text} className="inbox-text" copyLabel="Copy notification" />
             </div>
@@ -261,6 +275,7 @@ export const Thinking = memo(function Thinking({ item }: { item: ItemOf<'thinkin
       label={item.streaming
         ? <span className="thinking-label">Thinking<span className="dots" aria-hidden="true" /></span>
         : <span className="clamp">{firstLine || 'Thought'}</span>}
+      openLabel={item.streaming ? undefined : <span>Thought</span>}
       autoOpen={false}
       preview={item.streaming && item.text.trim() ? <ThinkingTail text={item.text} /> : null}
     >
@@ -283,22 +298,22 @@ function ToolImagePreview({ image, onOpenFile }: { image: ToolImage; onOpenFile?
   ) : <div className="tool-image">{img}</div>
 }
 
-/** Whether *ref*'s single-line text is cut off by its ellipsis. */
-function useClipped(ref: { current: HTMLElement | null }, text: string): boolean {
+/**
+ * Whether *element*'s single-line text is cut off by its ellipsis. The last
+ * measurement holds while the element is unmounted (an open step's header
+ * omits the preview it measures).
+ */
+function useClipped(element: HTMLElement | null, text: string): boolean {
   const [clipped, setClipped] = useState(false)
   useLayoutEffect(() => {
-    const element = ref.current
-    if (!element) {
-      setClipped(false)
-      return
-    }
+    if (!element) return
     const measure = () => setClipped(element.scrollWidth > element.clientWidth + 1)
     measure()
     if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(measure)
     observer.observe(element)
     return () => observer.disconnect()
-  }, [ref, text])
+  }, [element, text])
   return clipped
 }
 
@@ -352,22 +367,27 @@ export const ToolCall = memo(function ToolCall({
     () => (commandPreview ? (commandPreview === command ? commandHtml : highlight(commandPreview, shell)) : null),
     [command, commandPreview, commandHtml, shell],
   )
-  const primaryRef = useRef<HTMLSpanElement>(null)
-  const clipped = useClipped(primaryRef, command ? '' : item.primary)
+  const [primaryElement, setPrimaryElement] = useState<HTMLSpanElement | null>(null)
+  const clipped = useClipped(primaryElement, command ? '' : item.primary)
+  const name = <span className="tool-name">{item.name || 'tool'}</span>
+  const qualifiers = item.qualifiers.map((qualifier) => <span className="tool-qual" key={qualifier}>{qualifier}</span>)
   const label = (
     <span className="tool-head">
-      <span className="tool-name">{item.name || 'tool'}</span>
+      {name}
       {command ? (
         commandPreviewHtml !== null
           ? <span className="tool-primary hljs" dangerouslySetInnerHTML={{ __html: commandPreviewHtml }} />
           : <span className="tool-primary">{commandPreview}</span>
       ) : item.primary ? (
-        <span className="tool-primary" ref={primaryRef}>{item.primary}</span>
+        <span className="tool-primary" ref={setPrimaryElement}>{item.primary}</span>
       ) : null}
       {!item.name && item.text ? <span className="tool-primary">{item.text}</span> : null}
-      {!command ? item.qualifiers.map((qualifier) => <span className="tool-qual" key={qualifier}>{qualifier}</span>) : null}
+      {!command ? qualifiers : null}
     </span>
   )
+  // Open, the body shows the full command or argument; the header keeps
+  // only the name and qualifiers.
+  const openLabel = command || clipped ? <span className="tool-head">{name}{qualifiers}</span> : undefined
   const output = item.output?.text.trim() ? item.output : null
   const result = item.result?.text.trim() ?? ''
   const launched = useLaunchedProcess(item)
@@ -383,18 +403,21 @@ export const ToolCall = memo(function ToolCall({
       className={`tool ${failed ? 'failed' : ''}`}
       icon={icon}
       label={label}
+      openLabel={openLabel}
       autoOpen={autoOpen}
     >
       {empty ? null : (
         <>
           {/* Commands stay expandable even before the tool has produced output. */}
-          {command ? <OutputBlock text={command} html={commandHtml} className="tool-command" copyLabel="Copy command" />
-            : clipped ? <OutputBlock text={item.primary} className="tool-full" copyLabel="Copy full text" /> : null}
-          {command && item.qualifiers.length > 0 ? (
-            <div className="tool-command-meta step-note">{item.qualifiers.join(' · ')}</div>
+          {/* The command and its output read as one terminal panel. */}
+          {command || output ? (
+            <div className="tool-io">
+              {command ? <OutputBlock text={command} html={commandHtml} className="tool-command" copyLabel="Copy command" /> : null}
+              {output ? <TrimmedNote lines={output.trimmed} /> : null}
+              {output ? <OutputBlock text={output.text} ansi={output.ansi} follow={running} /> : null}
+            </div>
           ) : null}
-          {output ? <TrimmedNote lines={output.trimmed} /> : null}
-          {output ? <OutputBlock text={output.text} ansi={output.ansi} follow={running} /> : null}
+          {!command && clipped ? <OutputBlock text={item.primary} className="tool-full" copyLabel="Copy full text" /> : null}
           {item.diffs.map((diff, index) => <DiffCard diff={diff} key={index} onOpenFile={onOpenFile} />)}
           {/* With output shown, the result is only its summary line. */}
           {result && output && !result.includes('\n') ? <div className="step-note">{result}</div>

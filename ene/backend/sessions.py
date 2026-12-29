@@ -821,6 +821,7 @@ class SessionMixin:
             "tool_compaction_totals": self.tool_compaction_totals,
             "compaction_totals": self.compaction_totals,
             "system_prompt": self.context.system_prompt.to_wire(),
+            "prompt_skills": self._prompt_skills,
             "persona": self.persona.name,
             "persona_digest": self.persona.digest,
             "session_name": getattr(self, "session_name", ""),
@@ -931,6 +932,19 @@ class SessionMixin:
             ),
             transcripts=tuple(carried.get("transcripts", ())),
         )
+        # Read the snapshot as a pair. Older revisions may have prompt text
+        # but no catalog baseline; an empty saved catalog, however, is known.
+        saved_prompt = data.get("system_prompt")
+        prompt_text = (
+            saved_prompt.get("content")
+            if isinstance(saved_prompt, dict) and saved_prompt.get("role") == "system"
+            else None
+        )
+        prompt_skills = data.get("prompt_skills")
+        if not isinstance(prompt_skills, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in prompt_skills.items()
+        ):
+            prompt_skills = None
         messages = data["messages"]
         revision_id = data["revision_id"] if store is not None else None
         # Resource teardown can raise. Leave the outgoing conversation intact
@@ -946,12 +960,15 @@ class SessionMixin:
         self.round_id = data.get("round_id", 0)
         if not getattr(self, "session_name", ""):
             self.session_name = data.get("session_name", "")
-        persona_changed = persona != self.persona
         self.persona = persona
         self.presence.update(session=self.session_name, persona=persona.name)
-        if persona_changed:
+        if isinstance(prompt_text, str):
+            self.system_prompt = prompt_text
+            self._prompt_skills = prompt_skills
+        else:
             self.system_prompt = self._build_system_prompt()
-            self.context.system_prompt.content = self.system_prompt
+        self.context.system_prompt.content = self.system_prompt
+        self._sync_skill_catalog()
         if "peers_announced" in data:
             self._peers_announced = bool(data["peers_announced"])
         else:  # Histories saved before the flag was persisted.

@@ -14,7 +14,7 @@ from ene.context import (
     build_tool_name_index,
     resolve_compaction_ratio,
 )
-from ene.messages import Message
+from ene.messages import ORIGIN_SKILL_CATALOG, Message
 from ene.models import (
     REASONING_EFFORTS,
     coerce_reasoning_effort,
@@ -79,6 +79,8 @@ def _fit_segments(segments: list[tuple[str, str]], budget: int) -> str:
 
 def _context_role(message: Message) -> str:
     """Role label for /context; delivered notifications are not user input."""
+    if message.origin == ORIGIN_SKILL_CATALOG:
+        return "catalog"
     return "inbox" if message.is_inbox else message.role
 
 
@@ -531,12 +533,15 @@ class AgentCommandsMixin:
             self.console.warn("Usage: /continue")
             return
 
-        if not self.context.messages:
+        messages = self.context.messages
+        index = len(messages) - 1
+        while index >= 0 and messages[index].origin == ORIGIN_SKILL_CATALOG:
+            index -= 1
+        if index < 0:
             self.console.warn("There is no unfinished round to continue.")
             return
 
-        messages = self.context.messages
-        last = messages[-1]
+        last = messages[index]
         role = last.role
         if role == "assistant":
             if last.tool_calls:
@@ -555,7 +560,6 @@ class AgentCommandsMixin:
             # All calls from the preceding assistant message must have results;
             # sending a partial tool batch is invalid for provider APIs.
             result_ids = set()
-            index = len(messages) - 1
             while index >= 0 and messages[index].is_tool:
                 result_ids.add(messages[index].tool_call_id)
                 index -= 1
@@ -1057,7 +1061,7 @@ class AgentCommandsMixin:
 
         for idx, m in indexed_msgs:
             role = _context_role(m)
-            text = m.display if m.is_user else m.text
+            text = m.display if m.is_user and role != "catalog" else m.text
             chars = m.chars
             total_chars += chars
 

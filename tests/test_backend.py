@@ -2085,11 +2085,14 @@ def test_continue_resumes_after_tool_result_without_adding_user_message():
     assert saved == [(('test',), {"reason": "round"})]
 
 
-def test_continue_warns_when_round_is_complete():
+@pytest.mark.parametrize("after_reload", [False, True])
+def test_continue_warns_when_round_is_complete(after_reload):
     messages = [
         Message.user("hello"),
         Message.assistant("done"),
     ]
+    if after_reload:
+        messages.append(Message(role="user", content="catalog update", origin="skill_catalog", display_content=""))
     agent, warnings, calls, saved = _continue_agent(messages)
 
     agent._cmd_continue()
