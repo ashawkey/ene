@@ -410,7 +410,7 @@ export default function App() {
       if (mod && key === 'k' && !event.shiftKey) {
         event.preventDefault()
         setSidebarOpen(true)
-        if (!shareBase && !narrowRef.current) {
+        if (!narrowRef.current) {
           setCollapsed(false)
           store.set('ene.sidebar', null)
         }
@@ -427,7 +427,7 @@ export default function App() {
       } else if (mod && key === 'f' && !event.shiftKey && hasTranscript) {
         event.preventDefault()
         setFindOpen(true)
-      } else if (!shareBase && mod && key === 'b' && !event.shiftKey) {
+      } else if (mod && key === 'b' && !event.shiftKey) {
         event.preventDefault()
         if (narrowRef.current) setSidebarOpen((open) => !open)
         else toggleRail()
@@ -473,10 +473,11 @@ export default function App() {
   }
 
   return (
-    <div className={`app ${inspector ? 'with-inspector' : ''} ${!shareBase && rail ? 'rail-mode' : ''}`}>
+    <div className={`app ${inspector ? 'with-inspector' : ''} ${rail ? 'rail-mode' : ''}`}>
       {shareBase ? <SharedSidebar
-        sessions={sessions} activeId={activeId} unread={unread} onSelect={select} searchRef={searchRef}
+        sessions={sessions} host={host} activeId={activeId} unread={unread} onSelect={select} searchRef={searchRef}
         open={sidebarOpen} onClose={() => setSidebarOpen(false)}
+        rail={rail} onToggleRail={toggleRail}
         busy={busyId !== null} actions={shareMode === 'collab' ? { attach, detach, end } : undefined}
         status={control.status} sound={sound} onSound={() => setSoundEnabled(!sound)} onSettings={openSettings}
       /> : <Sidebar
@@ -509,7 +510,7 @@ export default function App() {
         onLogout={signOut}
       />}
       <main className="workspace">
-        {shareBase || rail ? null : <ResizeHandle panel="sidebar" />}
+        {rail ? null : <ResizeHandle panel="sidebar" />}
         {attached.map((session) => (
           <SessionPane
             key={`${session.id}:${shareMode}`}

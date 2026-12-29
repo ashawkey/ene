@@ -77,7 +77,7 @@ The sidebar groups every live session on the machine:
 - **End:** the power icon on a sidebar row; click twice to confirm. Terminal-owned sessions cannot be ended from the browser.
 - **State icon:** question mark = a question waits for your answer; spinner = working (model call or command); hourglass = idle in the foreground while background processes run or queued input remains; check = waiting for your input. A blue dot marks sessions that finished while you were elsewhere.
 - **Sound:** a bell chime marks work finished out of view, and a two-note chime marks a new question (such as `ask_user`) in an open session, even in the session you’re viewing. The bell icon in the sidebar footer toggles sound on or off; open **Settings** (gear icon) to choose and preview presets independently for new messages and new questions (**Zen Orin** default, **Glass Furin**, **Silver Handbell**, or **Classic**). Browsers allow sound only after you click or type on the page once.
-- **Settings & appearance:** the gear icon in the sidebar footer opens **Settings**, where you can pick **glass** (default; translucent panels) or **flat** (solid panels, flush and split by hairline rules, color-edged notices, segmented plan meter), set the theme (**system**, **light**, or **dark**), and configure notification sounds. All choices are remembered per browser.
+- **Settings & appearance:** the gear icon in the sidebar footer opens **Settings**, where you can pick **flat** (default; solid panels, flush and split by hairline rules, color-edged notices, segmented plan meter) or **glass** (translucent panels), set the theme (**system**, **light**, or **dark**), and configure notification sounds. All choices are remembered per browser.
 - **Hub name:** the sidebar header and browser tab title show the hub machine's hostname, so tabs from different hubs stay distinguishable.
 - **Collapse:** the panel icon in the sidebar header (or Ctrl/Cmd+B) shrinks the sidebar to an icon rail; click a session there to switch or attach. The choice is remembered.
 - **Resize:** drag the edge between the sidebar and the conversation; double-click it to reset. Widths are remembered.
@@ -86,7 +86,7 @@ The sidebar groups every live session on the machine:
 
 1. Choose **Share sessions** beside **New session** in the sidebar. Select one to 16 live sessions in the left column. If a selected session changes conversations before you create the link, select it again.
 2. Choose **Read-only** or **Collaborator** for the whole link, then **Create link**. Copy each new URL from **Active links** before closing. Closing the dialog discards the copyable URLs, not the grants. Use a hub address your recipient can reach (prefer HTTPS).
-3. The recipient opens the link without the hub login token and uses **Search sessions** under the Ene logo to filter and switch between shared sessions. Ctrl/Cmd+K focuses the search. Its footer shows connection status, notification sounds, and local appearance and sound settings.
+3. The recipient opens the link without the hub login token and uses **Search sessions** under the hub hostname to filter and switch between shared sessions (Ctrl/Cmd+K focuses search; Ctrl/Cmd+B collapses the sidebar to an icon rail). Active viewers across the main Web UI and shared links share one live viewer count. Its footer shows connection status, notification sounds, and local appearance and sound settings.
 
 | Mode | What the recipient can do |
 | --- | --- |

@@ -149,6 +149,7 @@ def test_guest_sees_one_session_and_no_owner_routes(hub, client, owner, mode):
     with socket(client, base + "/api/ws") as control:
         initial = control.receive_json()
         assert initial["type"] == "sessions" and initial["share_mode"] == mode
+        assert initial["host"] == hub.hostname
         assert_scoped(initial)
         # Owner control sockets get a focus hint after this list update;
         # guests must not get the private session's identifier in a later frame.
@@ -452,3 +453,69 @@ def test_share_end_closes_idle_sockets_not_owner(client, owner, monkeypatch, end
         assert retry.status_code in DENIED
         owner_ws.send_json({"type": "ping"})
         assert owner_ws.receive_json()["type"] == "pong"
+
+
+def test_shared_viewers_counted_across_owner_and_guest_modes(hub, client, owner):
+    read_grant = create(client, owner, "read")
+    collab_grant = create(client, owner, "collab")
+    read_base = exchange(client, read_grant)
+    collab_base = exchange(client, collab_grant)
+
+    def viewers_from(control):
+        frame = control.receive_json()
+        assert frame["type"] == "sessions"
+        return next(item["viewers"] for item in frame["sessions"] if item["id"] == "shared")
+
+    with (
+        socket(client, "/api/ws") as owner_control,
+        socket(client, read_base + "/api/ws") as read_control,
+        socket(client, collab_base + "/api/ws") as collab_control,
+    ):
+        assert viewers_from(owner_control) == 0
+        assert viewers_from(read_control) == 0
+        assert viewers_from(collab_control) == 0
+        with socket(client, "/api/ws?session=shared&active=1") as owner_ws:
+            assert owner_ws.receive_json()["viewers"] == 1
+            assert viewers_from(owner_control) == 1
+            assert viewers_from(read_control) == 1
+            assert viewers_from(collab_control) == 1
+            with socket(client, read_base + "/api/ws?session=shared&active=1") as read_ws:
+                assert read_ws.receive_json()["viewers"] == 2
+                assert viewers_from(owner_control) == 2
+                assert viewers_from(read_control) == 2
+                assert viewers_from(collab_control) == 2
+                assert client.get(read_base + "/api/sessions").json()["sessions"][0]["viewers"] == 2
+                with socket(client, collab_base + "/api/ws?session=shared&active=0") as collab_ws:
+                    assert collab_ws.receive_json()["viewers"] == 2
+                    collab_ws.send_json({"type": "visibility", "active": True})
+                    assert viewers_from(owner_control) == 3
+                    assert viewers_from(read_control) == 3
+                    assert viewers_from(collab_control) == 3
+                    read_ws.send_json({"type": "visibility", "active": False})
+                    assert viewers_from(owner_control) == 2
+                    assert viewers_from(read_control) == 2
+                    assert viewers_from(collab_control) == 2
+                    read_ws.send_json({"type": "visibility", "active": True})
+                    assert viewers_from(owner_control) == 3
+                    assert viewers_from(read_control) == 3
+                    assert viewers_from(collab_control) == 3
+                assert viewers_from(owner_control) == 2
+                assert viewers_from(read_control) == 2
+                assert viewers_from(collab_control) == 2
+            assert viewers_from(owner_control) == 1
+            assert viewers_from(read_control) == 1
+            assert viewers_from(collab_control) == 1
+        assert viewers_from(owner_control) == 0
+        assert viewers_from(read_control) == 0
+        assert viewers_from(collab_control) == 0
+
+    # A detached member in a read share still serializes cleanly with 0 viewers.
+    hub._records.append({
+        "runtime_id": "detached", "name": "detached", "workspace": "/tmp",
+        "attached": False, "share_epoch": "generation-detached", "share_mutations_v1": True,
+    })
+    detached_grant = client.post(
+        "/api/shares", headers=owner, json={"mode": "read", "session_ids": ["detached"]}
+    ).json()
+    detached_base = exchange(client, detached_grant)
+    assert client.get(detached_base + "/api/sessions").json()["sessions"][0]["viewers"] == 0

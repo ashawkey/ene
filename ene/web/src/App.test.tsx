@@ -515,9 +515,10 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
     const dialog = screen.getByRole('dialog', { name: 'Settings' })
 
-    fireEvent.click(within(within(dialog).getByRole('radiogroup', { name: 'Style' })).getByRole('radio', { name: /Flat/ }))
-    fireEvent.click(within(within(dialog).getByRole('radiogroup', { name: 'Theme' })).getByRole('radio', { name: 'Dark' }))
     expect(document.documentElement.dataset.style).toBe('flat')
+    fireEvent.click(within(within(dialog).getByRole('radiogroup', { name: 'Style' })).getByRole('radio', { name: /Glass/ }))
+    fireEvent.click(within(within(dialog).getByRole('radiogroup', { name: 'Theme' })).getByRole('radio', { name: 'Dark' }))
+    expect(document.documentElement.hasAttribute('data-style')).toBe(false)
     expect(document.documentElement.dataset.theme).toBe('dark')
 
     fireEvent.click(within(within(dialog).getByRole('radiogroup', { name: 'New message sound' })).getByRole('radio', { name: /Glass Furin/ }))

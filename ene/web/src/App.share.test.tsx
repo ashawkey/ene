@@ -256,3 +256,54 @@ it.each([['read', ''], ['collab', 'terminal']])('does not let a %s guest take ov
   expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
   expect(fetch).not.toHaveBeenCalled()
 })
+
+it.each(['read', 'collab'])('shows the hub hostname and collapses the %s shared sidebar to an icon rail', async (mode) => {
+  const second = { ...target, id: 's2', name: 'Second conversation' }
+  const detached = { ...target, id: 's3', name: 'Detached session', attached_by: '' }
+  await mount()
+  act(() => control().push({ ...list(mode, [target, second, detached]), host: 'gpu-node-01' }))
+  openPane(target.id)
+  const nav = () => screen.getByRole('navigation', { name: 'Shared sessions' })
+  expect(within(nav()).getByText('gpu-node-01')).toHaveAttribute('data-tip', 'gpu-node-01')
+  expect(within(nav()).queryByText('Shared sessions')).toBeNull()
+  expect(screen.getByRole('separator', { name: 'Resize sidebar' })).toBeVisible()
+
+  // Collapse via header button and keep preference scoped to the share.
+  fireEvent.click(within(nav()).getByRole('button', { name: /^Collapse sidebar/ }))
+  expect(nav()).toHaveClass('rail')
+  expect(store.get('ene.sidebar')).toBe('rail')
+  expect(localStorage.getItem('ene.sidebar')).toBeNull()
+  expect(screen.queryByRole('separator', { name: 'Resize sidebar' })).toBeNull()
+  expect(within(nav()).queryByRole('button', { name: /new session|share sessions|sign out/i })).toBeNull()
+
+  // Switch active session from the collapsed rail.
+  fireEvent.click(within(nav()).getByRole('button', { name: 'Second conversation' }))
+  expect(screen.getByRole('region', { name: 'Second conversation' })).toBeVisible()
+
+  // Expand via Ctrl+K and focus search, then toggle via Ctrl+B.
+  fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+  expect(nav()).not.toHaveClass('rail')
+  await vi.waitFor(() => expect(within(nav()).getByRole('searchbox', { name: 'Search sessions' })).toHaveFocus())
+  fireEvent.keyDown(window, { key: 'b', ctrlKey: true })
+  expect(nav()).toHaveClass('rail')
+  fireEvent.click(within(nav()).getByRole('button', { name: /^Expand sidebar/ }))
+  expect(nav()).not.toHaveClass('rail')
+})
+
+it('shows viewer counts in both the header and sidebar for read-only shares', async () => {
+  const other = { ...target, id: 's2', name: 'Second conversation', viewers: 1 }
+  await mount()
+  act(() => control().push(list('read', [{ ...target, viewers: 1 }, other])))
+  openPane(target.id)
+  const sidebar = within(screen.getByRole('navigation', { name: 'Shared sessions' }))
+  const pane = within(screen.getByRole('region', { name: target.name }))
+  // Active row with 1 viewer (self) hides viewer badges; inactive row with 1 viewer shows it.
+  expect(pane.queryByLabelText(/viewers$/)).toBeNull()
+  expect(within(sidebar.getByText(target.title).closest<HTMLElement>('.session-row')!).queryByText('1')).toBeNull()
+  expect(within(sidebar.getByText(other.name).closest<HTMLElement>('.session-row')!).getByText('1')).toBeVisible()
+
+  // When a second viewer joins the active session, both header chip and sidebar row show 2.
+  act(() => control().push(list('read', [{ ...target, viewers: 2 }, other])))
+  expect(pane.getByLabelText('2 viewers')).toHaveTextContent('2')
+  expect(within(sidebar.getByText(target.title).closest<HTMLElement>('.session-row')!).getByText('2')).toBeVisible()
+})

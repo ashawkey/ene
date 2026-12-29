@@ -4,7 +4,7 @@ export type ThemeChoice = 'system' | 'light' | 'dark'
 const KEY = 'ene.theme'
 
 /** Visual styles, independent of light/dark; the first is the default. */
-export const STYLES = ['glass', 'flat'] as const
+export const STYLES = ['flat', 'glass'] as const
 export type StyleChoice = (typeof STYLES)[number]
 const STYLE_KEY = 'ene.style'
 
@@ -19,14 +19,14 @@ export function loadStyle(): StyleChoice {
 }
 
 /**
- * Save both choices and reflect them on `<html>`: `data-style` names a
- * non-default style, `data-theme` an explicit light/dark choice.
+ * Save both choices and reflect them on `<html>`: `data-style` activates
+ * non-base CSS themes (such as `flat`), `data-theme` an explicit light/dark choice.
  */
 export function applyAppearance(theme: ThemeChoice, style: StyleChoice) {
   store.set(KEY, theme === 'system' ? null : theme)
   store.set(STYLE_KEY, style === STYLES[0] ? null : style)
   const root = document.documentElement
-  if (style === STYLES[0]) root.removeAttribute('data-style')
+  if (style === 'glass') root.removeAttribute('data-style')
   else root.setAttribute('data-style', style)
   if (theme === 'system') root.removeAttribute('data-theme')
   else root.setAttribute('data-theme', theme)

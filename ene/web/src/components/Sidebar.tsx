@@ -13,7 +13,7 @@ import { NO_AUTOFILL } from '../lib/noAutofill'
 
 
 // The rail does not scroll (it would clip tooltips); the rest is a click away.
-const RAIL_LIMIT = 10
+export const RAIL_LIMIT = 10
 // Pointer travel before a press on a row becomes a drag rather than a click.
 const DRAG_THRESHOLD = 4
 

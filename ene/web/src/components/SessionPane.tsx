@@ -277,26 +277,28 @@ export function SessionPane({
               onRename={(name) => session.command(`/name ${name}`)}
             />}
             {mode && <span className="share-badge">{readOnly ? 'Read-only' : 'Collaborator'}</span>}
-            {!readOnly && <div className="pane-chips">
-              <button type="button" className="chip" onClick={() => onInspector('files')} data-tip={summary.cwd}>
-                <Folder size={12} /><span className="clamp">{basename(summary.cwd)}</span>
-              </button>
-              {branch ? (
-                <>
-                  <button type="button" className="chip chip-branch" onClick={() => onInspector('files')} data-tip={branch.detached ? 'Detached HEAD' : 'Git branch'}>
-                    <GitBranch size={12} /><span className="clamp">{branch.branch}</span>
-                  </button>
-                  <IconButton
-                    icon={RefreshCw}
-                    size="sm"
-                    className="branch-refresh"
-                    label="Refresh Git branch"
-                    busy={branchLoading}
-                    disabled={branchLoading}
-                    onClick={() => setBranchRefresh((value) => value + 1)}
-                  />
-                </>
-              ) : null}
+            {(!readOnly || viewers > 1) && <div className="pane-chips">
+              {!readOnly && <>
+                <button type="button" className="chip" onClick={() => onInspector('files')} data-tip={summary.cwd}>
+                  <Folder size={12} /><span className="clamp">{basename(summary.cwd)}</span>
+                </button>
+                {branch ? (
+                  <>
+                    <button type="button" className="chip chip-branch" onClick={() => onInspector('files')} data-tip={branch.detached ? 'Detached HEAD' : 'Git branch'}>
+                      <GitBranch size={12} /><span className="clamp">{branch.branch}</span>
+                    </button>
+                    <IconButton
+                      icon={RefreshCw}
+                      size="sm"
+                      className="branch-refresh"
+                      label="Refresh Git branch"
+                      busy={branchLoading}
+                      disabled={branchLoading}
+                      onClick={() => setBranchRefresh((value) => value + 1)}
+                    />
+                  </>
+                ) : null}
+              </>}
               {viewers > 1 ? (
                 <span
                   className="chip chip-viewers"

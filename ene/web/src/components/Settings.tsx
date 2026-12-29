@@ -13,8 +13,8 @@ const THEME_OPTIONS: ReadonlyArray<{ value: ThemeChoice; label: string; icon: ty
 ]
 
 const STYLE_OPTIONS: ReadonlyArray<{ value: StyleChoice; label: string }> = [
-  { value: 'glass', label: 'Glass' },
   { value: 'flat', label: 'Flat' },
+  { value: 'glass', label: 'Glass' },
 ]
 
 export function SettingsDialog({

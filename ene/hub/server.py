@@ -3362,6 +3362,7 @@ class Hub:
             # absolute path, saved conversation id, host or process metadata.
             listing = [{
                 **{key: s[key] for key in ("id", "name", "title", "attached_by", "state")},
+                "viewers": s.get("viewers", 0),
                 "cwd": "", "conversation_id": "", "host": "", "model": "", "preview": "",
             } for s in listing]
         else:
@@ -3387,7 +3388,7 @@ class Hub:
                     return
 
         seq = self._control.latest_seq
-        await send_listing(csrf=csrf, **({"host": self.hostname} if grant is None else {}))
+        await send_listing(csrf=csrf, host=self.hostname)
 
         async def push_updates():
             nonlocal seq
