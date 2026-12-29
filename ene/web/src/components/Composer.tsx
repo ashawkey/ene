@@ -5,7 +5,6 @@ import {
   CircleAlert,
   Clock,
   CornerDownLeft,
-  Cpu,
   FileText,
   Folder,
   Hash,
@@ -41,6 +40,7 @@ import {
   uploadAttachment,
   useTransfers,
 } from '../lib/transfers'
+import { ModelIcon } from './ModelIcon'
 import { Select } from './Select'
 import { ProgressBar, transferDetail } from './Transfers'
 import { referenceSuffix, useComposerSuggestions, type Suggestion } from './useComposerSuggestions'
@@ -72,7 +72,6 @@ export function Composer({
   answering = false,
   model,
   modelDetail,
-  modelIcon,
   onModel,
   effort,
   efforts,
@@ -106,7 +105,6 @@ export function Composer({
   model: string
   /** Resolved model name, shown after the alias when it differs. */
   modelDetail?: string
-  modelIcon?: string
   /** Switch models; same as `/model <alias>`. */
   onModel: (alias: string) => void
   /** Current reasoning effort; absent when the model has no effort control. */
@@ -538,10 +536,10 @@ export function Composer({
           <span className="grow" />
           <ModelPicker
             models={options.models}
+            modelIds={options.model_ids}
             reload={reloadOptions}
             model={model}
             detail={modelDetail}
-            icon={modelIcon}
             disabled={!connected || busy}
             onModel={onModel}
           />
@@ -675,11 +673,15 @@ function PendingChip({
 }
 
 /** Configured models and reasoning efforts; `reload` refetches after config edits. */
-function useSessionOptions(cwd: string): [{ models: string[]; reasoning_efforts: string[] }, () => void] {
-  const [options, setOptions] = useState<{ models: string[]; reasoning_efforts: string[] }>({ models: [], reasoning_efforts: [] })
+function useSessionOptions(cwd: string): [{ models: string[]; model_ids: Record<string, string>; reasoning_efforts: string[] }, () => void] {
+  const [options, setOptions] = useState<{ models: string[]; model_ids: Record<string, string>; reasoning_efforts: string[] }>({
+    models: [],
+    model_ids: {},
+    reasoning_efforts: [],
+  })
   const reload = useCallback(() => {
     sessionOptions(cwd).then(
-      (data) => setOptions({ models: data.models, reasoning_efforts: data.reasoning_efforts }),
+      (data) => setOptions({ models: data.models, model_ids: data.model_ids ?? {}, reasoning_efforts: data.reasoning_efforts }),
       () => {},
     )
   }, [cwd])
@@ -693,36 +695,40 @@ function useSessionOptions(cwd: string): [{ models: string[]; reasoning_efforts:
  */
 function ModelPicker({
   models,
+  modelIds,
   reload,
   model,
   detail,
-  icon,
   disabled,
   onModel,
 }: {
   models: string[]
+  modelIds: Record<string, string>
   reload: () => void
   model: string
   detail?: string
-  icon?: string
   disabled: boolean
   onModel: (alias: string) => void
 }) {
   const choices = model && !models.includes(model) ? [model, ...models] : models
   if (!choices.length) return null
   const label = detail && model && detail !== model ? `${model} (${detail})` : model || detail || 'model'
+  const currentId = detail || modelIds[model]
   return (
     <Select
       className="model-picker"
       label="Model"
       tip={disabled ? 'Switch models between rounds' : 'Switch model (/model)'}
       value={model}
-      options={choices.map((item) => ({ value: item }))}
+      options={choices.map((item) => ({
+        value: item,
+        icon: <ModelIcon model={item === model ? currentId : modelIds[item]} alias={item} size={14} />,
+      }))}
       disabled={disabled}
       onOpen={reload}
       onChange={onModel}
     >
-      {icon ? <span className="model-icon">{icon}</span> : <Cpu size={13} />}
+      <ModelIcon model={currentId} alias={model} size={14} />
       <span className="clamp">{label}</span>
     </Select>
   )

@@ -352,6 +352,8 @@ export type FsListing = {
 export type SessionOptions = {
   models: string[]
   default_model: string
+  /** Model alias → API model ID (for brand icon matching). */
+  model_ids?: Record<string, string>
   personas: string[]
   default_persona: string
   reasoning_efforts: string[]

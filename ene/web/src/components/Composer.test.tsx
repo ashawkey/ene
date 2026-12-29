@@ -538,13 +538,24 @@ describe('model picker', () => {
   })
 
   it('switches models through the select', async () => {
+    vi.mocked(sessionOptions).mockResolvedValue({
+      models: ['fast', 'smart'],
+      default_model: 'fast',
+      model_ids: { fast: 'openai/gpt-fast', smart: 'anthropic/claude-opus' },
+      personas: [],
+      default_persona: 'coder',
+      reasoning_efforts: ['low', 'high'],
+      default_reasoning_efforts: {},
+    })
     const onModel = vi.fn()
     render(<Input onModel={onModel} modelDetail="gpt-fast" />)
     await act(async () => { await vi.advanceTimersByTimeAsync(0) })
     const select = screen.getByRole('combobox', { name: 'Model' })
     expect(select).toHaveTextContent('fast (gpt-fast)')
+    expect(select.querySelector('svg.model-icon')).toHaveAttribute('data-brand', 'openai')
     expect(await choicesOf(select)).toEqual(['fast', 'smart'])
     expect(screen.getByRole('option', { name: 'fast' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('option', { name: 'smart' }).querySelector('svg.model-icon')).toHaveAttribute('data-brand', 'claude')
     fireEvent.click(screen.getByRole('option', { name: 'smart' }))
     expect(onModel).toHaveBeenCalledWith('smart')
   })
@@ -552,7 +563,9 @@ describe('model picker', () => {
   it('keeps an unlisted current model and locks during a round', async () => {
     const { rerender } = render(<Input model="custom" />)
     await act(async () => { await vi.advanceTimersByTimeAsync(0) })
-    expect(await choicesOf(screen.getByRole('combobox', { name: 'Model' }))).toEqual(['custom', 'fast', 'smart'])
+    const select = screen.getByRole('combobox', { name: 'Model' })
+    expect(select.querySelector('svg.model-icon')).toHaveAttribute('data-brand', 'custom')
+    expect(await choicesOf(select)).toEqual(['custom', 'fast', 'smart'])
     rerender(<Input model="custom" busy />)
     expect(screen.getByRole('combobox', { name: 'Model' })).toBeDisabled()
     expect(screen.queryByRole('listbox')).toBeNull()

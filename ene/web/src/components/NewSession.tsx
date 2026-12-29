@@ -6,6 +6,7 @@ import { browseDirectories, conversations, createSession, errorMessage, makeDire
 import { basename, dateGroup, messageClock } from '../lib/format'
 import type { ConversationSummary, FsListing, SessionOptions, SessionSummary } from '../lib/protocol'
 import { store } from '../lib/storage'
+import { ModelIcon } from './ModelIcon'
 import { Select } from './Select'
 import { IconButton, LoadingHint, Modal, Spinner } from './ui'
 import { NO_AUTOFILL } from '../lib/noAutofill'
@@ -437,7 +438,12 @@ export function NewSessionDialog({ onClose, onCreated }: { onClose: () => void; 
                 className="field-select"
                 label="Model"
                 value={model}
-                options={!options?.models.length && !model ? [{ value: '', label: 'default' }] : listed(options?.models, model)}
+                options={!options?.models.length && !model
+                  ? [{ value: '', label: 'default' }]
+                  : listed(options?.models, model).map((option) => ({
+                    ...option,
+                    icon: <ModelIcon model={options?.model_ids?.[option.value]} alias={option.value} size={14} />,
+                  }))}
                 onChange={changeModel}
               />
             </label>

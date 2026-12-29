@@ -1886,11 +1886,13 @@ class Hub:
                 ):
                     discovered_efforts[ctx_model] = list(ctx_efforts)
 
+            model_ids: dict[str, str] = {}
             model_reasoning_efforts: dict[str, list[str]] = {}
             default_reasoning_efforts: dict[str, str] = {}
             for alias, raw_entry in configured.items():
                 entry = raw_entry if isinstance(raw_entry, dict) else {}
                 model_id = str(entry.get("model") or alias)
+                model_ids[alias] = model_id
                 efforts: tuple[str, ...] | None = None
                 try:
                     efforts = parse_configured_reasoning_efforts(entry.get("reasoning_efforts"))
@@ -1928,6 +1930,8 @@ class Hub:
             return {
                 "models": models,
                 "default_model": models[0] if models else "",
+                # Configured alias → API model ID (for accurate icon/family matching).
+                "model_ids": model_ids,
                 "personas": personas,
                 "default_persona": DEFAULT_PERSONA,
                 "reasoning_efforts": list(REASONING_EFFORTS),

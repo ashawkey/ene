@@ -2,7 +2,7 @@ import { Check, ChevronDown } from 'lucide-react'
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
-export type SelectOption = { value: string; label?: string }
+export type SelectOption = { value: string; label?: string; icon?: ReactNode }
 
 const MARGIN = 8
 const GAP = 4
@@ -176,7 +176,12 @@ export function Select({
         onKeyDown={onKeyDown}
         onBlur={() => setOpen(false)}
       >
-        {children ?? <span className="clamp">{selected >= 0 ? text(options[selected]) : value}</span>}
+        {children ?? (
+          <>
+            {selected >= 0 ? options[selected].icon : null}
+            <span className="clamp">{selected >= 0 ? text(options[selected]) : value}</span>
+          </>
+        )}
         {caret ? <ChevronDown size={13} className="select-caret" aria-hidden /> : null}
       </button>
       {open
@@ -204,8 +209,9 @@ export function Select({
                 onMouseMove={() => setActive(index)}
                 onClick={() => pick(index)}
               >
+                {option.icon}
                 <span className="clamp">{text(option)}</span>
-                {index === selected ? <Check size={14} aria-hidden /> : null}
+                {index === selected ? <Check size={14} className="select-check" aria-hidden /> : null}
               </div>
             ))}
           </div>,

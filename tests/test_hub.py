@@ -1181,6 +1181,7 @@ def test_options_endpoint_reports_models_and_personas(monkeypatch, tmp_path):
 
     assert options["models"] == ["gpt", "fast"]
     assert options["default_model"] == "gpt"
+    assert options["model_ids"] == {"gpt": "gpt-x", "fast": "fast"}
     assert "coder" in options["personas"]
     assert options["default_persona"] == "coder"
     assert "high" in options["reasoning_efforts"]

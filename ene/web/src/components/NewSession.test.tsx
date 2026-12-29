@@ -28,6 +28,7 @@ beforeEach(() => {
   vi.mocked(sessionOptions).mockResolvedValue({
     models: ['fast', 'deep'],
     default_model: 'fast',
+    model_ids: { fast: 'openai/gpt-5', deep: 'deepseek/deepseek-v4' },
     personas: ['chat', 'coder'],
     default_persona: 'coder',
     reasoning_efforts: ['low', 'medium', 'high'],
@@ -86,8 +87,10 @@ describe('new session dialog', () => {
     fireEvent.keyDown(persona, { key: 'Escape' })
     expect(persona).toHaveTextContent('coder')
     expect(effort).toHaveTextContent('high')
+    expect(screen.getByRole('combobox', { name: 'Model' }).querySelector('svg.model-icon')).toHaveAttribute('data-brand', 'openai')
 
     pick('Model', 'deep')
+    expect(screen.getByRole('combobox', { name: 'Model' }).querySelector('svg.model-icon')).toHaveAttribute('data-brand', 'deepseek')
     expect(effort).toHaveTextContent('medium')
     await start()
     expect(createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ model: 'deep', persona: 'coder', reasoning_effort: 'medium' }))
