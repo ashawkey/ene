@@ -12,6 +12,8 @@ import type { TerminalInfo } from '../lib/protocol'
 import { store } from '../lib/storage'
 import { inTerminal, keySequence, osc52Text, TerminalSocket, type TerminalLinkStatus } from '../lib/terminalSocket'
 import { toast } from '../lib/toast'
+import { ContextMenu, useContextMenu } from './ContextMenu'
+import { attachNp } from './np'
 import { Empty, IconButton, Spinner } from './ui'
 
 const REFRESH_INTERVAL = 5000
@@ -124,12 +126,16 @@ function TerminalView({
   onExit: () => void
 }) {
   const host = useRef<HTMLDivElement>(null)
+  const np = useRef<ReturnType<typeof attachNp> | null>(null)
+  const { menu, open: openMenu, close: closeMenu } = useContextMenu()
   // Set while mounted: refit to the (possibly changed) panel size and focus,
   // or release this viewer's size constraint when hidden.
   const show = useRef<(() => void) | null>(null)
   const hide = useRef<(() => void) | null>(null)
   const activeRef = useRef(active)
   activeRef.current = active
+  const aliveRef = useRef(terminal.alive)
+  aliveRef.current = terminal.alive
   const [status, setStatus] = useState<TerminalLinkStatus>('connecting')
   const [exitCode, setExitCode] = useState<number | null | undefined>(terminal.alive ? undefined : terminal.exit_code)
   const [syncedSize, setSyncedSize] = useState<{ cols: number; rows: number } | null>(null)
@@ -185,6 +191,14 @@ function TerminalView({
     // callback from an earlier connection from ending a newer replay.
     let replaying = true
     let connection = 0
+    let online = false
+    const editor = attachNp(
+      term,
+      () => online && !replaying && aliveRef.current && !disposed,
+      () => activeRef.current && element.isConnected && document.visibilityState !== 'hidden',
+      closeMenu,
+    )
+    np.current = editor
     const socket = new TerminalSocket({
       url: terminalSocketUrl(sessionId, terminal.id),
       onData: (data) => term.write(data),
@@ -192,6 +206,8 @@ function TerminalView({
         connection += 1
         replaying = true
         term.reset()
+        // Discard any np markers still queued from the old connection.
+        term.write('', () => editor.reset())
       },
       onReplayed: () => {
         const current = connection
@@ -200,6 +216,8 @@ function TerminalView({
         })
       },
       onExit: (code) => {
+        online = false
+        editor.reset()
         setExitCode(code)
         term.write(`\r\n\x1b[2m[process exited${code === null ? '' : ` with code ${code}`}]\x1b[0m\r\n`)
         exitRef.current()
@@ -218,7 +236,11 @@ function TerminalView({
       },
       onStatus: (nextStatus) => {
         setStatus(nextStatus)
-        if (nextStatus !== 'open') setSyncedSize(null)
+        online = nextStatus === 'open'
+        if (!online) {
+          editor.reset()
+          setSyncedSize(null)
+        }
       },
     })
     let timer = 0
@@ -271,6 +293,7 @@ function TerminalView({
     refit()
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') {
+        editor.hide()
         socket.hide()
       } else if (activeRef.current) {
         refit()
@@ -280,6 +303,7 @@ function TerminalView({
     // Glyph metrics can change once the monospace font finishes loading.
     document.fonts?.ready.then(scheduleRefit).catch(() => {})
     term.attachCustomKeyEventHandler((event) => {
+      if (editor.handleKey(event)) return false
       const sequence = keySequence(event)
       if (sequence === null) return true
       event.preventDefault()
@@ -307,6 +331,7 @@ function TerminalView({
       term.focus()
     }
     hide.current = () => {
+      editor.hide()
       socket.hide()
     }
     if (activeRef.current) term.focus()
@@ -321,10 +346,12 @@ function TerminalView({
       data.dispose()
       binary.dispose()
       clipboard.dispose()
+      np.current = null
+      editor.dispose()
       socket.dispose()
       term.dispose()
     }
-  }, [sessionId, terminal.id])
+  }, [sessionId, terminal.id, closeMenu])
 
   useEffect(() => {
     if (active) show.current?.()
@@ -333,7 +360,13 @@ function TerminalView({
 
   return (
     <div className="term-view" hidden={!active} role="tabpanel" aria-label={terminal.title}>
-      <div className="term-host" ref={host} />
+      <div
+        className="term-host"
+        ref={host}
+        onMouseDownCapture={(event) => np.current?.mouseDown(event)}
+        onContextMenuCapture={(event) => np.current?.contextMenu(event, openMenu)}
+      />
+      {active && menu ? <ContextMenu menu={menu} onClose={closeMenu} /> : null}
       {syncedSize && exitCode === undefined ? (
         <div
           className="term-size-hint"

@@ -262,6 +262,25 @@ The **Terminal** panel runs your login shell (`$SHELL -l`) on a pseudo-terminal,
 - **Typing ahead:** input that a busy program has not read yet waits for it, up to 1 MB.
 - Linux and macOS hubs only.
 
+### Editing in `np`
+
+When `np` is active on the alternate screen, right-click for **Copy**, **Paste**, or **Select All**. These shortcuts apply only in `np`:
+
+| Action | Keys |
+| --- | --- |
+| Copy selection | Cmd+C or Ctrl+Shift+C |
+| Interrupt or quit | Ctrl+C or Ctrl+Q. Holding the key does not confirm a discard. |
+| Paste | Cmd+V or Ctrl+Shift+V, including over plain HTTP |
+| Save, select all, find | Cmd or Ctrl with S, A, F |
+| Undo | Cmd+Z or Ctrl+Z |
+| Redo | Cmd or Ctrl with Y or Shift+Z |
+| Line start, end | Cmd+←, Cmd+→ |
+
+- Release the mouse before copying. If the selection is still syncing, try copying again. A native terminal selection (such as Shift+drag) takes precedence.
+- `np` selections up to 1 MiB are cached across terminal tabs, not automatically copied. Select again after reconnecting.
+- Only choosing **Paste** requests clipboard access. If the browser blocks it, use the keyboard shortcut. Both paths use the terminal's bracketed paste.
+- If the `np` start marker has scrolled out of the reconnect replay, the terminal keeps its ordinary shortcuts until `np` announces itself again.
+
 ## Library
 
 The **Library** panel manages local (`bundled`, `project`, `personal`) and remote [`ene lib`](library.md) skills and personas for the session workspace.

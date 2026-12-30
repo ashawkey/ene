@@ -1,6 +1,9 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import * as notifications from '../lib/toast'
+import { FakeSocket } from '../test-socket'
+
 const api = vi.hoisted(() => ({
   listTerminals: vi.fn(),
   createTerminal: vi.fn(),
@@ -16,7 +19,12 @@ vi.mock('../lib/api', () => ({
 const xterm = vi.hoisted(() => ({
   instances: [] as Array<{
     emit: (data: string) => void
-    osc: (payload: string) => void
+    osc: (payload: string, id?: number) => void
+    buffer: (type: string) => void
+    key: (event: KeyboardEvent) => boolean
+    paste: (text: string) => void
+    select: (text: string) => void
+    textarea: HTMLTextAreaElement
     resized: Array<[number, number]>
   }>,
   proposed: { cols: 120, rows: 40 },
@@ -26,27 +34,48 @@ vi.mock('@xterm/xterm', () => ({
   Terminal: class {
     cols = 80
     rows = 24
-    buffer = { active: { type: 'normal' } }
+    private changed = () => {}
+    buffer = {
+      active: { type: 'normal' },
+      onBufferChange: (handler: () => void) => {
+        this.changed = handler
+        return { dispose() {} }
+      },
+    }
     options = {}
     unicode = { activeVersion: '6' }
     private dataHandler = (_data: string) => {}
-    private oscHandler = (_payload: string) => true
+    private oscHandlers = new Map<number, (payload: string) => boolean>()
+    private keyHandler = (_event: KeyboardEvent) => true
+    private textarea = document.createElement('textarea')
+    input(text: string) { this.dataHandler(text) }
+    paste = vi.fn()
+    private selection = ''
+    getSelection() { return this.selection }
     private resized: Array<[number, number]> = []
     parser = {
-      registerOscHandler: (_id: number, handler: (payload: string) => boolean) => {
-        this.oscHandler = handler
+      registerOscHandler: (id: number, handler: (payload: string) => boolean) => {
+        this.oscHandlers.set(id, handler)
         return { dispose() {} }
       },
     }
     constructor() {
       xterm.instances.push({
         emit: (data) => this.dataHandler(data),
-        osc: (payload) => this.oscHandler(payload),
+        osc: (payload, id = 52) => act(() => { this.oscHandlers.get(id)?.(payload) }),
+        buffer: (type) => act(() => {
+          this.buffer.active.type = type
+          this.changed()
+        }),
+        key: (event) => this.keyHandler(event),
+        paste: this.paste,
+        select: (text) => { this.selection = text },
+        textarea: this.textarea,
         resized: this.resized,
       })
     }
     loadAddon() {}
-    open() {}
+    open(host: HTMLElement) { host.appendChild(this.textarea) }
     write(_data: unknown, callback?: () => void) { callback?.() }
     resize(cols: number, rows: number) {
       this.cols = cols
@@ -54,14 +83,14 @@ vi.mock('@xterm/xterm', () => ({
       this.resized.push([cols, rows])
     }
     reset() {}
-    focus() {}
+    focus() { this.textarea.focus() }
     dispose() {}
     onData(handler: (data: string) => void) {
       this.dataHandler = handler
       return { dispose() {} }
     }
     onBinary() { return { dispose() {} } }
-    attachCustomKeyEventHandler() {}
+    attachCustomKeyEventHandler(handler: (event: KeyboardEvent) => boolean) { this.keyHandler = handler }
   },
 }))
 vi.mock('@xterm/addon-fit', () => ({
@@ -87,6 +116,9 @@ beforeEach(() => {
 
 afterEach(() => {
   xterm.instances.length = 0
+  FakeSocket.all = []
+  vi.useRealTimers()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.clearAllMocks()
   localStorage.clear()
@@ -228,6 +260,237 @@ describe('terminal panel', () => {
     api.listTerminals.mockResolvedValue({ supported: false, terminals: [] })
     render(<TerminalPanel sessionId="s1" connected />)
     expect(await screen.findByText(/not supported/)).toBeInTheDocument()
+  })
+})
+
+describe('np editor', () => {
+  const cmd = { metaKey: true }
+  const ctrl = { ctrlKey: true }
+  const ctrlShift = { ...ctrl, shiftKey: true }
+
+  async function setup(replaying = false) {
+    vi.stubGlobal('WebSocket', FakeSocket)
+    const send = vi.spyOn(FakeSocket.prototype, 'send')
+    const toast = vi.spyOn(notifications, 'toast').mockImplementation(() => {})
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    const readText = vi.fn().mockResolvedValue('one\ntwo')
+    vi.stubGlobal('navigator', { clipboard: { writeText, readText } })
+    api.listTerminals.mockResolvedValue({ supported: true, terminals: [info('1'), info('2')] })
+    render(<TerminalPanel sessionId="s1" connected />)
+    await screen.findByRole('tab', { name: 'Terminal 2' })
+    const term = xterm.instances[1]
+    const ws = FakeSocket.all[1]
+    act(() => {
+      ws.open()
+      if (!replaying) ws.push({ type: 'replayed' })
+    })
+    const osc = (payload: string) => term.osc(`np;${payload}`, 777)
+    const key = (key: string, modifiers: KeyboardEventInit = cmd, type = 'keydown') => {
+      const event = new KeyboardEvent(type, { key, ...modifiers, cancelable: true })
+      return { xterm: term.key(event), prevented: event.defaultPrevented }
+    }
+    const menu = () => fireEvent.contextMenu(term.textarea)
+    const click = (name: string) => fireEvent.click(screen.getByRole('menuitem', { name }))
+    send.mockClear()
+    return { term, ws, send, toast, writeText, readText, osc, key, menu, click }
+  }
+
+  it('requires a start on the alternate screen and forgets it on end, buffer leave, or exit', async () => {
+    const { term, ws, osc, key, menu, writeText } = await setup()
+    const ordinary = { xterm: true, prevented: false }
+    osc('start')
+    expect(key('c')).toEqual(ordinary)
+    term.buffer('alternate')
+    osc('sel;YQ==')
+    expect(key('c')).toEqual(ordinary)
+    expect(menu()).toBe(true)
+    osc('start')
+    expect(menu()).toBe(false)
+    osc('end')
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(key('s')).toEqual(ordinary)
+    osc('start')
+    term.buffer('normal')
+    term.buffer('alternate')
+    expect(key('c')).toEqual(ordinary)
+    osc('start')
+    act(() => ws.push({ type: 'exit', code: 0 }))
+    expect(menu()).toBe(true)
+    expect(key('c')).toEqual(ordinary)
+    expect(writeText).not.toHaveBeenCalled()
+  })
+
+  it('restores mode, not clipboard contents, from replay and resets on reconnect', async () => {
+    const { term, ws, key, menu, osc, writeText, readText, send } = await setup(true)
+    term.buffer('alternate')
+    osc('start')
+    osc('sel;YQ==')
+    expect(menu()).toBe(true)
+    act(() => ws.push({ type: 'replayed' }))
+    expect(key('c').prevented).toBe(true)
+    osc('sel;Yg==')
+    vi.useFakeTimers()
+    act(() => ws.onclose?.({ code: 1006 }))
+    expect(menu()).toBe(true)
+    act(() => vi.advanceTimersByTime(1000))
+    const next = FakeSocket.all.at(-1)!
+    expect(next).not.toBe(ws)
+    act(() => next.open())
+    osc('start')
+    osc('end')
+    act(() => next.push({ type: 'replayed' }))
+    expect(key('c').prevented).toBe(false)
+    expect(writeText).not.toHaveBeenCalled()
+    expect(readText).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('copies only on request, rejecting stale, cleared, invalid and oversized selections', async () => {
+    const { term, key, osc, menu, click, toast, writeText, readText, send } = await setup()
+    term.buffer('alternate')
+    osc('start')
+    const selected = `sel;${btoa(String.fromCharCode(...new TextEncoder().encode('猫\n✓')))}`
+    osc(selected)
+    expect(writeText).not.toHaveBeenCalled()
+    expect(key('c')).toEqual({ xterm: false, prevented: true })
+    key('c', cmd, 'keyup')
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('Copied selection.', 'success'))
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('猫\n✓')
+    writeText.mockClear()
+    fireEvent.mouseDown(term.textarea, { button: 0 })
+    osc(selected) // stale update during a new drag
+    key('c')
+    fireEvent.mouseUp(document.body)
+    key('C', ctrlShift)
+    expect(toast).toHaveBeenLastCalledWith(expect.stringMatching(/syncing.*try copying again/i), 'info')
+    osc('sel;')
+    key('c')
+    expect(toast).toHaveBeenLastCalledWith('No selection to copy.', 'info')
+    osc(selected)
+    expect(key('ArrowRight', { shiftKey: true }).xterm).toBe(true)
+    key('c')
+    const oversized = 'A'.repeat(4 * Math.ceil(1024 * 1024 / 3)) // no padding: two bytes over
+    for (const update of ['sel;', 'sel;!', 'sel;/w==', 'large', `sel;${oversized}`]) {
+      osc(selected)
+      osc(update)
+      key('c')
+    }
+    expect(toast).toHaveBeenCalledWith(expect.stringContaining('1 MiB'))
+    expect(writeText).not.toHaveBeenCalled()
+    osc(selected)
+    expect(fireEvent.mouseDown(term.textarea, { button: 2 })).toBe(false)
+    menu()
+    click('Copy')
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('猫\n✓')
+    expect(readText).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('prefers the xterm Shift-drag selection for both keyboard and menu copy', async () => {
+    const { term, key, osc, menu, click, writeText } = await setup()
+    term.buffer('alternate')
+    osc('start')
+    osc('sel;YQ==')
+    fireEvent.mouseDown(term.textarea, { button: 0, shiftKey: true })
+    term.select('screen text')
+    fireEvent.mouseUp(document.body, { shiftKey: true })
+    key('C', ctrlShift)
+    menu()
+    click('Copy')
+    term.select('')
+    key('c')
+    expect(writeText.mock.calls).toEqual([['screen text'], ['screen text'], ['a']])
+  })
+
+  it('sends Ctrl+C and Ctrl+Q only on distinct presses, never on auto-repeat', async () => {
+    const { term, key, osc, send } = await setup()
+    term.buffer('alternate')
+    osc('start')
+    for (const letter of ['c', 'q']) {
+      key(letter, ctrl)
+      expect(key(letter, { ...ctrl, repeat: true })).toEqual({ xterm: false, prevented: true })
+      key(letter, ctrl, 'keyup')
+      key(letter, ctrl)
+    }
+    expect(key('q', cmd)).toEqual({ xterm: true, prevented: false })
+    expect(send.mock.calls.map((args) => new TextDecoder().decode(args.at(0)))).toEqual(['\x03', '\x03', '\x11', '\x11'])
+  })
+
+  it('uses the HTTP fallback, restores focus and reports actual copy failure', async () => {
+    const { term, key, osc, toast, menu, click } = await setup()
+    vi.stubGlobal('navigator', {})
+    const exec = vi.fn(() => false)
+    Object.defineProperty(document, 'execCommand', { configurable: true, value: exec })
+    try {
+      term.buffer('alternate')
+      osc('start')
+      osc('sel;YQ==')
+      key('C', ctrlShift)
+      expect(exec).toHaveBeenCalledExactlyOnceWith('copy')
+      await waitFor(() => expect(toast).toHaveBeenCalledWith('Could not copy selection.'))
+      expect(term.textarea).toHaveFocus()
+      menu()
+      click('Paste')
+      expect(toast).toHaveBeenCalledWith(expect.stringContaining('Ctrl+Shift+V'), 'info')
+      expect(term.paste).not.toHaveBeenCalled()
+    } finally {
+      delete (document as Partial<Document>).execCommand
+    }
+  })
+
+  it('maps keys once, leaves paste to the browser, and pastes menu reads via xterm', async () => {
+    const { term, key, osc, readText, menu, click, send } = await setup()
+    term.buffer('alternate')
+    osc('start')
+    for (const modifiers of [ctrl, cmd]) {
+      for (const letter of 'safzy') {
+        for (const type of ['keydown', 'keypress', 'keyup']) {
+          expect(key(letter, modifiers, type)).toEqual({ xterm: false, prevented: true })
+        }
+      }
+      key('Z', { ...modifiers, shiftKey: true })
+    }
+    key('c', ctrl)
+    key('ArrowLeft')
+    key('ArrowRight')
+    expect(key('v')).toEqual({ xterm: false, prevented: false })
+    expect(key('V', ctrlShift)).toEqual({ xterm: false, prevented: false })
+    menu()
+    click('Select All')
+    menu()
+    expect(readText).not.toHaveBeenCalled()
+    click('Paste')
+    await waitFor(() => expect(term.paste).toHaveBeenCalledExactlyOnceWith('one\ntwo'))
+    expect(readText).toHaveBeenCalledOnce()
+    const keys = '\x13\x01\x06\x1a\x19\x19'
+    expect(send.mock.calls.map((args) => new TextDecoder().decode(args.at(0))).join(''))
+      .toBe(keys + keys + '\x03\x1b[H\x1b[F\x01')
+  })
+
+  it.each(['editor', 'tab', 'tab with updates'])('discards a pending menu paste across a round trip to another %s', async (change) => {
+    const { term, key, osc, readText, writeText, menu, click } = await setup()
+    term.buffer('alternate')
+    osc('start')
+    osc('sel;YQ==')
+    let resolve!: (text: string) => void
+    readText.mockReturnValue(new Promise<string>((done) => { resolve = done }))
+    menu()
+    click('Paste')
+    if (change === 'editor') {
+      osc('end')
+      osc('start')
+    } else {
+      fireEvent.click(screen.getByRole('tab', { name: 'Terminal 1' }))
+      if (change === 'tab with updates') osc('sel;Yg==')
+      expect(key('c').prevented).toBe(false)
+      fireEvent.click(screen.getByRole('tab', { name: 'Terminal 2' }))
+    }
+    await act(async () => resolve('private'))
+    expect(term.paste).not.toHaveBeenCalled()
+    expect(writeText).not.toHaveBeenCalled()
+    expect(key('c').prevented).toBe(true)
+    if (change === 'editor') expect(writeText).not.toHaveBeenCalled()
+    else expect(writeText).toHaveBeenCalledExactlyOnceWith(change === 'tab' ? 'a' : 'b')
   })
 })
 
