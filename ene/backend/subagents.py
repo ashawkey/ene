@@ -192,6 +192,8 @@ class _SubagentRecord:
     events_path: str
     started_at: float
     ended_at: float | None = None
+    turn_started_at: float | None = None
+    active_seconds: float = 0.0
     running: bool = False
     watching: bool = False
     stop_requested: bool = False
@@ -293,6 +295,13 @@ class SubagentManager:
 
     def _snapshot_record_locked(self, record: _SubagentRecord) -> dict[str, Any]:
         status = "running" if record.running else "exited"
+        if record.running:
+            turn_start = record.turn_started_at if record.turn_started_at is not None else record.started_at
+            elapsed = record.active_seconds + max(0.0, time.time() - turn_start)
+        elif record.active_seconds > 0 or record.turn_started_at is not None:
+            elapsed = record.active_seconds
+        else:
+            elapsed = max(0.0, (record.ended_at or time.time()) - record.started_at)
         return {
             "process_id": record.agent_id,
             "pid": os.getpid(),
@@ -306,7 +315,7 @@ class SubagentManager:
             "events_path": record.events_path,
             "started_at": record.started_at,
             "ended_at": record.ended_at,
-            "elapsed_seconds": (record.ended_at or time.time()) - record.started_at,
+            "elapsed_seconds": elapsed,
             "last_line": record.last_line,
             "watching": bool(record.watching and not record.stop_requested),
             "log_bytes": self._file_size(record.log_path),
@@ -424,6 +433,7 @@ class SubagentManager:
             record.running = True
             record.watching = True
             record.stop_requested = False
+            record.turn_started_at = time.time()
             record.ended_at = None
             record.exit_code = None
             record.outcome = "running"
@@ -505,6 +515,7 @@ class SubagentManager:
             else _default_label(prompt, resolved_persona)
         )
 
+        now = time.time()
         record = _SubagentRecord(
             agent_id=agent_id,
             label=display_label,
@@ -512,7 +523,8 @@ class SubagentManager:
             cwd=str(resolved_cwd),
             log_path=str(log_file.relative_to(parent_dir)),
             events_path=str(events_file.relative_to(parent_dir)),
-            started_at=time.time(),
+            started_at=now,
+            turn_started_at=now,
             running=True,
             watching=True,
             turns=1,
@@ -627,90 +639,115 @@ class SubagentManager:
         outcome = TurnOutcome.FAILED.value
         error: str | None = None
         token_usage: dict[str, int] = {}
+        exit_code = 1
+        body: str | None = None
+        source = f"agent:{record.agent_id}" + (f" {record.label}" if record.label else "")
+        should_close = False
+        agent_to_close: Any = None
+        log_to_close: _SubagentEventLog | None = None
 
         try:
-            assert child is not None and cancellation is not None
-            if record.turns > 1:
-                child.round_id += 1
-            child._last_error = None
-            child._last_turn_outcome = TurnOutcome.COMPLETED
-            child._last_interrupted = False
+            try:
+                assert child is not None and cancellation is not None
+                if record.turns > 1:
+                    child.round_id += 1
+                child._last_error = None
+                child._last_turn_outcome = TurnOutcome.COMPLETED
+                child._last_interrupted = False
 
-            with cancellation.operation("subagent"):
-                if record.stop_requested:
-                    outcome = TurnOutcome.USER_INTERRUPTED.value
-                    error = "Subagent stopped."
-                else:
-                    response = child.execute(
-                        prompt,
-                        manage_operation=False,
-                        notify_timeout=self._effective_notify_timeout(),
-                        allow_shell_shortcut=False,
-                    )
-                    outcome = child._last_turn_outcome.value
-                    error = child._last_error
+                with cancellation.operation("subagent"):
                     if record.stop_requested:
                         outcome = TurnOutcome.USER_INTERRUPTED.value
-                        error = error or "Subagent stopped."
-            token_usage = dict(child.token_totals)
-        except Exception as exc:
-            outcome = TurnOutcome.FAILED.value
-            error = f"{type(exc).__name__}: {exc}"
-            if child is not None:
-                token_usage = dict(getattr(child, "token_totals", {}) or {})
+                        error = "Subagent stopped."
+                    else:
+                        response = child.execute(
+                            prompt,
+                            manage_operation=False,
+                            notify_timeout=self._effective_notify_timeout(),
+                            allow_shell_shortcut=False,
+                        )
+                        outcome = child._last_turn_outcome.value
+                        error = child._last_error
+                        if record.stop_requested:
+                            outcome = TurnOutcome.USER_INTERRUPTED.value
+                            error = error or "Subagent stopped."
+                token_usage = dict(child.token_totals)
+            except Exception as exc:
+                outcome = TurnOutcome.FAILED.value
+                error = f"{type(exc).__name__}: {exc}"
+                if child is not None:
+                    token_usage = dict(getattr(child, "token_totals", {}) or {})
 
-        success = outcome == TurnOutcome.COMPLETED.value
-        exit_code = 0 if success else (130 if outcome == TurnOutcome.USER_INTERRUPTED.value else 1)
+            success = outcome == TurnOutcome.COMPLETED.value
+            exit_code = 0 if success else (130 if outcome == TurnOutcome.USER_INTERRUPTED.value else 1)
 
-        if record.events is not None:
-            event_payload: dict[str, Any] = {
-                "success": success,
-                "outcome": outcome,
-                "error": error[:4000] if isinstance(error, str) else error,
-                "token_usage": token_usage,
-            }
-            record.events.publish("subagent_result", **event_payload)
-
-        if child is not None:
-            try:
-                child.presence.close()
-            except Exception:
-                pass
-
-        # Prepare the reply (including file I/O) while this turn still owns
-        # the running record. Resume cannot advance its turn number or label.
-        body = self._completion_message(record, outcome, response, error, token_usage)
-        source = f"agent:{record.agent_id}" + (f" {record.label}" if record.label else "")
-        with record.notify_lock:
-            with self._lock:
-                record.running = False
-                record.ended_at = time.time()
-                record.exit_code = exit_code
-                record.outcome = outcome
-                record.last_response = response
-                record.last_error = error
-                record.token_usage = token_usage
-
-            sink = self._parent.tool_executor.inbox_sink
-            if sink is not None and not record.stop_requested:
+            if record.events is not None:
+                event_payload: dict[str, Any] = {
+                    "success": success,
+                    "outcome": outcome,
+                    "error": error[:4000] if isinstance(error, str) else error,
+                    "token_usage": token_usage,
+                }
                 try:
-                    sink(body, source)
+                    record.events.publish("subagent_result", **event_payload)
                 except Exception:
                     pass
 
-            with self._lock:
-                record.watching = False
-                should_close = record.stop_requested
-                agent_to_close = record.agent if should_close else None
-                log_to_close = record.event_log if should_close else None
-                if should_close:
-                    record.agent = None
-                    record.event_log = None
+            if child is not None:
+                try:
+                    child.presence.close()
+                except Exception:
+                    pass
 
-        if should_close:
-            self._close_handles(agent_to_close, log_to_close)
+            # Prepare the reply (including file I/O) while this turn still owns
+            # the running record. Resume cannot advance its turn number or label.
+            try:
+                body = self._completion_message(record, outcome, response, error, token_usage)
+            except Exception as exc:
+                body = _result_text(
+                    f"Subagent {record.agent_id} ({record.persona}) {outcome} (turn {record.turns}).",
+                    error or f"{type(exc).__name__}: {exc}",
+                    None,
+                )
+        finally:
+            now = time.time()
+            with record.notify_lock:
+                with self._lock:
+                    turn_start = (
+                        record.turn_started_at
+                        if record.turn_started_at is not None
+                        else record.started_at
+                    )
+                    if record.running:
+                        record.active_seconds += max(0.0, now - turn_start)
+                    record.running = False
+                    record.ended_at = now
+                    record.exit_code = exit_code
+                    record.outcome = outcome
+                    record.last_response = response
+                    record.last_error = error
+                    record.token_usage = token_usage
 
-        self._emit_status(force=True)
+                sink = self._parent.tool_executor.inbox_sink
+                if sink is not None and body is not None and not record.stop_requested:
+                    try:
+                        sink(body, source)
+                    except Exception:
+                        pass
+
+                with self._lock:
+                    record.watching = False
+                    should_close = record.stop_requested
+                    agent_to_close = record.agent if should_close else None
+                    log_to_close = record.event_log if should_close else None
+                    if should_close:
+                        record.agent = None
+                        record.event_log = None
+
+            if should_close:
+                self._close_handles(agent_to_close, log_to_close)
+
+            self._emit_status(force=True)
 
     def _save_response_file(self, record: _SubagentRecord, response: str) -> str | None:
         """Persist an oversized subagent reply to its own clean file."""
@@ -777,14 +814,7 @@ class SubagentManager:
             record.cancellation.cancel()
         child = record.agent
         if child is not None:
-            try:
-                child.cancel_batch_completions()
-            except Exception:
-                pass
-            try:
-                child.tool_executor.shutdown_processes()
-            except Exception:
-                pass
+            self._cancel_child_work(child)
 
         thread = record.thread
         if thread is not None and thread is not threading.current_thread() and thread.is_alive():
@@ -825,14 +855,7 @@ class SubagentManager:
             if record.cancellation is not None:
                 record.cancellation.cancel()
             if record.agent is not None:
-                try:
-                    record.agent.cancel_batch_completions()
-                except Exception:
-                    pass
-                try:
-                    record.agent.tool_executor.shutdown_processes()
-                except Exception:
-                    pass
+                self._cancel_child_work(record.agent)
         for record in records:
             thread = record.thread
             if thread is not None and thread is not threading.current_thread() and thread.is_alive():
@@ -844,8 +867,15 @@ class SubagentManager:
                 record.agent = None
                 record.event_log = None
                 if record.running:
+                    now = time.time()
+                    turn_start = (
+                        record.turn_started_at
+                        if record.turn_started_at is not None
+                        else record.started_at
+                    )
+                    record.active_seconds += max(0.0, now - turn_start)
                     record.running = False
-                    record.ended_at = record.ended_at or time.time()
+                    record.ended_at = record.ended_at or now
                     record.exit_code = 130
                     record.outcome = TurnOutcome.USER_INTERRUPTED.value
             self._close_handles(agent, log)
@@ -853,6 +883,21 @@ class SubagentManager:
             with self._lock:
                 self._records.clear()
         self._emit_status(force=True)
+
+    @staticmethod
+    def _cancel_child_work(child: Any) -> None:
+        """Interrupt active provider, compaction, batch, and subprocess work."""
+        for fn in (
+            getattr(getattr(child, "provider", None), "cancel", None),
+            getattr(child, "_cancel_compaction_provider", None),
+            getattr(child, "cancel_batch_completions", None),
+            getattr(getattr(child, "tool_executor", None), "shutdown_processes", None),
+        ):
+            if callable(fn):
+                try:
+                    fn()
+                except Exception:
+                    pass
 
     @staticmethod
     def _close_handles(agent: Any, event_log: _SubagentEventLog | None) -> None:

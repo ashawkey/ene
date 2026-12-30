@@ -75,5 +75,26 @@ describe('subagent event feed', () => {
     ])
     expect(feed.offset).toBe(80)
     expect(feed.result).toEqual({ success: true, outcome: 'completed', error: null, tokens: 1200 })
+
+    // Continuing the subagent appends a new turn and clears the prior result until it finishes.
+    feed = addEvents(feed, {
+      start: 80, end: 110, size: 110, status: 'running',
+      events: [{ seq: 4, type: 'user_message', data: { text: 'follow up', source: 'task' } }],
+    })
+    expect(feed.result).toBeNull()
+    expect(feed.view.items.map((item) => [item.kind, 'text' in item ? item.text : ''])).toEqual([
+      ['user', 'find the bug'],
+      ['assistant', 'found it'],
+      ['user', 'follow up'],
+    ])
+
+    feed = addEvents(feed, {
+      start: 110, end: 150, size: 150, status: 'exited',
+      events: [
+        { seq: 5, type: 'assistant_message', data: { text: 'fixed it' } },
+        { seq: 6, type: 'subagent_result', data: { success: true, outcome: 'completed', token_usage: { total: 2400 } } },
+      ],
+    })
+    expect(feed.result).toEqual({ success: true, outcome: 'completed', error: null, tokens: 2400 })
   })
 })

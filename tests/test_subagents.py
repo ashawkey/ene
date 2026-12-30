@@ -644,3 +644,127 @@ def test_subagent_event_log_replaces_oversized_events(tmp_path):
     assert records[0]["data"]["text"] == "(debug event too large to display)"
     assert records[1]["type"] == "assistant_message"
     assert seen[-1] == "done"
+
+
+def test_subagent_elapsed_excludes_idle_time_between_turns(monkeypatch, tmp_path):
+    now = {"t": 1000.0}
+    monkeypatch.setattr("ene.backend.subagents.time.time", lambda: now["t"])
+
+    def make_provider(_name, _settings):
+        turn = {"n": 0}
+
+        def complete(_request):
+            turn["n"] += 1
+            now["t"] += 12.0 if turn["n"] == 1 else 8.0
+            return CompletionResult(Message.assistant(f"reply {turn['n']}"), None, "stop")
+
+        return _FakeProvider(complete)
+
+    parent = _make_agent(monkeypatch, tmp_path, make_provider)
+    try:
+        r1 = parent.tool_executor.execute("subagent", {"prompt": "turn one"})
+        assert r1["success"]
+        _wait_for_inbox(parent)
+        info1 = parent.subagents.record_info("a1")
+        assert info1 is not None
+        assert info1["status"] == "exited"
+        assert info1["elapsed_seconds"] == 12.0
+
+        # Simulate a 5-hour idle gap before continuing the same subagent.
+        now["t"] += 5 * 3600.0
+
+        r2 = parent.tool_executor.execute(
+            "subagent", {"agent_id": "a1", "prompt": "turn two"}
+        )
+        assert r2["success"]
+        _wait_for_inbox(parent)
+        info2 = parent.subagents.record_info("a1")
+        assert info2 is not None
+        assert info2["status"] == "exited"
+        assert info2["elapsed_seconds"] == 20.0
+    finally:
+        parent.close()
+
+
+def test_subagent_retires_running_flag_even_if_completion_message_fails(monkeypatch, tmp_path):
+    parent = _make_agent(
+        monkeypatch,
+        tmp_path,
+        lambda _n, _s: _FakeProvider(
+            lambda _r: CompletionResult(Message.assistant("done"), None, "stop")
+        ),
+    )
+
+    def broken_completion(*_args, **_kwargs):
+        raise RuntimeError("boom during completion")
+
+    monkeypatch.setattr(parent.subagents, "_completion_message", broken_completion)
+    try:
+        launched = parent.tool_executor.execute("subagent", {"prompt": "task"})
+        assert launched["success"]
+        ev = _wait_for_inbox(parent)[0]
+        assert "Subagent a1" in ev.text
+        info = parent.subagents.record_info("a1")
+        assert info is not None
+        assert info["status"] == "exited"
+        assert info["watching"] is False
+    finally:
+        parent.close()
+
+
+def test_stop_subagent_interrupts_blocked_parallel_readonly_tools(monkeypatch, tmp_path):
+    tool_entered = threading.Event()
+    release_tool = threading.Event()
+    provider_calls = {"n": 0}
+
+    def make_provider(_name, _settings):
+        def complete(_request):
+            provider_calls["n"] += 1
+            if provider_calls["n"] == 1:
+                return CompletionResult(
+                    message=Message.assistant(
+                        "",
+                        tool_calls=[
+                            ToolCall(id="c1", name="read_file", arguments='{"file": "a.txt"}'),
+                            ToolCall(id="c2", name="read_file", arguments='{"file": "b.txt"}'),
+                        ],
+                    ),
+                    usage=None,
+                    finish_reason="tool_calls",
+                )
+            return CompletionResult(Message.assistant("unexpected"), None, "stop")
+
+        return _FakeProvider(complete)
+
+    parent = _make_agent(monkeypatch, tmp_path, make_provider)
+    original_create = parent.subagents._create_record
+
+    def create_with_blocking_read(*args, **kwargs):
+        record, err = original_create(*args, **kwargs)
+        if record is not None and record.agent is not None:
+            child = record.agent
+
+            def slow_read(file, **_kw):
+                tool_entered.set()
+                release_tool.wait(timeout=10.0)
+                return {"result": file, "success": True}
+
+            monkeypatch.setattr(child.tool_executor, "_read_file", slow_read)
+        return record, err
+
+    monkeypatch.setattr(parent.subagents, "_create_record", create_with_blocking_read)
+    try:
+        launched = parent.tool_executor.execute("subagent", {"prompt": "read two files"})
+        assert launched["success"]
+        assert tool_entered.wait(timeout=3.0)
+
+        t0 = time.monotonic()
+        stopped = parent.tool_executor.execute("stop_subagent", {"agent_id": "a1"})
+        elapsed = time.monotonic() - t0
+        assert stopped["success"] is True
+        assert stopped["status"] == "exited"
+        assert stopped["closed"] is True
+        assert elapsed < 3.0
+    finally:
+        release_tool.set()
+        parent.close()

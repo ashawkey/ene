@@ -244,15 +244,15 @@ function ChatView({
           onOpenFile={onOpenFile}
         />
       )}
-      {result ? (
+      {running ? (
+        <div className="proc-result live"><Spinner size={13} /><span className="muted">Working…</span></div>
+      ) : result ? (
         <div className={`proc-result ${result.success ? 'ok' : 'fail'}`}>
           {result.success ? <CircleCheck size={14} /> : <CircleX size={14} />}
           <span>{result.success ? 'Completed' : result.outcome.replace(/_/g, ' ') || 'Failed'}</span>
           {result.tokens ? <span className="muted">· {compactNumber(result.tokens)} tokens</span> : null}
           {!result.success && result.error ? <span className="clamp muted">· {result.error}</span> : null}
         </div>
-      ) : running ? (
-        <div className="proc-result live"><Spinner size={13} /><span className="muted">Working…</span></div>
       ) : null}
     </>
   )

@@ -1680,6 +1680,9 @@ class LLMAgent(
                             pending_map[future] = index
 
                         while pending_map:
+                            if self.cancellation is not None and self.cancellation.cancelled:
+                                interrupted = True
+                                break
                             done_futures, _ = wait_futures(
                                 pending_map.keys(),
                                 timeout=0.1,

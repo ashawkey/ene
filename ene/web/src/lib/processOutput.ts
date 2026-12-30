@@ -101,6 +101,9 @@ export function addEvents(feed: EventFeed, out: ProcessOutput): EventFeed {
       }
       continue
     }
+    if (event.type === 'user_message' || event.type === 'operation_start') {
+      result = null
+    }
     view = reduce(view, event as ServerEvent)[0]
   }
   return { view, offset: out.end, result }

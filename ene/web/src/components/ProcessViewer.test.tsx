@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
-import { stopProcess } from '../lib/api'
+import { readProcessOutput, stopProcess } from '../lib/api'
 import type { ProcessActivity } from '../lib/protocol'
 import { logSegments, ProcessCommand, ProcessViewer } from './ProcessViewer'
 
@@ -58,5 +58,28 @@ describe('ProcessViewer', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('shows Working instead of a stale Completed footer while a resumed subagent is running', async () => {
+    vi.mocked(readProcessOutput).mockResolvedValueOnce({
+      start: 0,
+      end: 100,
+      size: 100,
+      status: 'running',
+      events: [
+        { seq: 1, type: 'user_message', data: { text: 'turn 1', source: 'task' } },
+        { seq: 2, type: 'assistant_message', data: { text: 'reply 1' } },
+        { seq: 3, type: 'subagent_result', data: { success: true, outcome: 'completed', token_usage: { total: 500 } } },
+      ],
+    })
+    const process = {
+      process_id: 'a1', label: 'audit', command: 'subagent (explorer)', elapsed_seconds: 15, last_line: '',
+      watching: true, status: 'running', exit_code: null, log_bytes: 0, events_bytes: 100, kind: 'agent',
+    } as ProcessActivity
+    render(
+      <ProcessViewer sessionId="s1" process={process} receivedAt={Date.now()} connected onClose={() => {}} onOpenFile={() => {}} />,
+    )
+    expect(await screen.findByText('Working…')).toBeTruthy()
+    expect(screen.queryByText('Completed')).toBeNull()
   })
 })
