@@ -28,7 +28,7 @@ function shortcut(event: KeyboardEvent, editKeys: boolean) {
   if (event.isComposing || event.altKey || event.ctrlKey === event.metaKey) return null
   const key = event.key.toLowerCase()
   if ((event.metaKey && !event.shiftKey) || (event.ctrlKey && event.shiftKey)) {
-    if (key === 'c') return 'copy'
+    if (key === 'c' || event.code === 'KeyC') return 'copy'
     if (key === 'v') return 'paste'
   }
   if (!editKeys) return null
@@ -47,7 +47,13 @@ function shortcut(event: KeyboardEvent, editKeys: boolean) {
   }
 }
 
-type SelectionSession = { editKeys: boolean; selection: string | typeof LARGE | typeof PENDING }
+type SelectionSession = {
+  editKeys: boolean
+  appMenu: boolean
+  copyKey: boolean
+  native: boolean
+  selection: string | typeof LARGE | typeof PENDING
+}
 
 /** OSC 777 selection reports cache text only. Clipboard access requires a user gesture. */
 export function attachTerminalSelection(
@@ -61,15 +67,32 @@ export function attachTerminalSelection(
   // Hidden terminals stay connected: track live selections, but don't allow actions.
   const current = () => session && live() && visible() && term.buffer.active.type === 'alternate' ? session : null
 
-  const release = () => {
+  // An OSC 52 response is broadcast to every viewer. Only accept it in
+  // the focused terminal after a local gesture, once, and never on replay.
+  let copyUntil = 0
+  let menuOpened = false
+  function cancelCopy() {
+    copyUntil = 0
+    window.removeEventListener('blur', cancelCopy)
+    term.textarea?.removeEventListener('blur', cancelCopy)
+  }
+  function allowCopy() {
+    copyUntil = performance.now() + 1500
+    window.addEventListener('blur', cancelCopy)
+    term.textarea?.addEventListener('blur', cancelCopy)
+  }
+  const release = (event?: Event) => {
+    if (event?.type === 'mouseup' && (event as globalThis.MouseEvent).button !== 0) return
     pressed = false
     document.removeEventListener('mouseup', release, true)
     window.removeEventListener('blur', release)
   }
   // Replacing the session also cancels outstanding menu reads across a restart or tab switch.
   function reset() {
+    cancelCopy()
     if (session) closeMenu()
     release()
+    menuOpened = false
     session = null
   }
   const buffer = term.buffer.onBufferChange(reset)
@@ -78,7 +101,10 @@ export function attachTerminalSelection(
     if (payload === 'selection;begin' || payload === 'selection;begin;edit-keys') {
       reset()
       if (term.buffer.active.type === 'alternate') {
-        session = { editKeys: payload === 'selection;begin;edit-keys', selection: '' }
+        session = {
+          editKeys: payload === 'selection;begin;edit-keys', selection: '',
+          appMenu: false, copyKey: false, native: false,
+        }
       }
       return true
     }
@@ -86,7 +112,16 @@ export function attachTerminalSelection(
       reset()
       return true
     }
-    if (!session || !live() || pressed) return false
+    if (!session) return false
+    if (payload === 'selection;app-menu') {
+      session.appMenu = true
+      return true
+    }
+    if (payload === 'selection;copy-key') {
+      session.copyKey = true
+      return true
+    }
+    if (!live() || pressed) return false
     if (payload === 'selection;clear') session.selection = ''
     else if (payload === 'selection;large') session.selection = LARGE
     else if (payload.startsWith('selection;set;')) {
@@ -95,18 +130,32 @@ export function attachTerminalSelection(
     return true
   })
 
-  async function copy(active: SelectionSession) {
+  async function write(active: SelectionSession, text: string) {
+    const copied = await copyText(text)
+    // The plain HTTP fallback briefly focuses a temporary textarea.
+    if (active !== current()) return
+    if (document.activeElement === document.body) term.focus()
+    if (copied) toast('Copied selection.', 'success')
+    else toast('Could not copy selection.')
+  }
+
+  function copy(active: SelectionSession) {
     if (active !== current()) return
     // A forced terminal selection (e.g. Shift+drag) never reaches the application.
-    const selection = term.getSelection() || active.selection
+    const native = active.native && term.getSelection()
+    // The application processes this fixed CSI-u Ctrl+Shift+C after all
+    // preceding mouse and keyboard events. Never guess from an old snapshot.
+    if (!native && !pressed && active.copyKey) {
+      term.focus()
+      allowCopy()
+      term.input('\x1b[99;6u')
+      return
+    }
+    const selection = native || active.selection
     if (selection === PENDING) return toast('Selection is syncing. Try copying again when ready.', 'info')
     if (selection === LARGE) return toast('Selection exceeds 1 MiB. Select less text to copy.')
     if (!selection) return toast('No selection to copy.', 'info')
-    const copied = await copyText(selection)
-    // The plain HTTP fallback briefly focuses a temporary textarea.
-    if (active === current()) term.focus()
-    if (copied) toast('Copied selection.', 'success')
-    else toast('Could not copy selection.')
+    void write(active, selection)
   }
 
   async function paste(active: SelectionSession) {
@@ -140,7 +189,20 @@ export function attachTerminalSelection(
 
   return {
     reset,
+    // An application's own Copy item can use OSC 52. Give it the same
+    // HTTP fallback and visible success/failure as keyboard copy.
+    copyRequest(text: string) {
+      if (!session?.appMenu && !session?.copyKey) return false
+      const active = current()
+      if (active && document.activeElement === term.textarea && performance.now() < copyUntil) {
+        cancelCopy()
+        void write(active, text)
+      }
+      return true
+    },
     hide() {
+      cancelCopy()
+      menuOpened = false
       if (!session) return
       closeMenu()
       session = { ...session, selection: pressed ? '' : session.selection }
@@ -149,14 +211,23 @@ export function attachTerminalSelection(
     mouseDown(event: MouseEvent) {
       const active = current()
       if (!active) return
+      cancelCopy()
       if (event.button === 2) {
+        if (active.appMenu) {
+          menuOpened = true
+          return // xterm forwards the normal mouse report
+        }
         // Don't send an SGR right click to the application underneath the menu.
         event.preventDefault()
         event.stopPropagation()
       } else if (event.button === 0) {
         // Match xterm's native selection override. Even a stationary click
         // can select a new word/line; require a fresh report on release.
-        if (isApple() ? event.altKey && term.options.macOptionClickForcesSelection : event.shiftKey) return
+        active.native = isApple() ? event.altKey && !!term.options.macOptionClickForcesSelection : event.shiftKey
+        if (active.native) return
+        if (menuOpened) allowCopy()
+        menuOpened = false
+        term.clearSelection()
         pressed = true
         active.selection = PENDING
         document.addEventListener('mouseup', release, true)
@@ -167,6 +238,11 @@ export function attachTerminalSelection(
       const active = current()
       if (!active) return
       term.focus()
+      if (active.appMenu) {
+        event.preventDefault()
+        event.stopPropagation()
+        return
+      }
       const items: MenuEntry[] = [
         { label: 'Copy', icon: Copy, onSelect: () => void copy(active) },
         { label: 'Paste', icon: ClipboardPaste, onSelect: () => void paste(active) },
@@ -178,6 +254,13 @@ export function attachTerminalSelection(
       const active = current()
       if (!active) return false
       const action = shortcut(event, active.editKeys)
+      if (event.type === 'keydown' && !['Control', 'Shift', 'Meta'].includes(event.key)) {
+        cancelCopy()
+        // Apps may bind their own control keys or confirm a command/menu
+        // with Enter. Don't map those keys here or assume any app's bindings.
+        if ((active.copyKey || active.appMenu) && !action && (event.key === 'Enter' || event.ctrlKey)) allowCopy()
+        if (!['ArrowDown', 'ArrowUp'].includes(event.key)) menuOpened = active.appMenu && event.key === 'Enter'
+      }
       if (!action) {
         if (active.editKeys && event.type === 'keydown' && (
           (event.key.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey)
@@ -195,7 +278,7 @@ export function attachTerminalSelection(
       if (event.type === 'keydown') {
         // A second interrupt can confirm discarding edits. Require a new press.
         if (event.repeat && (action === '\x03' || action === '\x11')) return true
-        if (action === 'copy') void copy(active)
+        if (action === 'copy') copy(active)
         else input(active, action)
       }
       return true

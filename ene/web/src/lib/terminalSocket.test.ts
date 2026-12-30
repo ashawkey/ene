@@ -124,6 +124,17 @@ describe('terminal socket', () => {
     expect(events.replayed).toBe(1)
   })
 
+  it.each([['\x1b]52;c;YQ==\x07', ''], ['\x1b]777;selection;set;YQ==\x07', ''], ['\x1b[2J', '\x1b[2J']])('handles a split right after ESC in %j', (sequence, expected) => {
+    const { events, ws } = connect()
+    ws().open()
+    const write = (s: string) => ws().onmessage?.({ data: Uint8Array.from(s, c => c.charCodeAt(0)).buffer })
+    write('before\x1b')
+    ws().onmessage?.({ data: JSON.stringify({ type: 'replayed' }) })
+    write(sequence[1])
+    write(sequence.slice(2) + 'after')
+    expect(events.data.map(data => new TextDecoder().decode(data)).join('')).toBe(`before${expected}after`)
+  })
+
   it('reports which program owns the terminal', () => {
     const { events, ws } = connect()
     ws().open()
@@ -203,6 +214,7 @@ describe('OSC 52 clipboard', () => {
   it('decodes text to copy, including UTF-8', () => {
     expect(osc52Text(`c;${encode('hello')}`)).toBe('hello')
     expect(osc52Text(`;${encode('终端 ✓')}`)).toBe('终端 ✓')
+    expect(osc52Text(`c;${encode('\ufeff猫\t\n')}`)).toBe('\ufeff猫\t\n')
   })
 
   it('never answers reads and ignores empty or malformed data', () => {

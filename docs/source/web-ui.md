@@ -264,15 +264,15 @@ The **Terminal** panel runs your login shell (`$SHELL -l`) on a pseudo-terminal,
 
 ### Application selection
 
-In a participating full-screen application, right-click for **Copy** or **Paste**. Other applications keep the ordinary terminal shortcuts and menu.
+Participating full-screen applications can provide their own right-click menu. Otherwise Ene offers **Copy** and **Paste**. Other applications keep the ordinary terminal shortcuts and menu.
 
-- **Copy:** Cmd+C or Ctrl+Shift+C. Release the mouse first; if the selection is still syncing, try again. A native terminal selection (Shift+drag on Windows/Linux) takes precedence.
+- **Copy:** Cmd+C or Ctrl+Shift+C after releasing the mouse. Applications that handle the copy key receive it in order after the mouse release, even on a slow connection. If prompted, copy again. An explicit terminal selection (Shift+drag on Windows/Linux) takes precedence.
 - **Paste:** Cmd+V or Ctrl+Shift+V uses native paste, even over plain HTTP. Only the **Paste** menu item requests clipboard read access. If blocked, use the shortcut. Both paths respect bracketed paste.
 - **Privacy:** selection reports never access the clipboard. They travel in shared PTY output, visible to all attached viewers. Each browser caches live selections per terminal tab; only a user gesture copies or pastes.
 
 #### Private selection protocol
 
-Browser shells advertise `TERM_SELECTION=1`. This is an optional, private protocol, not a terminal standard. SSH does not normally forward this variable; remote applications may need it set explicitly.
+This is an optional, private protocol, not a terminal standard. Browser shells advertise `TERM_SELECTION=1` for applications that send selection snapshots. SSH does not normally forward this variable. Applications can announce capabilities including `copy-key` without it and send text only on explicit copy; no environment forwarding or terminal probe is needed.
 
 After entering the alternate screen, send `ESC ] 777;selection;<message> BEL` without spaces (`ESC` = `0x1b`, `BEL` = `0x07`).
 
@@ -280,12 +280,16 @@ After entering the alternate screen, send `ESC ] 777;selection;<message> BEL` wi
 | --- | --- |
 | `begin` | Enable only the clipboard gestures above. No editing shortcuts or **Select All**. |
 | `begin;edit-keys` | Explicitly opt into the fixed editing profile below as well. |
+| `app-menu` | Forward right-click via the application's mouse tracking. Suppress both the browser and terminal menus. |
+| `copy-key` | Receive Cmd+C and Ctrl+Shift+C as CSI-u Ctrl+Shift+C (`ESC [ 99;6u`). Respond with the current selection via OSC 52. |
 | `set;<base64>` | Cache the selection as base64-encoded UTF-8, up to 1 MiB decoded. |
 | `clear` | Forget the selection. |
 | `large` | Replace the selection with a too-large hint for the next copy attempt. |
 | `end` | Disable the profile and discard the selection. Leaving the alternate screen also resets it. |
 
-Report changes and send `set`, `clear`, or `large` after every application-handled left-button release, including single clicks. Reconnect replay can restore a profile, never selected text. If `begin` has scrolled out of replay, announce it again.
+`app-menu` and `copy-key` are independent. Send them after each `begin`, which resets both. When enabled, Ene accepts one OSC 52 write in the focused terminal within 1.5 seconds of a local shortcut or menu action. New input, focus loss, switching tabs or ending the session cancels a pending copy. OSC 52 has no sender ID: avoid simultaneous clipboard operations in shared terminals.
+
+If sending snapshots, report changes and send `set`, `clear`, or `large` after every application-handled left-button release, including single clicks. Reconnect replay can restore a profile, never selected text. If `begin` has scrolled out of replay, announce it again.
 
 **`edit-keys` only:** the menu adds **Select All** (Ctrl+A). Refresh a retained selection after text input, navigation, Escape, or an editing command, even if a menu consumed the key. The application cannot supply commands or key mappings.
 

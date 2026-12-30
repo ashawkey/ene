@@ -52,6 +52,7 @@ vi.mock('@xterm/xterm', () => ({
     paste = vi.fn()
     private selection = ''
     getSelection() { return this.selection }
+    clearSelection() { this.selection = '' }
     private resized: Array<[number, number]> = []
     parser = {
       registerOscHandler: (id: number, handler: (payload: string) => boolean) => {
@@ -278,6 +279,8 @@ describe('terminal application selection', () => {
     api.listTerminals.mockResolvedValue({ supported: true, terminals: [info('1'), info('2')] })
     render(<TerminalPanel sessionId="s1" connected />)
     await screen.findByRole('tab', { name: 'Terminal 2' })
+    // The tab renders before TerminalView's effect installs the socket and keyboard handler.
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2))
     const term = xterm.instances[1]
     const ws = FakeSocket.all[1]
     act(() => {
@@ -294,6 +297,77 @@ describe('terminal application selection', () => {
     send.mockClear()
     return { term, ws, send, toast, writeText, readText, osc, key, menu, click }
   }
+
+  it('delegates only explicitly requested menus to application mouse tracking', async () => {
+    const { term, osc, menu, writeText, readText } = await setup()
+    term.buffer('alternate')
+    osc('app-menu')
+    expect(menu()).toBe(true)
+    osc('begin')
+    osc('app-menu')
+    expect(fireEvent.mouseDown(term.textarea, { button: 2 })).toBe(true)
+    expect(menu()).toBe(false)
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(term.textarea).toHaveFocus()
+    term.osc(`c;${btoa('no local click')}`)
+    expect(writeText).not.toHaveBeenCalled()
+    fireEvent.mouseDown(term.textarea, { button: 0 })
+    fireEvent.mouseUp(document.body)
+    term.osc(`c;${btoa('original')}`)
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('original')
+    expect(readText).not.toHaveBeenCalled()
+    osc('begin')
+    menu()
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+    osc('end')
+    expect(menu()).toBe(true)
+  })
+
+  it.each([cmd, ctrlShift])('orders copy after selection changes, not stale snapshots (%j)', async (modifiers) => {
+    const { term, osc, key, writeText, send } = await setup()
+    term.buffer('alternate')
+    osc('begin;edit-keys')
+    osc('copy-key')
+    osc('set;YQ==')
+    fireEvent.mouseDown(term.textarea, { button: 0 })
+    fireEvent.mouseUp(document.body)
+    term.emit('\x1b[<0;10;4m')
+    key('a', cmd)
+    term.select('stale rendered text')
+    expect(key('c', modifiers)).toEqual({ xterm: false, prevented: true })
+    expect(send.mock.calls.map(args => new TextDecoder().decode(args.at(0))))
+      .toEqual(['\x1b[<0;10;4m', '\x01', '\x1b[99;6u'])
+    osc('set;Yg==')
+    osc('set;Yw==')
+    expect(writeText).not.toHaveBeenCalled()
+    term.osc('c;Yw==')
+    term.osc('c;ZA==')
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('c')
+  })
+
+  it.each(['edit', 'drag', 'blur', 'timeout', 'end', 'switch'])('cancels an early copy on %s', async (cause) => {
+    const { term, osc, key, writeText } = await setup()
+    vi.useFakeTimers()
+    term.buffer('alternate')
+    osc('begin;edit-keys')
+    osc('copy-key')
+    fireEvent.mouseDown(term.textarea, { button: 0 })
+    fireEvent.mouseUp(document.body)
+    term.emit('\x1b[<0;10;4m')
+    key('c')
+    if (cause === 'edit') key('ArrowRight', {})
+    if (cause === 'drag') {
+      fireEvent.mouseDown(term.textarea, { button: 0 })
+      fireEvent.mouseUp(document.body)
+    }
+    if (cause === 'blur') fireEvent.blur(window)
+    if (cause === 'timeout') vi.advanceTimersByTime(2000)
+    if (cause === 'end') osc('end')
+    if (cause === 'switch') fireEvent.click(screen.getByRole('tab', { name: 'Terminal 1' }))
+    osc('set;Yg==')
+    if (cause !== 'end') term.osc('c;Yg==')
+    expect(writeText).not.toHaveBeenCalled()
+  })
 
   it('leaves unrelated applications and invalid profiles alone', async () => {
     const { term, osc, key, menu, send, readText, writeText } = await setup()

@@ -974,6 +974,7 @@ button.step-head:hover { background: var(--hover); }
 /* ---------- dock / composer ---------- */
 
 .dock { position: relative; z-index: 18; padding: 0 12px 2px; }
+.dock > .loading-hint { width: min(calc(var(--conv-width) - 48px), 100%); margin: 0 auto; padding: 0 6px 6px; }
 .composer-dock { width: min(calc(var(--conv-width) - 48px), 100%); margin: 0 auto; }
 .status-strip { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; padding: 0 6px 6px; font-size: 12px; }
 .status-live { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--text-2); font-variant-numeric: tabular-nums; }

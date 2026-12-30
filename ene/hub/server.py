@@ -1227,7 +1227,7 @@ class Hub:
         record = next(
             (r for r in records if str(r.get("runtime_id", "")) == runtime_id), None
         )
-        if record is None:
+        if record is None or record.get("status", "ready") != "ready":
             record = next(
                 (
                     r for r in self.refresh_records()
@@ -1290,6 +1290,7 @@ class Hub:
             self.refresh_records()
             raise LiveError("Live session closed while attaching")
         self.refresh_records()
+        self._notify_control()
         session.touch()
         cwd = record.get("workspace", "")
         self._log(

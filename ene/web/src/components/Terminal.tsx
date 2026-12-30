@@ -320,7 +320,9 @@ function TerminalView({
     // are swallowed unanswered. Browsers may refuse writes without focus.
     const clipboard = term.parser.registerOscHandler(52, (payload) => {
       const text = osc52Text(payload)
-      if (text !== null && !replaying) navigator.clipboard?.writeText(text).catch(() => {})
+      if (text !== null && !replaying && !selection.copyRequest(text)) {
+        navigator.clipboard?.writeText(text).catch(() => {})
+      }
       return true
     })
     const stopTheme = watchTheme(() => {

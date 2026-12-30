@@ -83,17 +83,27 @@ export class TerminalSocket {
     // its continuation rather than letting xterm dispatch it as a live copy.
     let replay = true
     let discardTail = false
+    let trailingEscape = false
     ws.onmessage = (event) => {
       if (this.ws !== ws) return
       if (event.data instanceof ArrayBuffer) {
         let data = new Uint8Array(event.data)
         if (replay) {
+          // A snapshot can cut between ESC and ]. Do not hand xterm an
+          // incomplete OSC introducer that would finish outside replay.
+          trailingEscape = data.at(-1) === 0x1b
+          if (trailingEscape) data = data.subarray(0, -1)
           const start = partialReport(data)
           if (start >= 0) {
             data = data.subarray(0, start)
-            discardTail = true
+            discardTail = !trailingEscape
           }
-        } else if (discardTail) {
+        } else if (trailingEscape && data.length) {
+          trailingEscape = false
+          if (data[0] === 0x5d) discardTail = true
+          else this.options.onData(new Uint8Array([0x1b]))
+        }
+        if (!replay && discardTail) {
           const end = data.findIndex(endsOsc)
           if (end < 0) return
           discardTail = false
@@ -212,7 +222,7 @@ export function osc52Text(data: string): string | null {
   if (payload === '?' || payload === '') return null
   try {
     const bytes = Uint8Array.from(atob(payload), (char) => char.charCodeAt(0))
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
   } catch {
     return null
   }

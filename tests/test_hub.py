@@ -2189,6 +2189,36 @@ def test_fork_endpoints_open_child_without_focus_broadcast(monkeypatch):
         child.close()
 
 
+def test_attach_refreshes_stale_starting_record(monkeypatch):
+    """A cached ``starting`` record from a mid-boot poll must not block attach."""
+    parent, child = FakeWorker(), FakeWorker("child", "fork")
+    parent.worker.agent = SimpleNamespace(fork_reply=lambda at, name: "child")
+    hub = make_hub()
+    stale = {**child.record, "status": "starting", "port": 0}
+    hub._records = [parent.record, stale]
+    live_records = [parent.record, stale]
+    monkeypatch.setattr(hub, "refresh_records", lambda: list(live_records))
+    try:
+        with TestClient(hub.app) as client:
+            headers = {"x-csrf-token": login(client)}
+            hub.attach_session("runtime-1")
+            with pytest.raises(live.LiveError, match="still starting"):
+                hub.attach_session("child")
+            live_records[1] = child.record
+            response = client.post(
+                "/api/sessions/runtime-1/fork",
+                headers=headers,
+                json={"created_at": 1.5, "name": "fork"},
+            )
+            assert response.status_code == 200
+            assert response.json() == {"runtime_id": "child"}
+            assert child.attached_by == "web"
+    finally:
+        hub.stop()
+        parent.close()
+        child.close()
+
+
 def test_starting_fork_leaves_parent_controls_responsive():
     worker = FakeWorker()
     started, release = threading.Event(), threading.Event()
