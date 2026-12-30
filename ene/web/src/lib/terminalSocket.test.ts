@@ -108,6 +108,22 @@ describe('terminal socket', () => {
     expect(events.replayed).toBe(1)
   })
 
+  it.each(['\x1b]777;selection;set;', '\x1b]52;c;'])('drops a %s report split across replay and live data', (prefix) => {
+    const { events, ws } = connect()
+    ws().open()
+    const write = (text: string) => {
+      const data = Uint8Array.from(text, (c) => c.charCodeAt(0)).buffer
+      ws().onmessage?.({ data })
+    }
+    const live = `${prefix}Yg==\x07`
+    write(`before${prefix}Y`)
+    ws().onmessage?.({ data: JSON.stringify({ type: 'replayed' }) })
+    write('Q==')
+    write(`\x07after${live}`)
+    expect(events.data.map((data) => new TextDecoder().decode(data))).toEqual(['before', `after${live}`])
+    expect(events.replayed).toBe(1)
+  })
+
   it('reports which program owns the terminal', () => {
     const { events, ws } = connect()
     ws().open()

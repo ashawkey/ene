@@ -263,7 +263,7 @@ describe('terminal panel', () => {
   })
 })
 
-describe('np editor', () => {
+describe('terminal application selection', () => {
   const cmd = { metaKey: true }
   const ctrl = { ctrlKey: true }
   const ctrlShift = { ...ctrl, shiftKey: true }
@@ -284,7 +284,7 @@ describe('np editor', () => {
       ws.open()
       if (!replaying) ws.push({ type: 'replayed' })
     })
-    const osc = (payload: string) => term.osc(`np;${payload}`, 777)
+    const osc = (payload: string) => term.osc(`selection;${payload}`, 777)
     const key = (key: string, modifiers: KeyboardEventInit = cmd, type = 'keydown') => {
       const event = new KeyboardEvent(type, { key, ...modifiers, cancelable: true })
       return { xterm: term.key(event), prevented: event.defaultPrevented }
@@ -295,40 +295,99 @@ describe('np editor', () => {
     return { term, ws, send, toast, writeText, readText, osc, key, menu, click }
   }
 
-  it('requires a start on the alternate screen and forgets it on end, buffer leave, or exit', async () => {
+  it('leaves unrelated applications and invalid profiles alone', async () => {
+    const { term, osc, key, menu, send, readText, writeText } = await setup()
+    term.buffer('alternate')
+    term.osc('notify;begin;edit-keys', 777)
+    term.osc('selection;begin;edit-keys', 778)
+    for (const payload of ['begin;', 'begin;other', 'begin;edit-keys;extra', 'set;YQ==', 'paste']) {
+      osc(payload)
+      expect(key('c')).toEqual({ xterm: true, prevented: false })
+      expect(key('v')).toEqual({ xterm: true, prevented: false })
+      expect(key('s')).toEqual({ xterm: true, prevented: false })
+      expect(menu()).toBe(true)
+    }
+    expect(fireEvent.mouseDown(term.textarea, { button: 2 })).toBe(true)
+    expect(send).not.toHaveBeenCalled()
+    expect(readText).not.toHaveBeenCalled()
+    expect(writeText).not.toHaveBeenCalled()
+  })
+
+  it('requires begin on the alternate screen and forgets it on end, buffer leave, or exit', async () => {
     const { term, ws, osc, key, menu, writeText } = await setup()
     const ordinary = { xterm: true, prevented: false }
-    osc('start')
+    osc('begin')
     expect(key('c')).toEqual(ordinary)
     term.buffer('alternate')
-    osc('sel;YQ==')
+    osc('set;YQ==')
     expect(key('c')).toEqual(ordinary)
     expect(menu()).toBe(true)
-    osc('start')
+    osc('begin')
     expect(menu()).toBe(false)
+    expect(screen.getByRole('menu', { name: 'Terminal selection' })).toBeInTheDocument()
     osc('end')
     expect(screen.queryByRole('menu')).toBeNull()
     expect(key('s')).toEqual(ordinary)
-    osc('start')
+    osc('begin')
     term.buffer('normal')
     term.buffer('alternate')
     expect(key('c')).toEqual(ordinary)
-    osc('start')
+    osc('begin')
     act(() => ws.push({ type: 'exit', code: 0 }))
     expect(menu()).toBe(true)
     expect(key('c')).toEqual(ordinary)
     expect(writeText).not.toHaveBeenCalled()
   })
 
-  it('restores mode, not clipboard contents, from replay and resets on reconnect', async () => {
+  it('only adds clipboard gestures in the base profile, even after switching from edit-keys', async () => {
+    const { term, osc, key, menu, click, send, readText, writeText } = await setup()
+    term.buffer('alternate')
+    osc('begin;edit-keys')
+    osc('begin')
+    osc('set;YQ==')
+    osc('begin;edit-keys;extra')
+    osc('input;YQ==')
+    osc('paste')
+    osc('copy')
+    for (const modifiers of [ctrl, cmd]) {
+      for (const letter of 'qsafzy') {
+        expect(key(letter, modifiers)).toEqual({ xterm: true, prevented: false })
+      }
+      expect(key('Z', { ...modifiers, shiftKey: true })).toEqual({ xterm: true, prevented: false })
+    }
+    expect(key('c', ctrl)).toEqual({ xterm: true, prevented: false })
+    expect(send).not.toHaveBeenCalled()
+    expect(writeText).not.toHaveBeenCalled()
+    menu()
+    expect(screen.getAllByRole('menuitem')).toHaveLength(2)
+    expect(screen.queryByRole('menuitem', { name: 'Select All' })).toBeNull()
+    click('Copy')
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('a')
+    expect(key('v')).toEqual({ xterm: false, prevented: false })
+    expect(key('V', ctrlShift)).toEqual({ xterm: false, prevented: false })
+    expect(readText).not.toHaveBeenCalled()
+    menu()
+    click('Paste')
+    await waitFor(() => expect(term.paste).toHaveBeenCalledExactlyOnceWith('one\ntwo'))
+    expect(readText).toHaveBeenCalledOnce()
+    // The terminal's ordinary line navigation, not the edit-keys Home/End sequences.
+    key('ArrowLeft')
+    key('ArrowRight')
+    expect(send.mock.calls.map((args) => new TextDecoder().decode(args.at(0)))).toEqual(['\x01', '\x05'])
+  })
+
+  it('restores the profile, not clipboard contents, from replay and resets on reconnect', async () => {
     const { term, ws, key, menu, osc, writeText, readText, send } = await setup(true)
     term.buffer('alternate')
-    osc('start')
-    osc('sel;YQ==')
+    osc('begin;edit-keys')
+    osc('set;YQ==')
     expect(menu()).toBe(true)
+    expect(key('s').prevented).toBe(false)
     act(() => ws.push({ type: 'replayed' }))
+    menu()
+    expect(screen.getByRole('menuitem', { name: 'Select All' })).toBeInTheDocument()
     expect(key('c').prevented).toBe(true)
-    osc('sel;Yg==')
+    osc('set;Yg==')
     vi.useFakeTimers()
     act(() => ws.onclose?.({ code: 1006 }))
     expect(menu()).toBe(true)
@@ -336,7 +395,7 @@ describe('np editor', () => {
     const next = FakeSocket.all.at(-1)!
     expect(next).not.toBe(ws)
     act(() => next.open())
-    osc('start')
+    osc('begin')
     osc('end')
     act(() => next.push({ type: 'replayed' }))
     expect(key('c').prevented).toBe(false)
@@ -345,11 +404,16 @@ describe('np editor', () => {
     expect(send).not.toHaveBeenCalled()
   })
 
-  it('copies only on request, rejecting stale, cleared, invalid and oversized selections', async () => {
+  it.each(['begin', 'begin;edit-keys'])('copies only valid, current selections on request (%s)', async (begin) => {
     const { term, key, osc, menu, click, toast, writeText, readText, send } = await setup()
     term.buffer('alternate')
-    osc('start')
-    const selected = `sel;${btoa(String.fromCharCode(...new TextEncoder().encode('猫\n✓')))}`
+    osc(begin)
+    const selected = `set;${btoa(String.fromCharCode(...new TextEncoder().encode('猫\n✓')))}`
+    osc(selected)
+    fireEvent.mouseDown(term.textarea, { button: 0 })
+    fireEvent.mouseUp(document.body)
+    key('c')
+    expect(toast).toHaveBeenLastCalledWith(expect.stringContaining('syncing'), 'info')
     osc(selected)
     expect(writeText).not.toHaveBeenCalled()
     expect(key('c')).toEqual({ xterm: false, prevented: true })
@@ -358,19 +422,23 @@ describe('np editor', () => {
     expect(writeText).toHaveBeenCalledExactlyOnceWith('猫\n✓')
     writeText.mockClear()
     fireEvent.mouseDown(term.textarea, { button: 0 })
+    fireEvent.mouseMove(document.body, { buttons: 1, clientX: 20 })
     osc(selected) // stale update during a new drag
     key('c')
     fireEvent.mouseUp(document.body)
     key('C', ctrlShift)
     expect(toast).toHaveBeenLastCalledWith(expect.stringMatching(/syncing.*try copying again/i), 'info')
-    osc('sel;')
+    osc('clear')
     key('c')
     expect(toast).toHaveBeenLastCalledWith('No selection to copy.', 'info')
     osc(selected)
     expect(key('ArrowRight', { shiftKey: true }).xterm).toBe(true)
     key('c')
+    // Only the edit profile defines which keys can alter a selection.
+    expect(writeText).toHaveBeenCalledTimes(begin === 'begin' ? 1 : 0)
+    writeText.mockClear()
     const oversized = 'A'.repeat(4 * Math.ceil(1024 * 1024 / 3)) // no padding: two bytes over
-    for (const update of ['sel;', 'sel;!', 'sel;/w==', 'large', `sel;${oversized}`]) {
+    for (const update of ['clear', 'set;', 'set;!', 'set;/w==', 'large', `set;${oversized}`]) {
       osc(selected)
       osc(update)
       key('c')
@@ -389,8 +457,8 @@ describe('np editor', () => {
   it('prefers the xterm Shift-drag selection for both keyboard and menu copy', async () => {
     const { term, key, osc, menu, click, writeText } = await setup()
     term.buffer('alternate')
-    osc('start')
-    osc('sel;YQ==')
+    osc('begin')
+    osc('set;YQ==')
     fireEvent.mouseDown(term.textarea, { button: 0, shiftKey: true })
     term.select('screen text')
     fireEvent.mouseUp(document.body, { shiftKey: true })
@@ -402,10 +470,25 @@ describe('np editor', () => {
     expect(writeText.mock.calls).toEqual([['screen text'], ['screen text'], ['a']])
   })
 
+  it('waits for a fresh application selection after Shift+click on macOS', async () => {
+    const { term, osc, key, writeText } = await setup()
+    Object.defineProperty(navigator, 'platform', { value: 'MacIntel' })
+    term.buffer('alternate')
+    osc('begin')
+    osc('set;YQ==')
+    fireEvent.mouseDown(term.textarea, { button: 0, shiftKey: true })
+    fireEvent.mouseUp(document.body)
+    key('c')
+    expect(writeText).not.toHaveBeenCalled()
+    osc('set;Yg==')
+    key('c')
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('b')
+  })
+
   it('sends Ctrl+C and Ctrl+Q only on distinct presses, never on auto-repeat', async () => {
     const { term, key, osc, send } = await setup()
     term.buffer('alternate')
-    osc('start')
+    osc('begin;edit-keys')
     for (const letter of ['c', 'q']) {
       key(letter, ctrl)
       expect(key(letter, { ...ctrl, repeat: true })).toEqual({ xterm: false, prevented: true })
@@ -423,8 +506,8 @@ describe('np editor', () => {
     Object.defineProperty(document, 'execCommand', { configurable: true, value: exec })
     try {
       term.buffer('alternate')
-      osc('start')
-      osc('sel;YQ==')
+      osc('begin')
+      osc('set;YQ==')
       key('C', ctrlShift)
       expect(exec).toHaveBeenCalledExactlyOnceWith('copy')
       await waitFor(() => expect(toast).toHaveBeenCalledWith('Could not copy selection.'))
@@ -438,10 +521,10 @@ describe('np editor', () => {
     }
   })
 
-  it('maps keys once, leaves paste to the browser, and pastes menu reads via xterm', async () => {
+  it('maps edit-keys once, leaves paste to the browser, and pastes menu reads via xterm', async () => {
     const { term, key, osc, readText, menu, click, send } = await setup()
     term.buffer('alternate')
-    osc('start')
+    osc('begin;edit-keys')
     for (const modifiers of [ctrl, cmd]) {
       for (const letter of 'safzy') {
         for (const type of ['keydown', 'keypress', 'keyup']) {
@@ -467,21 +550,21 @@ describe('np editor', () => {
       .toBe(keys + keys + '\x03\x1b[H\x1b[F\x01')
   })
 
-  it.each(['editor', 'tab', 'tab with updates'])('discards a pending menu paste across a round trip to another %s', async (change) => {
+  it.each(['application', 'tab', 'tab with updates'])('discards a pending menu paste across a round trip to another %s', async (change) => {
     const { term, key, osc, readText, writeText, menu, click } = await setup()
     term.buffer('alternate')
-    osc('start')
-    osc('sel;YQ==')
+    osc('begin')
+    osc('set;YQ==')
     let resolve!: (text: string) => void
     readText.mockReturnValue(new Promise<string>((done) => { resolve = done }))
     menu()
     click('Paste')
-    if (change === 'editor') {
+    if (change === 'application') {
       osc('end')
-      osc('start')
+      osc('begin')
     } else {
       fireEvent.click(screen.getByRole('tab', { name: 'Terminal 1' }))
-      if (change === 'tab with updates') osc('sel;Yg==')
+      if (change === 'tab with updates') osc('set;Yg==')
       expect(key('c').prevented).toBe(false)
       fireEvent.click(screen.getByRole('tab', { name: 'Terminal 2' }))
     }
@@ -489,7 +572,7 @@ describe('np editor', () => {
     expect(term.paste).not.toHaveBeenCalled()
     expect(writeText).not.toHaveBeenCalled()
     expect(key('c').prevented).toBe(true)
-    if (change === 'editor') expect(writeText).not.toHaveBeenCalled()
+    if (change === 'application') expect(writeText).not.toHaveBeenCalled()
     else expect(writeText).toHaveBeenCalledExactlyOnceWith(change === 'tab' ? 'a' : 'b')
   })
 })

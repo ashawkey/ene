@@ -140,7 +140,7 @@ def shell_environment(base: dict[str, str]) -> dict[str, str]:
         and not key.startswith(INHERITED_TERMINAL_PREFIXES)
         and key not in ("COLUMNS", "LINES")
     }
-    env.update({"TERM": "xterm-256color", "COLORTERM": "truecolor"})
+    env.update({"TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_SELECTION": "1"})
     return env
 
 

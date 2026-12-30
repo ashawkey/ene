@@ -173,6 +173,7 @@ def test_shell_environment_drops_the_hub_terminal_identity():
         "PATH": "/bin",
         "TERM": "tmux-256color",
         "TERM_PROGRAM": "iTerm.app",
+        "TERM_SELECTION": "0",
         "TMUX": "/tmp/tmux-1/default,1,0",
         "TMUX_PANE": "%1",
         "KITTY_WINDOW_ID": "3",
@@ -186,6 +187,7 @@ def test_shell_environment_drops_the_hub_terminal_identity():
         "TERMINFO": "/usr/share/terminfo",
         "TERM": "xterm-256color",
         "COLORTERM": "truecolor",
+        "TERM_SELECTION": "1",
     }
 
 

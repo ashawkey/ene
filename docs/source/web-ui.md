@@ -262,24 +262,40 @@ The **Terminal** panel runs your login shell (`$SHELL -l`) on a pseudo-terminal,
 - **Typing ahead:** input that a busy program has not read yet waits for it, up to 1 MB.
 - Linux and macOS hubs only.
 
-### Editing in `np`
+### Application selection
 
-When `np` is active on the alternate screen, right-click for **Copy**, **Paste**, or **Select All**. These shortcuts apply only in `np`:
+In a participating full-screen application, right-click for **Copy** or **Paste**. Other applications keep the ordinary terminal shortcuts and menu.
 
-| Action | Keys |
+- **Copy:** Cmd+C or Ctrl+Shift+C. Release the mouse first; if the selection is still syncing, try again. A native terminal selection (Shift+drag on Windows/Linux) takes precedence.
+- **Paste:** Cmd+V or Ctrl+Shift+V uses native paste, even over plain HTTP. Only the **Paste** menu item requests clipboard read access. If blocked, use the shortcut. Both paths respect bracketed paste.
+- **Privacy:** selection reports never access the clipboard. They travel in shared PTY output, visible to all attached viewers. Each browser caches live selections per terminal tab; only a user gesture copies or pastes.
+
+#### Private selection protocol
+
+Browser shells advertise `TERM_SELECTION=1`. This is an optional, private protocol, not a terminal standard. SSH does not normally forward this variable; remote applications may need it set explicitly.
+
+After entering the alternate screen, send `ESC ] 777;selection;<message> BEL` without spaces (`ESC` = `0x1b`, `BEL` = `0x07`).
+
+| Message | Effect |
 | --- | --- |
-| Copy selection | Cmd+C or Ctrl+Shift+C |
-| Interrupt or quit | Ctrl+C or Ctrl+Q. Holding the key does not confirm a discard. |
-| Paste | Cmd+V or Ctrl+Shift+V, including over plain HTTP |
-| Save, select all, find | Cmd or Ctrl with S, A, F |
-| Undo | Cmd+Z or Ctrl+Z |
-| Redo | Cmd or Ctrl with Y or Shift+Z |
-| Line start, end | Cmd+←, Cmd+→ |
+| `begin` | Enable only the clipboard gestures above. No editing shortcuts or **Select All**. |
+| `begin;edit-keys` | Explicitly opt into the fixed editing profile below as well. |
+| `set;<base64>` | Cache the selection as base64-encoded UTF-8, up to 1 MiB decoded. |
+| `clear` | Forget the selection. |
+| `large` | Replace the selection with a too-large hint for the next copy attempt. |
+| `end` | Disable the profile and discard the selection. Leaving the alternate screen also resets it. |
 
-- Release the mouse before copying. If the selection is still syncing, try copying again. A native terminal selection (such as Shift+drag) takes precedence.
-- `np` selections up to 1 MiB are cached across terminal tabs, not automatically copied. Select again after reconnecting.
-- Only choosing **Paste** requests clipboard access. If the browser blocks it, use the keyboard shortcut. Both paths use the terminal's bracketed paste.
-- If the `np` start marker has scrolled out of the reconnect replay, the terminal keeps its ordinary shortcuts until `np` announces itself again.
+Report changes and send `set`, `clear`, or `large` after every application-handled left-button release, including single clicks. Reconnect replay can restore a profile, never selected text. If `begin` has scrolled out of replay, announce it again.
+
+**`edit-keys` only:** the menu adds **Select All** (Ctrl+A). Refresh a retained selection after text input, navigation, Escape, or an editing command, even if a menu consumed the key. The application cannot supply commands or key mappings.
+
+| Keys | Input sent |
+| --- | --- |
+| Ctrl+C, Ctrl+Q | Interrupt, quit (no auto-repeat) |
+| Cmd or Ctrl with S, A, F | Ctrl+S, Ctrl+A, Ctrl+F (save, select all, find) |
+| Cmd or Ctrl with Z | Ctrl+Z (undo) |
+| Cmd or Ctrl with Y or Shift+Z | Ctrl+Y (redo) |
+| Cmd+←, Cmd+→ | Home, End (`ESC [ H`, `ESC [ F`) |
 
 ## Library
 

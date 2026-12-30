@@ -10,10 +10,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { closeTerminal, createTerminal, errorMessage, listTerminals, terminalSocketUrl } from '../lib/api'
 import type { TerminalInfo } from '../lib/protocol'
 import { store } from '../lib/storage'
+import { attachTerminalSelection } from '../lib/terminalSelection'
 import { inTerminal, keySequence, osc52Text, TerminalSocket, type TerminalLinkStatus } from '../lib/terminalSocket'
 import { toast } from '../lib/toast'
 import { ContextMenu, useContextMenu } from './ContextMenu'
-import { attachNp } from './np'
 import { Empty, IconButton, Spinner } from './ui'
 
 const REFRESH_INTERVAL = 5000
@@ -126,7 +126,7 @@ function TerminalView({
   onExit: () => void
 }) {
   const host = useRef<HTMLDivElement>(null)
-  const np = useRef<ReturnType<typeof attachNp> | null>(null)
+  const selectionRef = useRef<ReturnType<typeof attachTerminalSelection> | null>(null)
   const { menu, open: openMenu, close: closeMenu } = useContextMenu()
   // Set while mounted: refit to the (possibly changed) panel size and focus,
   // or release this viewer's size constraint when hidden.
@@ -192,13 +192,13 @@ function TerminalView({
     let replaying = true
     let connection = 0
     let online = false
-    const editor = attachNp(
+    const selection = attachTerminalSelection(
       term,
       () => online && !replaying && aliveRef.current && !disposed,
       () => activeRef.current && element.isConnected && document.visibilityState !== 'hidden',
       closeMenu,
     )
-    np.current = editor
+    selectionRef.current = selection
     const socket = new TerminalSocket({
       url: terminalSocketUrl(sessionId, terminal.id),
       onData: (data) => term.write(data),
@@ -206,8 +206,8 @@ function TerminalView({
         connection += 1
         replaying = true
         term.reset()
-        // Discard any np markers still queued from the old connection.
-        term.write('', () => editor.reset())
+        // Discard any selection markers still queued from the old connection.
+        term.write('', () => selection.reset())
       },
       onReplayed: () => {
         const current = connection
@@ -217,7 +217,7 @@ function TerminalView({
       },
       onExit: (code) => {
         online = false
-        editor.reset()
+        selection.reset()
         setExitCode(code)
         term.write(`\r\n\x1b[2m[process exited${code === null ? '' : ` with code ${code}`}]\x1b[0m\r\n`)
         exitRef.current()
@@ -238,7 +238,7 @@ function TerminalView({
         setStatus(nextStatus)
         online = nextStatus === 'open'
         if (!online) {
-          editor.reset()
+          selection.reset()
           setSyncedSize(null)
         }
       },
@@ -293,7 +293,7 @@ function TerminalView({
     refit()
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') {
-        editor.hide()
+        selection.hide()
         socket.hide()
       } else if (activeRef.current) {
         refit()
@@ -303,7 +303,7 @@ function TerminalView({
     // Glyph metrics can change once the monospace font finishes loading.
     document.fonts?.ready.then(scheduleRefit).catch(() => {})
     term.attachCustomKeyEventHandler((event) => {
-      if (editor.handleKey(event)) return false
+      if (selection.handleKey(event)) return false
       const sequence = keySequence(event)
       if (sequence === null) return true
       event.preventDefault()
@@ -331,7 +331,7 @@ function TerminalView({
       term.focus()
     }
     hide.current = () => {
-      editor.hide()
+      selection.hide()
       socket.hide()
     }
     if (activeRef.current) term.focus()
@@ -346,8 +346,8 @@ function TerminalView({
       data.dispose()
       binary.dispose()
       clipboard.dispose()
-      np.current = null
-      editor.dispose()
+      selectionRef.current = null
+      selection.dispose()
       socket.dispose()
       term.dispose()
     }
@@ -363,8 +363,8 @@ function TerminalView({
       <div
         className="term-host"
         ref={host}
-        onMouseDownCapture={(event) => np.current?.mouseDown(event)}
-        onContextMenuCapture={(event) => np.current?.contextMenu(event, openMenu)}
+        onMouseDownCapture={(event) => selectionRef.current?.mouseDown(event)}
+        onContextMenuCapture={(event) => selectionRef.current?.contextMenu(event, openMenu)}
       />
       {active && menu ? <ContextMenu menu={menu} onClose={closeMenu} /> : null}
       {syncedSize && exitCode === undefined ? (

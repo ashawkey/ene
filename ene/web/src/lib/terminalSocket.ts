@@ -18,6 +18,14 @@ export type TerminalSocketOptions = {
   onStatus: (status: TerminalLinkStatus) => void
 }
 
+const endsOsc = (byte: number) => byte === 7 || byte === 0x18 || byte === 0x1a || byte === 0x1b
+
+function partialReport(data: Uint8Array): number {
+  const start = data.lastIndexOf(0x1b)
+  if (start < 0 || data[start + 1] !== 0x5d || data.subarray(start + 2).some(endsOsc)) return -1
+  const prefix = new TextDecoder().decode(data.subarray(start, start + 16))
+  return ['\x1b]777;selection;', '\x1b]52;'].some((tag) => prefix.startsWith(tag) || tag.startsWith(prefix)) ? start : -1
+}
 const PING_INTERVAL = 15_000
 // Large pastes go out in pieces the hub accepts (it drops frames over 64 KiB).
 export const INPUT_CHUNK = 32 * 1024
@@ -71,10 +79,28 @@ export class TerminalSocket {
       if (this.size) this.sendJson({ type: 'resize', ...this.size })
       this.ping = window.setInterval(() => this.sendJson({ type: 'ping' }), PING_INTERVAL)
     }
+    // The hub sends one binary snapshot. Drop an unfinished OSC report and
+    // its continuation rather than letting xterm dispatch it as a live copy.
+    let replay = true
+    let discardTail = false
     ws.onmessage = (event) => {
       if (this.ws !== ws) return
       if (event.data instanceof ArrayBuffer) {
-        this.options.onData(new Uint8Array(event.data))
+        let data = new Uint8Array(event.data)
+        if (replay) {
+          const start = partialReport(data)
+          if (start >= 0) {
+            data = data.subarray(0, start)
+            discardTail = true
+          }
+        } else if (discardTail) {
+          const end = data.findIndex(endsOsc)
+          if (end < 0) return
+          discardTail = false
+          // An ESC can also introduce the next live control sequence.
+          data = data.subarray(data[end] === 0x1b ? end : end + 1)
+        }
+        if (data.length) this.options.onData(data)
         return
       }
       let message: { type?: string; code?: number | null; busy?: boolean; cols?: number; rows?: number }
@@ -84,6 +110,7 @@ export class TerminalSocket {
         return
       }
       if (message?.type === 'replayed') {
+        replay = false
         this.options.onReplayed?.()
       } else if (message?.type === 'foreground') {
         this.options.onForeground?.(message.busy === true)
