@@ -669,3 +669,29 @@ def test_supported_efforts_pass_native_and_custom_levels_verbatim():
         "openai", "none", supported_efforts=("low", "medium", "high")
     ) == {"reasoning_effort": "low"}
     assert reasoning_kwargs("openai", "high", supported_efforts=()) == {}
+
+
+def test_openai_provider_allows_empty_api_key_and_base_url(monkeypatch):
+    for var in ("OPENAI_API_KEY", "OPENAI_ADMIN_KEY", "OPENAI_BASE_URL"):
+        monkeypatch.delenv(var, raising=False)
+
+    provider = OpenAICompatibleProvider(
+        ProviderSettings(api_key="", base_url="http://localhost:8000/v1")
+    )
+    assert provider.auth_status() == "API key missing"
+    client = provider._new_client()
+    try:
+        assert client.api_key == "EMPTY"
+        assert str(client.base_url).rstrip("/") == "http://localhost:8000/v1"
+    finally:
+        client.close()
+
+    default_url_provider = OpenAICompatibleProvider(
+        ProviderSettings(api_key="", base_url="")
+    )
+    default_client = default_url_provider._new_client()
+    try:
+        assert default_client.api_key == "EMPTY"
+        assert str(default_client.base_url).startswith("https://")
+    finally:
+        default_client.close()

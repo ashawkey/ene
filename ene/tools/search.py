@@ -14,6 +14,12 @@ from typing import Any
 
 import pathspec
 
+# pathspec >=1.0 deprecated "gitwildmatch" in favor of "gitignore", while
+# pathspec 0.x deprecated "gitignore" in favor of "gitwildmatch".
+GITIGNORE_PATTERN = (
+    "gitignore" if hasattr(pathspec.patterns, "gitignore") else "gitwildmatch"
+)
+
 from ene.utils.process import windows_hidden_process_kwargs
 
 from .constants import (
@@ -103,7 +109,7 @@ class SearchToolsMixin:
     def _glob_spec(self, pattern: str) -> pathspec.PathSpec:
         if pattern.startswith("!"):
             pattern = "\\" + pattern
-        return pathspec.PathSpec.from_lines("gitwildmatch", [pattern])
+        return pathspec.PathSpec.from_lines(GITIGNORE_PATTERN, [pattern])
 
     def _glob_result(self, matches: list[str], truncated: bool) -> dict[str, Any]:
         matches.sort()
@@ -122,7 +128,7 @@ class SearchToolsMixin:
                 ).splitlines()
             except OSError:
                 lines = []
-            ignore_spec = pathspec.PathSpec.from_lines("gitwildmatch", lines)
+            ignore_spec = pathspec.PathSpec.from_lines(GITIGNORE_PATTERN, lines)
 
         spec = self._glob_spec(pattern)
         matches = []
@@ -271,6 +277,10 @@ class SearchToolsMixin:
                 proc.wait()
             reader.join(timeout=1)
             error_reader.join(timeout=1)
+            if not reader.is_alive() and proc.stdout is not None:
+                proc.stdout.close()
+            if not error_reader.is_alive() and proc.stderr is not None:
+                proc.stderr.close()
             stderr = _decode_bytes(b"".join(stderr_parts))
 
         if error is not None:
@@ -535,10 +545,12 @@ class SearchToolsMixin:
                 proc.wait()
             reader.join(timeout=1)
             error_reader.join(timeout=1)
-            if not reader.is_alive():
+            if not reader.is_alive() and proc.stdout is not None:
                 # Closing while the reader still holds the pipe would raise in
                 # that thread; the process is dead either way, so it ends soon.
                 proc.stdout.close()
+            if not error_reader.is_alive() and proc.stderr is not None:
+                proc.stderr.close()
             stderr = _decode_bytes(b"".join(stderr_parts))
 
         if interrupted:

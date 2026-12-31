@@ -59,6 +59,25 @@ def test_unavailable_models_endpoint_does_not_block_completions(monkeypatch, sta
     assert provider._active_client is None
 
 
+@pytest.mark.parametrize("content,content_type", [
+    (b"", "application/json"),
+    (b"<html>ok</html>", "text/html"),
+    (b"[]", "application/json"),
+])
+def test_nonstandard_models_response_does_not_block_startup(monkeypatch, content, content_type):
+    provider = OpenAICompatibleProvider(ProviderSettings())
+    client = OpenAI(api_key="test-key", base_url="http://server/v1", max_retries=0,
+                    http_client=httpx.Client(transport=httpx.MockTransport(
+                        lambda request: httpx.Response(
+                            200, content=content, headers={"content-type": content_type}
+                        )
+                    )))
+    monkeypatch.setattr(provider, "_new_client", lambda: client)
+    assert provider.context_length("model") is None
+    assert not client.is_closed()
+    assert provider._active_client is None
+
+
 @pytest.mark.parametrize("data", [[], None, [{"id": "other", "max_model_len": 32768}]])
 def test_missing_model_metadata_is_not_inferred_from_other_entries(monkeypatch, data):
     provider = OpenAICompatibleProvider(ProviderSettings())

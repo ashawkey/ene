@@ -17,6 +17,7 @@ from .constants import (
     SKIP_DIRS as _SKIP_DIRS,
 )
 from .formatting import truncate_text_output
+from .search import GITIGNORE_PATTERN
 
 
 _IMAGE_SIGNATURES = (
@@ -626,7 +627,7 @@ class FileToolsMixin:
                 ).splitlines()
             except OSError:
                 lines = []
-            ignore_spec = pathspec.PathSpec.from_lines("gitwildmatch", lines)
+            ignore_spec = pathspec.PathSpec.from_lines(GITIGNORE_PATTERN, lines)
 
         try:
             with os.scandir(base) as scan:

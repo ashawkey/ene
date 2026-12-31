@@ -160,8 +160,10 @@ class OpenAICompatibleProvider(LLMProvider):
         from openai import OpenAI
 
         return OpenAI(
-            api_key=self._api_key,
-            base_url=self._base_url,
+            # OpenAI SDK v3 rejects an empty api_key even for local
+            # unauthenticated OpenAI-compatible servers.
+            api_key=self._api_key or "EMPTY",
+            base_url=self._base_url or None,
             max_retries=0,
         )
 
@@ -182,15 +184,16 @@ class OpenAICompatibleProvider(LLMProvider):
                 self._active_client = None
 
     def _discover_capabilities(self, model: str) -> ModelCapabilities | None:
-        from openai import APIError
+        from openai import OpenAIError
 
         client = self._acquire()
         try:
-            # /models is optional on compatible gateways. A failed discovery
-            # must not prevent an otherwise supported completion request.
+            # /models is optional on compatible gateways. A failed or
+            # non-standard discovery response must not prevent an otherwise
+            # supported completion request.
             try:
                 models = getattr(client.models.list(timeout=5), "data", None)
-            except APIError:
+            except (OpenAIError, ValueError, AttributeError, TypeError):
                 return None
             if not isinstance(models, list):
                 return None
