@@ -1,5 +1,5 @@
 import { ArrowUp, Brain, Check, Clock, Cpu, Eye, EyeOff, Folder, FolderOpen, FolderPlus, History, MessageSquarePlus, Rocket, Search, Tag, UserRound, X } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 
 import { browseDirectories, conversations, createSession, errorMessage, makeDirectory, recentWorkspaces, sessionOptions } from '../lib/api'
@@ -180,22 +180,25 @@ function conversationTitle(item: ConversationSummary) {
 }
 
 /** Saved conversations of the folder, searchable and grouped by date. */
-function ConversationPicker({
+const ConversationPicker = memo(function ConversationPicker({
   items,
   value,
   loading,
   onChange,
 }: {
   items: ConversationSummary[]
+  /** Invalidate relative date labels on a new local day. */
+  today: string
   value: string
   loading: boolean
   onChange: (id: string) => void
 }) {
   const [query, setQuery] = useState('')
   const needle = query.trim().toLowerCase()
-  const matched = [...items]
-    .sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0))
-    .filter((item) => !needle || [item.name, item.last_user_message, item.id].some((text) => text?.toLowerCase().includes(needle)))
+  const sorted = useMemo(() => [...items].sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0)), [items])
+  const matched = needle
+    ? sorted.filter((item) => [item.name, item.last_user_message, item.id].some((text) => text?.toLowerCase().includes(needle)))
+    : sorted
   const groups: Array<[string, ConversationSummary[]]> = []
   for (const item of matched.slice(0, CONVERSATION_LIMIT)) {
     const label = dateGroup(item.updated_at ?? 0)
@@ -259,7 +262,7 @@ function ConversationPicker({
       </div>
     </div>
   )
-}
+})
 
 const effortsFor = (data: SessionOptions | null, modelAlias: string): string[] | null => {
   if (!data) return null
@@ -384,7 +387,7 @@ export function NewSessionDialog({ onClose, onCreated }: { onClose: () => void; 
   const activeEfforts = effortsFor(options, model)
   const effortSupported = activeEfforts === null || activeEfforts.length > 0
   const loadingNote = checking ? <span className="field-note"><Spinner size={11} />loading…</span> : null
-  const picked = saved.find((item) => item.id === resume)
+  const picked = useMemo(() => saved.find((item) => item.id === resume), [saved, resume])
   return (
     <Modal onClose={busy ? () => undefined : onClose} className="new-session" label="New session">
       <form
@@ -476,7 +479,7 @@ export function NewSessionDialog({ onClose, onCreated }: { onClose: () => void; 
                 <History size={14} />Conversation
                 <span className="field-note clamp">{picked ? `resume “${conversationTitle(picked)}”` : 'start fresh'}</span>
               </span>
-              <ConversationPicker key={cwd} items={saved} value={resume} loading={loadingSaved} onChange={setResume} />
+              <ConversationPicker key={cwd} items={saved} today={new Date().toDateString()} value={resume} loading={loadingSaved} onChange={setResume} />
             </div>
           </div>
         </div>

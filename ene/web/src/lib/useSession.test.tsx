@@ -128,6 +128,43 @@ describe('useSession outbox', () => {
     expect(submits(latest())).toHaveLength(1)
   })
 
+  it('closes the previous transport on retry even before it sends its first frame', () => {
+    const { result, unmount } = renderHook(() => useSession('s1', () => undefined))
+    const connecting = latest()
+    act(() => result.current.retry())
+    expect(connecting.readyState).toBe(3)
+    const waiting = latest()
+    act(() => waiting.open())
+    act(() => result.current.retry())
+    expect(waiting.readyState).toBe(3)
+    connect()
+    act(() => waiting.push({ type: 'user_message', seq: 1, data: { text: 'stale' } }))
+    expect(result.current.view.items).toHaveLength(0)
+    unmount()
+    expect(latest().readyState).toBe(3)
+  })
+
+  it('batches historical messages but commits the last replay event and live messages immediately', () => {
+    const frame = vi.fn(() => 1)
+    vi.stubGlobal('requestAnimationFrame', frame)
+    vi.stubGlobal('cancelAnimationFrame', vi.fn())
+    const { result } = renderHook(() => useSession('s1', () => undefined))
+    act(() => {
+      latest().open()
+      latest().push({ ...stateFrame(), latest_seq: 3 })
+    })
+    const push = (seq: number) => act(() => latest().push({ type: 'user_message', seq, data: { text: String(seq) } }))
+    push(1)
+    push(2)
+    expect(result.current.view.items).toHaveLength(0)
+    expect(frame).toHaveBeenCalledTimes(1)
+    push(3)
+    expect(result.current.view.history).toEqual(['1', '2', '3'])
+    expect(cancelAnimationFrame).toHaveBeenCalledWith(1)
+    push(4)
+    expect(result.current.view.items).toHaveLength(4)
+  })
+
   it('renders streaming deltas once per frame and flushes them with the next event', () => {
     const frames: FrameRequestCallback[] = []
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback))

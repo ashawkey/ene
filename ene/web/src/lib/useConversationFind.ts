@@ -43,16 +43,15 @@ function firstInView(root: HTMLElement, hits: Hit[]): number {
 
 /**
  * Find *pattern* in the user messages and replies rendered in *scroller*,
- * painting matches with the CSS Custom Highlight API. *content* changes when
- * the transcript does; *step* is a counter whose changes move the current
+ * painting matches with the CSS Custom Highlight API.
+ * *step* is a counter whose changes move the current
  * match (+1 next, -1 previous). A new pattern starts at the first match at or
  * below the top of the view, like VS Code from the cursor; else the newest.
  */
-export function useConversationFind({ scroller, pattern, scope = ALL_FIND_ROLES, content, step, onReveal }: {
+export function useConversationFind({ scroller, pattern, scope = ALL_FIND_ROLES, step, onReveal }: {
   scroller: RefObject<HTMLElement | null>
   pattern: RegExp | null
   scope?: FindScope
-  content: unknown
   step: number
   /** Called before scrolling to a match (to stop following the tail). */
   onReveal: () => void
@@ -62,8 +61,6 @@ export function useConversationFind({ scroller, pattern, scope = ALL_FIND_ROLES,
   const token = useRef({}).current
   const hits = useRef<Hit[]>([])
   const index = useRef(-1)
-  const patternRef = useRef(pattern)
-  patternRef.current = pattern
   const bodies = [scope.user && USER_BODY, scope.assistant && ASSISTANT_BODY].filter(Boolean).join(', ')
 
   const select = useCallback((next: number, reveal: boolean) => {
@@ -71,18 +68,30 @@ export function useConversationFind({ scroller, pattern, scope = ALL_FIND_ROLES,
     setCursor((value) => ({ index: next, reveal: reveal ? value.reveal + 1 : value.reveal }))
   }, [])
 
+  // Ranges belong to rendered text nodes, not just the message string. Keep
+  // results for unchanged bodies until the query, scope or their DOM changes.
+  const cache = useMemo(() => new WeakMap<Element, Range[]>(), [pattern, bodies])
   const scan = useCallback((fresh: boolean) => {
     const root = scroller.current
-    const current = patternRef.current
     const list: Hit[] = []
     let truncated = false
-    if (root && current && bodies) {
+    if (root && pattern && bodies) {
       for (const body of root.querySelectorAll<HTMLElement>(bodies)) {
         const key = body.closest<HTMLElement>('.t-item')?.dataset.key
         if (!key) continue
-        const result = findInElement(body, current, MAX_FIND_MATCHES - list.length)
-        result.ranges.forEach((range, nth) => list.push({ key, nth, range }))
-        if (result.truncated) {
+        const remaining = MAX_FIND_MATCHES - list.length
+        let ranges = cache.get(body)
+        if (!ranges) {
+          // One extra match detects truncation. Never reuse a partial result
+          // if earlier edits later free up room in the global match budget.
+          const result = findInElement(body, pattern, remaining + 1)
+          ranges = result.ranges
+          if (!result.truncated) cache.set(body, ranges)
+        }
+        for (let nth = 0; nth < Math.min(remaining, ranges.length); nth++) {
+          list.push({ key, nth, range: ranges[nth] })
+        }
+        if (ranges.length > remaining) {
           truncated = true
           break
         }
@@ -96,24 +105,41 @@ export function useConversationFind({ scroller, pattern, scope = ALL_FIND_ROLES,
     hits.current = list
     setFound(list.length || truncated ? { hits: list, truncated } : NONE)
     select(next, fresh)
-  }, [scroller, select, bodies])
+  }, [scroller, select, bodies, pattern, cache])
 
-  const timer = useRef<number | null>(null)
   useEffect(() => {
-    if (timer.current !== null) {
-      window.clearTimeout(timer.current)
-      timer.current = null
-    }
     scan(true)
-  }, [pattern, scan])
-
-  useEffect(() => {
-    if (!patternRef.current || !bodies || timer.current !== null) return
-    timer.current = window.setTimeout(() => {
-      timer.current = null
-      scan(false)
-    }, RESCAN_DELAY)
-  }, [content, scan, bodies])
+    const timeline = scroller.current?.querySelector('.timeline')
+    if (!pattern || !bodies || !timeline) return
+    let timer: number | undefined
+    // Watch only while searching. A tool update need not rescan the transcript;
+    // a reply changing from plain text to a resolved file link does.
+    const observer = new MutationObserver((records) => {
+      let changed = false
+      for (const record of records) {
+        if (record.target === timeline) {
+          changed ||= [...record.addedNodes, ...record.removedNodes].some((node) =>
+            node instanceof Element && node.querySelector(bodies) !== null)
+        } else {
+          const target = record.target instanceof Element ? record.target : record.target.parentElement
+          const body = target?.closest(bodies)
+          if (body) {
+            cache.delete(body)
+            changed = true
+          }
+        }
+      }
+      if (changed && timer === undefined) timer = window.setTimeout(() => {
+        timer = undefined
+        scan(false)
+      }, RESCAN_DELAY)
+    })
+    observer.observe(timeline, { childList: true, characterData: true, subtree: true })
+    return () => {
+      observer.disconnect()
+      window.clearTimeout(timer)
+    }
+  }, [scan, pattern, bodies, scroller, cache])
 
   const lastStep = useRef(step)
   useEffect(() => {
@@ -175,7 +201,6 @@ export function useConversationFind({ scroller, pattern, scope = ALL_FIND_ROLES,
   }, [cursor.reveal, scroller, onReveal])
 
   useEffect(() => () => {
-    if (timer.current !== null) window.clearTimeout(timer.current)
     if (owner === token && canHighlight()) {
       CSS.highlights.delete(ALL)
       CSS.highlights.delete(CURRENT)

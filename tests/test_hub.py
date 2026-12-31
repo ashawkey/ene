@@ -1753,6 +1753,92 @@ def test_git_log_and_commit_diff_follow_one_file(tmp_path):
         hubfiles.git_log(tmp_path / "pkg", "../outside.py")
 
 
+def test_git_diff_oversized_blobs_and_worktree_reads(tmp_path, monkeypatch):
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    from ene.hub import files as hubfiles
+
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+
+    run = subprocess.run
+
+    def git(*args):
+        return run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+            cwd=tmp_path, check=True, capture_output=True,
+        ).stdout.strip().decode()
+
+    git("init", "-q")
+    path = tmp_path / "big[1].dat"
+    limit = hubfiles.MAX_TEXT_BYTES
+    # Oversized sides are not sniffed, even with a leading NUL.
+    path.write_bytes(b"\0" + b"a" * limit)
+    expected = {
+        "path": path.name, "status": "modified", "old": "", "new": "",
+        "binary": False, "too_large": True,
+    }
+
+    def bounded_run(*args, **kwargs):
+        result = run(*args, **kwargs)
+        assert len(result.stdout) <= limit  # Never capture the oversized Git blob.
+        return result
+
+    real_open = Path.open
+    reads = []
+
+    def track_open(target, mode="r", *args, **kwargs):
+        handle = real_open(target, mode, *args, **kwargs)
+        if target == path and mode == "rb":
+            read = handle.read
+
+            def track_read(size=-1):
+                reads.append(size)
+                return read(size)
+
+            handle.read = track_read
+        return handle
+
+    monkeypatch.setattr(subprocess, "run", bounded_run)
+    monkeypatch.setattr(Path, "open", track_open)
+    assert hubfiles.git_diff(tmp_path, path.name) == {**expected, "status": "added"}
+    assert not reads
+    git("add", "-A")
+    git("commit", "-qm", "add large file")
+    assert hubfiles.git_diff(tmp_path, path.name) == {**expected, "status": "unchanged"}
+    with path.open("r+b") as handle:
+        handle.seek(-1, os.SEEK_END)
+        handle.write(b"b")
+    assert hubfiles.git_diff(tmp_path, path.name) == expected
+    assert reads and all(0 < size <= limit for size in reads)
+    reads.clear()
+
+    git("commit", "-qam", "change last byte")
+    assert hubfiles.git_diff(tmp_path, path.name, git("rev-parse", "HEAD")) == expected
+    git("commit", "--allow-empty", "-qm", "no change")
+    unchanged = hubfiles.git_diff(tmp_path, path.name, git("rev-parse", "HEAD"))
+    assert unchanged == {**expected, "status": "unchanged"}
+    with path.open("ab") as handle:
+        handle.write(b"c")
+    assert hubfiles.git_diff(tmp_path, path.name) == expected
+    assert not reads
+    path.write_bytes(b"x" * limit)
+    assert hubfiles.git_diff(tmp_path, path.name) == {**expected, "new": "x" * limit}
+    path.write_bytes(b"\0")
+    assert hubfiles.git_diff(tmp_path, path.name) == {**expected, "binary": True}
+    path.unlink()
+    assert hubfiles.git_diff(tmp_path, path.name) == {**expected, "status": "deleted"}
+
+    path.write_bytes(b"small")
+    git("commit", "-qam", "shrink file")
+    path.write_bytes(b"x" * (limit + 1))
+    reads.clear()
+    assert hubfiles.git_diff(tmp_path, path.name) == {**expected, "old": "small"}
+    assert not reads
+
+
 def test_download_endpoint_serves_workspace_files_as_attachments(tmp_path):
     workspace = tmp_path / "ws"
     workspace.mkdir()

@@ -91,6 +91,8 @@ export type SessionView = {
   streamKey: string
   timelineResetSeq: number
   lastSeq: number
+  /** Sequence at the state snapshot; earlier events are replay, not live. */
+  replayThrough: number | null
   items: TimelineItem[]
   operationId: string | null
   operationSince: number | null
@@ -140,6 +142,7 @@ export function initialView(): SessionView {
   return {
     streamKey: '',
     lastSeq: 0,
+    replayThrough: null,
     items: [],
     operationId: null,
     operationSince: null,
@@ -477,6 +480,7 @@ export function applyState(view: SessionView, frame: StateFrame): [SessionView, 
   const next: SessionView = {
     ...base,
     streamKey: key,
+    replayThrough: frame.latest_seq ?? null,
     operationId: frame.operation_id,
     operationSince:
       frame.operation_id === null

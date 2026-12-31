@@ -213,6 +213,26 @@ describe('App', () => {
     expect(document.title).toBe(`${origin === 'local' ? 'Editable branch' : 'one'} · box`)
   })
 
+  it('looks up fork points once after replay, not on every historical operation', async () => {
+    const fetch = vi.fn(async () => Response.json({ choices: [] }))
+    vi.stubGlobal('fetch', fetch)
+    signIn('idle')
+    const pane = FakeSocket.all.find((socket) => socket.url.includes('session=s1'))!
+    let flush!: FrameRequestCallback
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { flush = cb; return 1 })
+    await act(async () => {
+      pane.open()
+      pane.push({ type: 'state', session: 's1', stream_id: 'x', latest_seq: 3, replay_from: 1, operation_id: null })
+    })
+    for (const seq of [1, 2]) {
+      act(() => pane.push({ type: seq === 1 ? 'operation_start' : 'operation_end', seq, data: { id: 'op' } }))
+      act(() => flush(0))
+    }
+    expect(fetch).not.toHaveBeenCalled()
+    await act(async () => pane.push({ type: 'assistant_message', seq: 3, data: { text: 'done' } }))
+    expect(fetch).toHaveBeenCalledExactlyOnceWith('/api/sessions/s1/fork-choices', expect.anything())
+  })
+
   it('ignores an older choices response after a round completes', async () => {
     const requests: Array<(response: Response) => void> = []
     vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => { requests.push(resolve) })))

@@ -1,4 +1,4 @@
-import { fireEvent, render } from '@testing-library/react'
+import { act, fireEvent, render } from '@testing-library/react'
 import { createRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -144,6 +144,43 @@ describe('Timeline history', () => {
     [...container.querySelectorAll('.timeline > *')].map((node) =>
       (node as HTMLElement).dataset.key ?? (node.textContent?.includes('no longer retained') ? 'marker' : 'other'))
 
+  it('keeps a folded run together across sequence buckets and preserves expansion on prepend and tail updates', () => {
+    const user = (seq: number): TimelineItem => ({ kind: 'user', key: `u${seq}`, seq, ts: 0, text: 'go', source: 'web', steer: false })
+    const tools = [255, 256, 257].map((seq): TimelineItem => ({
+      kind: 'tool', key: `t${seq}`, seq, ts: 0, name: 'read_file', text: '', primary: '', qualifiers: [],
+      result: { text: 'ok', success: true }, output: null, diffs: [],
+    }))
+    const items = [user(200), ...tools, user(300)]
+    const view = { ...initialView(), items, operationId: 'run', detailFrom: 300 }
+    const { container, rerender } = render(<Timeline view={view} {...props} />)
+    expect(order(container)).toEqual(['u200', 'g-t255', 'marker', 'u300'])
+    const group = container.querySelector('.activity .step-head')!
+    expect(container.querySelector('.activity.live')).toBeNull()
+    fireEvent.click(group)
+    const older = user(1)
+    const show = (text: string) => rerender(<Timeline {...props} view={{ ...view, items: [older, ...items,
+      { kind: 'assistant', key: 's301', seq: 301, ts: 0, text, streaming: true },
+    ] }} />)
+    show('hello')
+    show('hello world')
+    expect(order(container)).toEqual(['u1', 'u200', 'g-t255', 'marker', 'u300', 's301'])
+    expect(group).toHaveAttribute('aria-expanded', 'true')
+    expect(container.querySelector('.activity .step-head')).toBe(group)
+    expect(container.querySelector('.assistant')).toHaveTextContent('hello world')
+  })
+
+  it('keeps expanded activity mounted when subagent pagination starts mid-turn', () => {
+    const tools = [241, 242, 243].map((seq): TimelineItem => ({
+      kind: 'tool', key: `e${seq}`, seq, ts: 0, name: 'read_file', text: '', primary: '', qualifiers: [],
+      result: { text: 'ok', success: true }, output: null, diffs: [],
+    }))
+    const show = (items: TimelineItem[]) => <Timeline {...props} pagedByTurn={false} view={{ ...initialView(), items }} />
+    const { container, rerender } = render(show(tools))
+    fireEvent.click(container.querySelector('.activity .step-head')!)
+    rerender(show([message(10), ...tools]))
+    expect(container.querySelector('.activity .step-head')).toHaveAttribute('aria-expanded', 'true')
+  })
+
   it('marks where condensed history meets full detail', () => {
     const view = { ...viewWith(4), detailFrom: 3 }
     const { container } = render(<Timeline view={view} {...props} />)
@@ -280,6 +317,36 @@ describe('conversation find', () => {
     { kind: 'thinking', key: 't2', seq: 2, ts: 0, text: 'parser thoughts', streaming: false },
     { kind: 'assistant', key: 'a3', seq: 3, ts: 0, at: null, text: 'The **parser** is fixed; parsers pass.', streaming: false },
   ]
+
+  it('reuses stable ranges while replies stream and skips unrelated activity', async () => {
+    vi.useFakeTimers()
+    try {
+      const props = { active: true, handle: createRef<TimelineHandle>(), find: /parser/gi }
+      const view = { ...initialView(), items }
+      const { rerender } = render(<Timeline {...props} view={view} />)
+      const all = () => highlights.get('ene-chat-find')!
+      const original = all()
+      const first = [...original][0]
+      const update = async (next: TimelineItem[]) => {
+        await act(async () => rerender(<Timeline {...props} view={{ ...view, items: next }} />))
+        await act(async () => { await vi.advanceTimersByTimeAsync(250) })
+      }
+      await update([...items, { kind: 'output', text: 'parser', key: 'out', seq: 4, ts: 0, ansi: null }])
+      expect(all()).toBe(original)
+      const reply: TimelineItem = { kind: 'assistant', key: 'a3', seq: 3, text: 'parser', ts: 0, streaming: true }
+      await update([items[0], reply])
+      expect(all().size).toBe(2)
+      expect([...all()][0]).toBe(first)
+      await update([items[0], { ...reply, text: 'parser parser' }])
+      expect(all().size).toBe(3)
+      await update([items[0], reply, { ...reply, key: 'a4', seq: 4 }])
+      expect(all().size).toBe(3)
+      await update([items[0]])
+      expect([...all()]).toEqual([first])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 
   it('finds only messages and replies, and steps through matches', () => {
     const statuses: Array<{ index: number; count: number }> = []

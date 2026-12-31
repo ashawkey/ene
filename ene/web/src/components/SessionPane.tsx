@@ -194,16 +194,19 @@ export function SessionPane({
 
   // The transcript can include inherited, interim or failed replies. Only the
   // worker knows which timestamps correspond to committed branch revisions.
+  // Only the unfiltered owner stream can use the snapshot cursor to skip
+  // redundant lookups while historical operations toggle busy on and off.
+  const replaying = view.replayThrough !== null && view.lastSeq < view.replayThrough
   const [forkTimes, setForkTimes] = useState<Set<number>>()
   useEffect(() => {
     setForkTimes(undefined)
-    if (mode || !active || !connected) return
+    if (mode || !active || !connected || replaying) return
     let current = true
     forkChoices(summary.id).then((choices) => {
       if (current) setForkTimes(new Set(choices.map((choice) => choice.created_at)))
     }).catch(() => { /* No verified fork points on a failed lookup. */ })
     return () => { current = false }
-  }, [mode, active, connected, summary.id, summary.conversation_id, summary.state, view.streamKey, view.timelineResetSeq, filesRefresh, busy])
+  }, [mode, active, connected, replaying, summary.id, summary.conversation_id, summary.state, view.streamKey, view.timelineResetSeq, filesRefresh, busy])
 
   // The agent may switch branches, so re-check after each round as well.
   const [branch, setBranch] = useState<GitBranchInfo | null>(null)

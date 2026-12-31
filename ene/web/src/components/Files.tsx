@@ -1177,7 +1177,16 @@ function shiftRanges(ranges: Range[], delta: number, length: number): Range[] {
     .filter(([start, end]) => end > start)
 }
 
-type CodeRow = { html: string | null; text: string }
+// Keep the innerHTML prop stable so changing line classes preserves live find ranges.
+type CodeRow = string | { __html: string }
+
+function codeMatchRange(view: HTMLElement, match: LineMatch) {
+  // Index directly into the fixed-size chunks instead of searching the full
+  // file for each of up to 2,000 painted matches.
+  const chunk = view.children[Math.floor(match.line / CODE_CHUNK)]
+  const code = chunk?.children[match.line % CODE_CHUNK]?.querySelector('code')
+  return code && textRange(code, match.start, match.end)
+}
 
 /**
  * One lazily painted block of the code view. Props outside the block are
@@ -1216,9 +1225,9 @@ const CodeChunk = memo(function CodeChunk({
         return (
           <div className={classes} key={offset} data-line={no}>
             <span className="ln" aria-hidden>{no}</span>
-            {row.html !== null
-              ? <code className="hljs" dangerouslySetInnerHTML={{ __html: row.html || ' ' }} />
-              : <code>{row.text || ' '}</code>}
+            {typeof row === 'string'
+              ? <code>{row || ' '}</code>
+              : <code className="hljs" dangerouslySetInnerHTML={row} />}
           </div>
         )
       })}
@@ -1238,7 +1247,15 @@ const diffStat = (rows: SplitLine[] | null) => rows && {
   removed: rows.filter((line) => line.left?.kind === 'del').length,
 }
 
-const diffRowsOf = (diff: GitDiff | null) => (diff && !diff.binary && !diff.too_large ? splitLines(diff.old, diff.new) : null)
+// Memoize the first use of an expensive view, not the current tab. Switching
+// tabs then retains the result until the underlying file or diff changes.
+function lazyRows<T>(build: () => T[]) {
+  let rows: T[] | undefined
+  return () => rows ??= build()
+}
+
+const diffRowsOf = (diff: GitDiff | null) => diff && !diff.binary && !diff.too_large
+  ? lazyRows(() => splitLines(diff.old, diff.new)) : null
 
 const CHANGE_ROW = '.s-row.chg, .u-row.add, .u-row.del'
 
@@ -1394,7 +1411,7 @@ function SvgPreview({
   )
 }
 
-function TablePreview({ text, delimiter }: { text: string; delimiter: ',' | '\t' }) {
+const TablePreview = memo(function TablePreview({ text, delimiter }: { text: string; delimiter: ',' | '\t' }) {
   const { rows, truncated } = useMemo(() => parseDelimited(text, delimiter), [text, delimiter])
   if (rows.length === 0) return <Empty icon={Table2}>Empty table.</Empty>
   const [header, ...bodyRows] = rows
@@ -1424,7 +1441,7 @@ function TablePreview({ text, delimiter }: { text: string; delimiter: ',' | '\t'
       {truncated ? <div className="list-caption">Showing the first {MAX_TABLE_ROWS} rows. Switch to Source for the rest.</div> : null}
     </div>
   )
-}
+})
 
 export const FileViewer = memo(function FileViewer({
   sessionId,
@@ -1539,14 +1556,8 @@ export const FileViewer = memo(function FileViewer({
 
   const language = languageForPath(path)
   const text = file?.kind === 'text' ? file.text ?? '' : ''
-  // One row per line so long lines wrap without losing their line number.
-  const lines = useMemo(() => {
-    if (!text) return [] as CodeRow[]
-    const plain = text.split('\n')
-    const html = highlight(text, language)
-    const marked = html !== null ? splitHighlightedLines(html) : null
-    return plain.map((value, index) => ({ html: marked?.[index] ?? null, text: value }))
-  }, [text, language])
+  // Preview metadata and :line jumps need the source line count even before highlighting.
+  const lines = useMemo(() => text ? text.split('\n') : [], [text])
   const lineCount = lines.length
   const isMarkdown = MARKDOWN_EXT.test(path)
   const isHtml = HTML_EXT.test(path)
@@ -1561,18 +1572,11 @@ export const FileViewer = memo(function FileViewer({
   // whose content matches HEAD (a mode change, say) then shows the file.
   const showDiff = mode === 'diff' && (diff ? hasDiff : changed)
   const showHistory = mode === 'history'
-  // Diffed once: the stat and the split view share the same rows.
-  const diffRows = useMemo(() => diffRowsOf(diff), [diff])
-  const stat = useMemo(() => diffStat(diffRows), [diffRows])
+  // Only the visible diff needs rows; share them between the stat and split view.
+  const workingRows = useMemo(() => diffRowsOf(diff), [diff])
   const commitRows = useMemo(() => diffRowsOf(commitDiff), [commitDiff])
-  const commitStat = useMemo(() => diffStat(commitRows), [commitRows])
-  const chunks = useMemo(() => {
-    const result: Array<{ start: number; lines: CodeRow[] }> = []
-    for (let start = 0; start < lines.length; start += CODE_CHUNK) {
-      result.push({ start, lines: lines.slice(start, start + CODE_CHUNK) })
-    }
-    return result
-  }, [lines])
+  const diffRows = (showDiff ? workingRows : showHistory && commit ? commitRows : null)?.() ?? null
+  const stat = useMemo(() => diffStat(diffRows), [diffRows])
 
   // Find works on the source, rendered Markdown, and table previews (not inside sandboxed frames or SVG images).
   const textOnFile = !showDiff && !showHistory && file?.kind === 'text'
@@ -1588,12 +1592,27 @@ export const FileViewer = memo(function FileViewer({
   const diffShown = showDiff || (showHistory && commit !== null)
   const relative = !/^[/~]/.test(path)
 
+  const sourceChunks = useMemo(() => lazyRows(() => {
+    const result: Array<{ start: number; lines: CodeRow[] }> = []
+    if (!text) return result
+    const html = highlight(text, language)
+    const marked = html !== null ? splitHighlightedLines(html) : null
+    const rows = marked ? lines.map((value, index) => (
+      marked[index] === undefined ? value : { __html: marked[index] || ' ' }
+    )) : lines
+    for (let start = 0; start < rows.length; start += CODE_CHUNK) {
+      result.push({ start, lines: rows.slice(start, start + CODE_CHUNK) })
+    }
+    return result
+  }), [text, language, lines])
+  const chunks = codeShown ? sourceChunks() : null
+
   // Find in file; `:123` jumps to a line instead.
   const deferredQuery = useDeferredValue(query)
   const goto = gotoLine(deferredQuery)
   const found = useMemo(
-    () => (finding && goto === null ? findInLines(lines.map((row) => row.text), deferredQuery) : { matches: [] as LineMatch[], truncated: false }),
-    [finding, goto, lines, deferredQuery],
+    () => (codeShown && finding && goto === null ? findInLines(lines, deferredQuery) : { matches: [] as LineMatch[], truncated: false }),
+    [codeShown, finding, goto, lines, deferredQuery],
   )
   // Rendered Markdown and tables are searched in the page itself, after they render.
   const [domFound, setDomFound] = useState<ReturnType<typeof findInElement>>({ ranges: [], truncated: false })
@@ -1605,7 +1624,8 @@ export const FileViewer = memo(function FileViewer({
   const truncated = codeShown ? found.truncated : domFound.truncated
   const index = matchCount ? Math.min(current, matchCount - 1) : 0
   const currentMatch = codeShown && matchCount ? found.matches[index] : null
-  const currentRange = domFindShown && matchCount ? domFound.ranges[index] : null
+  const domRanges = domFindShown ? domFound.ranges : null
+  const currentRange = domRanges?.[index] ?? null
   useEffect(() => setCurrent(0), [deferredQuery, domFindShown])
   const matchedByChunk = useMemo(() => {
     const byChunk = new Map<number, number[]>()
@@ -1636,27 +1656,26 @@ export const FileViewer = memo(function FileViewer({
     const view = codeView.current
     if (!canHighlight()) return
     CSS.highlights.delete('ene-find')
-    CSS.highlights.delete('ene-find-current')
-    if (domFindShown && matchCount) {
-      CSS.highlights.set('ene-find', new Highlight(...domFound.ranges.slice(0, 2000)))
-      if (currentRange) CSS.highlights.set('ene-find-current', new Highlight(currentRange))
+    if (domRanges?.length) {
+      CSS.highlights.set('ene-find', new Highlight(...domRanges.slice(0, 2000)))
       return
     }
-    if (!view || !codeShown || !matchCount) return
-    const lineCode = (index: number) => view.querySelector(`.code-line[data-line="${index + 1}"] > code`)
+    if (!view || !found.matches.length) return
     const all = new Highlight()
     for (const match of found.matches.slice(0, 2000)) {
-      const element = lineCode(match.line)
-      const range = element && textRange(element, match.start, match.end)
+      const range = codeMatchRange(view, match)
       if (range) all.add(range)
     }
     CSS.highlights.set('ene-find', all)
-    if (currentMatch) {
-      const element = lineCode(currentMatch.line)
-      const range = element && textRange(element, currentMatch.start, currentMatch.end)
-      if (range) CSS.highlights.set('ene-find-current', new Highlight(range))
-    }
-  }, [found, currentMatch, codeShown, matchCount, chunks, domFindShown, domFound, currentRange])
+  }, [found, chunks, domRanges])
+  // Navigation only needs one range, including matches beyond the paint limit.
+  useEffect(() => {
+    if (!canHighlight()) return
+    CSS.highlights.delete('ene-find-current')
+    const view = codeView.current
+    const range = currentMatch && view ? codeMatchRange(view, currentMatch) : currentRange
+    if (range) CSS.highlights.set('ene-find-current', new Highlight(range))
+  }, [currentMatch, currentRange, chunks])
   useEffect(() => () => {
     if (!canHighlight()) return
     CSS.highlights.delete('ene-find')
@@ -1765,7 +1784,7 @@ export const FileViewer = memo(function FileViewer({
 
   const head = showHistory
     ? commit
-      ? <>{commit.short} · {commit.author}{commitStat ? <> · <b className="ok">+{commitStat.added}</b> <b className="fail">−{commitStat.removed}</b></> : null}</>
+      ? <>{commit.short} · {commit.author}{stat ? <> · <b className="ok">+{stat.added}</b> <b className="fail">−{stat.removed}</b></> : null}</>
       : `History${log ? ` · ${log.commits.length}${log.truncated ? '+' : ''} commits` : ''}`
     : showDiff && diff
       ? <>{diff.status} vs HEAD{stat ? <> · <b className="ok">+{stat.added}</b> <b className="fail">−{stat.removed}</b></> : null}</>
@@ -1898,7 +1917,7 @@ export const FileViewer = memo(function FileViewer({
                 <span className="mono muted small">{relativeTime(commit.time)}</span>
                 <CopyButton text={commit.hash} label="Copy commit hash" />
               </div>
-              <DiffBody path={commit.path ?? path} diff={commitDiff} error={commitError} rows={commitRows} />
+              <DiffBody path={commit.path ?? path} diff={commitDiff} error={commitError} rows={diffRows} />
             </>
           ) : logError ? <div className="panel-error">{logError}</div> : !log ? <div className="center-pad"><Spinner /></div> : log.commits.length === 0 ? (
             <Empty icon={History}>No commits yet.</Empty>
@@ -2002,7 +2021,7 @@ export const FileViewer = memo(function FileViewer({
             {file?.kind === 'text' && !(rendered && hasRichPreview) ? (
               <div className={`code-view ${wrap ? '' : 'nowrap'}`} ref={codeView} onMouseDown={onGutter} onMouseUp={onTextSelect}>
                 {/* Chunks off screen skip layout and paint (content-visibility). */}
-                {chunks.map((chunk, index) => {
+                {chunks?.map((chunk, index) => {
                   const end = chunk.start + chunk.lines.length
                   const inChunk = (no: number | null) => (no !== null && no > chunk.start && no <= end ? no : null)
                   return (
@@ -2030,7 +2049,7 @@ export const FileViewer = memo(function FileViewer({
           <button type="button" className="btn" onClick={() => onMention(lineRef(path, first, last))}>
             <AtSign size={13} /> Mention
           </button>
-          <CopyButton text={() => lines.slice(first - 1, last).map((row) => row.text).join('\n')} label="Copy lines" />
+          <CopyButton text={() => lines.slice(first - 1, last).join('\n')} label="Copy lines" />
           <IconButton icon={X} size="sm" label="Clear selection" onClick={() => setSelection(null)} />
         </div>
       ) : null}

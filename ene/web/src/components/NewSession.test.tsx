@@ -135,6 +135,21 @@ describe('new session dialog', () => {
     expect(createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cwd: '/a', resume: 'conv-a' }))
   })
 
+  it('skips saved rows on name edits but refreshes date labels on a new day', async () => {
+    const updated = vi.fn(() => saved.updated_at)
+    vi.mocked(conversations).mockResolvedValue([{ ...saved, get updated_at() { return updated() } }])
+    await openAt('/a')
+    expect(screen.getByText('Today')).toBeInTheDocument()
+    const name = screen.getByPlaceholderText('optional')
+    updated.mockClear()
+    fireEvent.change(name, { target: { value: 'work' } })
+    expect(updated).not.toHaveBeenCalled()
+
+    vi.setSystemTime((NOW + 86_400) * 1000)
+    fireEvent.change(name, { target: { value: 'work 2' } })
+    expect(screen.getByText('Yesterday')).toBeInTheDocument()
+  })
+
   it('groups conversations by date and searches their titles', async () => {
     vi.mocked(conversations).mockResolvedValue([
       conversation('c1', 'parser fix', NOW - 60),

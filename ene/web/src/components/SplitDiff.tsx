@@ -43,7 +43,10 @@ function unify(lines: SplitLine[]) {
   const dels: typeof rows = []
   const adds: typeof rows = []
   const flush = () => {
-    rows.push(...dels.splice(0), ...adds.splice(0))
+    // A single change can contain more lines than a function can accept as arguments.
+    for (const row of dels) rows.push(row)
+    for (const row of adds) rows.push(row)
+    dels.length = adds.length = 0
   }
   for (const line of lines) {
     if (line.left?.kind === 'ctx' && line.right) {

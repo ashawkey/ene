@@ -75,6 +75,8 @@ export class ResilientSocket {
   private connect = () => {
     if (this.disposed) return
     this.clear('retry', 'connect', 'ping', 'pong')
+    // Manual Retry can arrive during the handshake or before the first frame.
+    this.closeCurrent()
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       this.setStatus('offline')
       return
@@ -135,15 +137,20 @@ export class ResilientSocket {
     this.timers.retry = window.setTimeout(this.connect, backoffDelay(this.attempt++))
   }
 
-  private drop(ws: WebSocket) {
-    if (this.ws !== ws) return
+  private closeCurrent() {
+    const ws = this.ws
     this.ws = null
-    this.clear('connect', 'ping', 'pong')
     try {
-      ws.close()
+      ws?.close()
     } catch {
       // Already closing.
     }
+  }
+
+  private drop(ws: WebSocket) {
+    if (this.ws !== ws) return
+    this.clear('connect', 'ping', 'pong')
+    this.closeCurrent()
     this.scheduleRetry()
   }
 
@@ -210,13 +217,7 @@ export class ResilientSocket {
     window.removeEventListener('online', this.check)
     window.removeEventListener('offline', this.wentOffline)
     document.removeEventListener('visibilitychange', this.onVisibility)
-    const ws = this.ws
-    this.ws = null
-    try {
-      ws?.close()
-    } catch {
-      // Ignore.
-    }
+    this.closeCurrent()
     this.listeners.clear()
   }
 }

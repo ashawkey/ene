@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError, checkZip, createFolder, existingUploads, fileDiff, fileLog, findFiles, listChanges, listFiles, readFile, uploadRaw } from '../lib/api'
+import { highlight } from '../lib/highlight'
+import { splitLines } from '../lib/splitDiff'
 import { resetTransfers } from '../lib/transfers'
 import type { DirEntry, DirListing, GitChange, GitChanges } from '../lib/protocol'
 import { FileBrowser, FileViewer } from './Files'
@@ -20,6 +22,9 @@ vi.mock('../lib/api', async (importOriginal) => ({
   existingUploads: vi.fn(),
   uploadRaw: vi.fn(),
 }))
+
+vi.mock('../lib/highlight', { spy: true })
+vi.mock('../lib/splitDiff', { spy: true })
 
 vi.mock('./ui', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./ui')>()),
@@ -248,7 +253,9 @@ const serveText = (path: string, text: string) => {
 }
 
 describe('file viewer', () => {
-  it('mentions the lines picked in the gutter', async () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('copies and mentions the lines picked in the gutter', async () => {
     serveText('a.py', 'one\ntwo\nthree\nfour\n')
     const onMention = vi.fn()
     const { container } = render(<FileViewer sessionId="s1" path="a.py" onClose={() => {}} onMention={onMention} />)
@@ -258,6 +265,8 @@ describe('file viewer', () => {
     fireEvent.mouseDown(gutter(4), { shiftKey: true })
     expect(screen.getByText('Lines 2–4')).toBeInTheDocument()
     expect(container.querySelectorAll('.code-line.selected')).toHaveLength(3)
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Copy lines' })) })
+    expect(copyText).toHaveBeenCalledWith('two\nthree\nfour')
     fireEvent.click(screen.getByRole('button', { name: 'Mention' }))
     expect(onMention).toHaveBeenCalledWith('a.py:2-4')
     fireEvent.mouseDown(gutter(1))
@@ -280,6 +289,29 @@ describe('file viewer', () => {
     await waitFor(() => expect(container.querySelector('.code-line.target')).toHaveAttribute('data-line', '2'))
     fireEvent.keyDown(input, { key: 'Escape' })
     expect(screen.queryByRole('textbox', { name: 'Find in file' })).toBeNull()
+  })
+
+  it('keeps live code ranges when stepping through matches across syntax spans', async () => {
+    const highlights = new Map<string, Set<Range>>()
+    vi.stubGlobal('CSS', { highlights })
+    vi.stubGlobal('Highlight', class extends Set<Range> {
+      constructor(...ranges: Range[]) { super(ranges) }
+    })
+    // Cross the 200-line chunk boundary between the two matches.
+    serveText('a.py', 'return Alpha' + '\n'.repeat(200) + 'return alpha\n')
+    render(<FileViewer sessionId="s1" path="a.py" onClose={() => {}} onMention={() => {}} />)
+    fireEvent.click(await screen.findByRole('button', { name: /Find in file/ }))
+    const input = screen.getByRole('textbox', { name: 'Find in file' })
+    fireEvent.change(input, { target: { value: 'return alpha' } })
+    await screen.findByText('1/2')
+    const all = highlights.get('ene-find')!
+    expect(Array.from(highlights.get('ene-find-current')!, String)).toEqual(['return Alpha'])
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(highlights.get('ene-find')).toBe(all)
+    expect(Array.from(all, String)).toEqual(['return Alpha', 'return alpha'])
+    expect(Array.from(highlights.get('ene-find-current')!, String)).toEqual(['return alpha'])
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(highlights.size).toBe(0)
   })
 
   it('says when the hub is too old to have file history', async () => {
@@ -332,8 +364,34 @@ describe('file viewer', () => {
     fireEvent.change(input, { target: { value: 'setup' } })
     expect(await screen.findByText('1/2')).toBeInTheDocument()
     expect(container.querySelector('.viewer-markdown')).not.toBeNull()
+    expect(screen.getByText(/4 lines/)).toBeInTheDocument()
+    expect(highlight).not.toHaveBeenCalled()
     fireEvent.change(input, { target: { value: ':3' } })
     await waitFor(() => expect(container.querySelector('.code-line.target')).toHaveAttribute('data-line', '3'))
+    expect(highlight).toHaveBeenCalledTimes(1)
+  })
+
+  it('only computes the visible diff and shares its rows with the header stats', async () => {
+    const text = '# New\n'
+    serveText('README.md', text)
+    vi.mocked(fileDiff).mockResolvedValue({ path: 'README.md', status: 'modified', old: '# Old\n', new: text, binary: false, too_large: false })
+    render(<FileViewer sessionId="s1" path="README.md" onClose={() => {}} onMention={() => {}} />)
+    const changes = await screen.findByRole('tab', { name: 'Changes' })
+    expect(splitLines).not.toHaveBeenCalled()
+    fireEvent.click(changes)
+    expect(screen.getByText('+1')).toBeInTheDocument()
+    expect(screen.getByText('−1')).toBeInTheDocument()
+    expect(splitLines).toHaveBeenCalledExactlyOnceWith('# Old\n', text)
+    // Only SplitDiff's two sides need highlighting, not a hidden Source view.
+    expect(highlight).toHaveBeenCalledTimes(2)
+    const source = screen.getByRole('tab', { name: 'Source' })
+    fireEvent.click(source)
+    expect(highlight).toHaveBeenCalledTimes(3)
+    fireEvent.click(screen.getByRole('tab', { name: 'Preview' }))
+    fireEvent.click(source)
+    expect(highlight).toHaveBeenCalledTimes(3)
+    fireEvent.click(changes)
+    expect(splitLines).toHaveBeenCalledTimes(1)
   })
 
   it('lists the file history and shows a commit diff', async () => {
@@ -349,11 +407,14 @@ describe('file viewer', () => {
     })
     const { container } = render(<FileViewer sessionId="s1" path="b.py" view="history" onClose={() => {}} onMention={() => {}} />)
     expect(await screen.findByText('extend b')).toBeInTheDocument()
+    expect(highlight).not.toHaveBeenCalled()
     expect(screen.getByText('from elsewhere').closest('button')).toBeDisabled()
     vi.mocked(fileDiff).mockResolvedValue({ path: 'a.py', status: 'added', old: '', new: 'one\n', binary: false, too_large: false })
     fireEvent.click(screen.getByText('add a'))
     await waitFor(() => expect(container.querySelector('.split-diff')).not.toBeNull())
     expect(fileDiff).toHaveBeenLastCalledWith('s1', 'a.py', 'e'.repeat(40))
+    expect(splitLines).toHaveBeenCalledExactlyOnceWith('', 'one\n')
+    expect(screen.getByText('+1')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Back to history' }))
     expect(screen.getByText('extend b')).toBeInTheDocument()
   })
@@ -366,6 +427,7 @@ describe('file viewer', () => {
     const { container } = render(<FileViewer sessionId="s1" path="run.sh" changed onClose={() => {}} onMention={() => {}} />)
     await waitFor(() => expect(container.querySelector('.code-view')).not.toBeNull())
     expect(container.querySelector('.split-diff')).toBeNull()
+    expect(splitLines).not.toHaveBeenCalled()
     expect(screen.getByText(/2 lines/)).toBeInTheDocument()
   })
 

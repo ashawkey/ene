@@ -44,8 +44,6 @@ export function useSession(sessionId: string, onGone: () => void, visible = true
   // Largest frame the hub accepts (from the state frame); a bigger one would
   // close the socket, and an outbox entry would then be re-sent forever.
   const frameLimit = useRef(Infinity)
-  // The state frame marks the end of replay; only live questions make sound.
-  const replayThrough = useRef(Infinity)
 
   const setDraft = useCallback((text: string) => {
     draftRef.current = text
@@ -135,9 +133,8 @@ export function useSession(sessionId: string, onGone: () => void, visible = true
     }
   }, [restoreDraft, setDraft, updateOutbox])
 
-  // Streaming deltas can arrive hundreds of times a second, each as its own
-  // socket task; render them at most once per frame. Any other event renders
-  // immediately (and carries the pending deltas with it).
+  // Deltas and replay bursts arrive as separate socket tasks. Render at most
+  // once per frame until the last replay event or an ordinary live event.
   const frame = useRef<number | null>(null)
   // A hidden pane folds events into the view without rendering them; it
   // catches up in one render when shown again.
@@ -167,7 +164,6 @@ export function useSession(sessionId: string, onGone: () => void, visible = true
     if (message.type === 'state') {
       if (typeof raw.csrf === 'string') setCsrf(raw.csrf)
       if (typeof raw.max_frame_bytes === 'number') frameLimit.current = raw.max_frame_bytes
-      if (typeof raw.latest_seq === 'number') replayThrough.current = raw.latest_seq
     }
     const [next, signals] = reduce(viewRef.current, message)
     if (next !== viewRef.current) {
@@ -184,12 +180,13 @@ export function useSession(sessionId: string, onGone: () => void, visible = true
         onLegacyFork?.(sessionId, false)
       }
       const newQuestion = message.type === 'prompt_open' && typeof message.seq === 'number' &&
-        message.seq > replayThrough.current && next.prompt && next.prompt.id !== viewRef.current.prompt?.id
+        next.replayThrough !== null && message.seq > next.replayThrough && next.prompt && next.prompt.id !== viewRef.current.prompt?.id
       viewRef.current = next
       if (newQuestion) onQuestion?.()
+      const replay = typeof message.seq === 'number' && next.replayThrough !== null && message.seq < next.replayThrough
       if (!visibleRef.current) {
         // Rendered when the pane is shown again.
-      } else if (!BATCHED.has(message.type)) commit()
+      } else if (!replay && !BATCHED.has(message.type)) commit()
       else if (frame.current === null) {
         frame.current = requestAnimationFrame(() => {
           frame.current = null

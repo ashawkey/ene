@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp, History, MessagesSquare } from 'lucide-react'
-import type { RefObject } from 'react'
+import type { ReactNode, RefObject } from 'react'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { shellLanguageForWorkspace } from '../lib/highlight'
@@ -85,6 +85,66 @@ function keyedTopItem(element: HTMLElement): { key: string; offset: number } | n
   return { key: first.dataset.key, offset: first.getBoundingClientRect().top - element.getBoundingClientRect().top }
 }
 
+// Only split at user messages: a tool run or reply + round footer must stay
+// together. Sequence buckets keep React keys stable when older pages arrive.
+const BLOCK_EVENTS = 128
+function timelineBlocks(items: TimelineItem[], pagedByTurn: boolean) {
+  const blocks: Array<{ key: number; items: TimelineItem[] }> = []
+  if (!items.length) return blocks
+  // ProcessViewer can prepend part of a turn. Keep one stable parent there
+  // so rows on either side of its page boundary never move between blocks.
+  if (!pagedByTurn) return [{ key: 0, items }]
+  let start = 0
+  let key = Math.floor(items[0].seq / BLOCK_EVENTS)
+  for (let i = 1; i < items.length; i++) {
+    if (items[i].kind !== 'user') continue
+    const next = Math.floor(items[i].seq / BLOCK_EVENTS)
+    if (next <= key) continue
+    blocks.push({ key, items: items.slice(start, i) })
+    start = i
+    key = next
+  }
+  blocks.push({ key, items: start ? items.slice(start) : items })
+  return blocks
+}
+
+type BlockProps = {
+  items: TimelineItem[]
+  live: boolean
+  tail: boolean
+  currentKey: string | null
+  detailFrom: number | null
+  render: (item: TimelineItem, live: boolean, round?: RoundStats) => ReactNode
+}
+
+// No DOM wrapper: scrolling, search and layout still see the same top-level
+// rows. The reducer preserves item identity except where a frame made edits.
+const TimelineBlock = memo(function TimelineBlock({ items, live, tail, currentKey, detailFrom, render }: BlockProps) {
+  const nodes = useMemo(() => groupItems(items, live && tail), [items, live, tail])
+  const rows = nodes.map((node) => {
+    const first = node.kind === 'item' ? node.item : node.items[0]
+    const key = node.kind === 'item' ? first.key : node.key
+    const kind = node.kind === 'item' ? first.kind : 'group'
+    return (
+      <div className={`t-item k-${kind} ${currentKey === key ? 'current' : ''}`} key={key} data-key={key} data-seq={first.seq || undefined}>
+        {node.kind === 'item' ? render(node.item, live, node.round?.round)
+          : <ActivityGroup items={node.items} live={node.live} render={render} />}
+      </div>
+    )
+  })
+  if (detailFrom !== null) {
+    const index = nodes.findIndex((node) => (node.kind === 'item' ? node.item.seq : node.items[0].seq) >= detailFrom)
+    rows.splice(index < 0 ? rows.length : index, 0,
+      <div className="notice debug" key="condensed">
+        <History size={14} /><span>{index < 0 && tail ? 'Earlier tool activity is no longer retained.' : 'Earlier tool activity is no longer retained; only the conversation is shown above.'}</span>
+      </div>,
+    )
+  }
+  return rows
+}, (a, b) => a.render === b.render && a.live === b.live && a.tail === b.tail &&
+  a.currentKey === b.currentKey && a.detailFrom === b.detailFrom &&
+  (a.items === b.items || (a.items.length === b.items.length && a.items.every((item, index) => item === b.items[index]))))
+
 // Memoized: parent re-renders (session list updates, composer typing) must
 // not walk the whole transcript.
 export const Timeline = memo(function Timeline({
@@ -100,6 +160,7 @@ export const Timeline = memo(function Timeline({
   onTurn,
   forkTimes,
   onLoadOlder,
+  pagedByTurn = true,
   memoryKey,
 }: {
   view: SessionView
@@ -121,6 +182,8 @@ export const Timeline = memo(function Timeline({
   forkTimes?: ReadonlySet<number>
   /** Request the page of history before the oldest loaded item. */
   onLoadOlder?: () => void
+  /** False when older pages can start in the middle of a turn. */
+  pagedByTurn?: boolean
 }) {
   const scroller = useRef<HTMLDivElement>(null)
   const memory = useRef<ScrollMemory>(
@@ -147,7 +210,7 @@ export const Timeline = memo(function Timeline({
   const [canUp, setCanUp] = useState(false)
   const [canDown, setCanDown] = useState(false)
   const live = view.operationId !== null
-  const nodes = useMemo(() => groupItems(view.items, live), [view.items, live])
+  const blocks = useMemo(() => timelineBlocks(view.items, pagedByTurn), [view.items, pagedByTurn])
 
   // Show each jump button only while the view is away from that edge.
   const measure = useCallback(() => {
@@ -328,13 +391,12 @@ export const Timeline = memo(function Timeline({
   // Where full detail begins: above it, only the conversation was retained.
   // Marked once the condensed part is loaded, or when nothing is older.
   const detailFrom = view.detailFrom
-  const condensedAt = useMemo(() => {
-    if (detailFrom === null || !nodes.length) return -1
-    const index = nodes.findIndex((node) =>
-      (node.kind === 'item' ? node.item.seq : node.items[0].seq) >= detailFrom)
-    if (index < 0) return nodes.length
-    return index > 0 || historyBefore === null ? index : -1
-  }, [nodes, detailFrom, historyBefore])
+  const condensedBlock = useMemo(() => {
+    if (detailFrom === null || !blocks.length) return -1
+    const index = blocks.findIndex((block) => block.items[0].seq >= detailFrom)
+    if (index === 0) return historyBefore === null ? 0 : -1
+    return index < 0 ? blocks.length - 1 : index - 1
+  }, [blocks, detailFrom, historyBefore])
   useEffect(() => {
     const element = scroller.current
     const target = sentinel.current
@@ -405,7 +467,7 @@ export const Timeline = memo(function Timeline({
     pinned.current = false
   }, [stopSettling])
   const { currentKey, status } = useConversationFind({
-    scroller, pattern: find, scope: findScope, content: view.items, step: findStep, onReveal: releaseTail,
+    scroller, pattern: find, scope: findScope, step: findStep, onReveal: releaseTail,
   })
   useEffect(() => { onFindStatus?.(status) }, [status, onFindStatus])
 
@@ -427,8 +489,6 @@ export const Timeline = memo(function Timeline({
     }
   }, [onOpenFile, shell, onTurn, live, startSeq, forkTimes])
 
-  const mark = (key: string) => (currentKey === key ? 'current' : '')
-
   return (
     <OpenFileContext.Provider value={onOpenFile ?? null}>
       <div
@@ -445,30 +505,20 @@ export const Timeline = memo(function Timeline({
           {historyBefore !== null && onLoadOlder ? (
             <div className="notice debug" ref={sentinel}><Spinner size={14} /><span>Loading earlier history…</span></div>
           ) : null}
-          {nodes.length === 0 && historyBefore === null ? (
+          {blocks.length === 0 && historyBefore === null ? (
             <Empty icon={MessagesSquare}>{onOpenFile ? 'Send a message to start.' : 'No messages yet.'}</Empty>
           ) : null}
-          {nodes.flatMap((node, index) => [...(index === condensedAt ? [(
-            <div className="notice debug" key="condensed">
-              <History size={14} /><span>Earlier tool activity is no longer retained; only the conversation is shown above.</span>
-            </div>
-          )] : []), node.kind === 'item' ? (
-            <div className={`t-item k-${node.item.kind} ${mark(node.item.key)}`} key={node.item.key} data-key={node.item.key} data-seq={node.item.seq || undefined}>
-              {renderItem(node.item, live, node.round?.round)}
-            </div>
-          ) : (
-            <div
-              className={`t-item k-group ${mark(node.key)}`}
-              key={node.key}
-              data-key={node.key}
-              data-seq={node.items[0].seq || undefined}
-            >
-              <ActivityGroup items={node.items} live={node.live} render={renderItem} />
-            </div>
-          )])}
-          {condensedAt === nodes.length ? (
-            <div className="notice debug"><History size={14} /><span>Earlier tool activity is no longer retained.</span></div>
-          ) : null}
+          {blocks.map((block, index) => (
+            <TimelineBlock
+              key={block.key}
+              items={block.items}
+              live={live}
+              tail={index === blocks.length - 1}
+              currentKey={currentKey && block.items.some((item) => item.key === currentKey) ? currentKey : null}
+              detailFrom={index === condensedBlock ? detailFrom : null}
+              render={renderItem}
+            />
+          ))}
         </div>
         {canUp || canDown ? (
           <div className="jump-stack">

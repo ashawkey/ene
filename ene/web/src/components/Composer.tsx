@@ -673,6 +673,18 @@ function PendingChip({
   )
 }
 
+const pendingOptions = new Map<string, ReturnType<typeof sessionOptions>>()
+
+function initialOptions(cwd: string) {
+  const pending = pendingOptions.get(cwd)
+  if (pending) return pending
+  const request = sessionOptions(cwd)
+  pendingOptions.set(cwd, request)
+  const clear = () => pendingOptions.delete(cwd)
+  request.then(clear, clear)
+  return request
+}
+
 /** Configured models and reasoning efforts; `reload` refetches after config edits. */
 function useSessionOptions(cwd: string): [{ models: string[]; model_ids: Record<string, string>; reasoning_efforts: string[] }, () => void] {
   const [options, setOptions] = useState<{ models: string[]; model_ids: Record<string, string>; reasoning_efforts: string[] }>({
@@ -680,14 +692,15 @@ function useSessionOptions(cwd: string): [{ models: string[]; model_ids: Record<
     model_ids: {},
     reasoning_efforts: [],
   })
-  const reload = useCallback(() => {
+  const reload = useCallback((initial = false) => {
     if (shareBase) return // The configured model directory is a hub endpoint.
-    sessionOptions(cwd).then(
+    const request = initial ? initialOptions(cwd) : sessionOptions(cwd)
+    request.then(
       (data) => setOptions({ models: data.models, model_ids: data.model_ids ?? {}, reasoning_efforts: data.reasoning_efforts }),
       () => {},
     )
   }, [cwd])
-  useEffect(reload, [reload])
+  useEffect(() => reload(true), [reload])
   return [options, reload]
 }
 

@@ -10,6 +10,7 @@ Nothing here writes to disk; uploads live in :mod:`ene.hub.transfers`.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import mimetypes
 import os
@@ -18,6 +19,7 @@ import stat
 import subprocess
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 
@@ -448,11 +450,20 @@ def _tracking(base: Path) -> dict:
     return {"upstream": upstream.stdout.strip(), "behind": int(numbers[0]), "ahead": int(numbers[1])}
 
 
-def _git_text(data: bytes | None) -> tuple[str, bool, bool]:
+@dataclass(frozen=True)
+class _LargeBlob:
+    size: int
+    oid: str = ""  # Worktree files need an ID only when sizes match.
+
+
+_DiffContent = bytes | _LargeBlob | None
+
+
+def _git_text(data: _DiffContent) -> tuple[str, bool, bool]:
     """``(text, binary, too_large)`` for one side of a diff."""
     if data is None:
         return "", False, False
-    if len(data) > MAX_TEXT_BYTES:
+    if isinstance(data, _LargeBlob) or len(data) > MAX_TEXT_BYTES:
         return "", False, True
     if _is_binary(data[:BINARY_SNIFF_BYTES]):
         return "", True, False
@@ -489,15 +500,45 @@ def _git_path(root: str | Path, relative: str) -> tuple[Path, Path, Path, str]:
     return base, target, repo, repo_path
 
 
-def _git_blob(repo: Path, spec: str) -> bytes | None:
-    """Contents of ``<rev>:<path>``, or None when it does not exist there."""
+def _git_blob(repo: Path, rev: str, path: str) -> _DiffContent:
+    """Look up size and ID first; fetch only previewable blobs, pinned by ID."""
     try:
+        entry = subprocess.run(
+            ["git", "--literal-pathspecs", "ls-tree", "-lz", rev, "--", path],
+            cwd=repo, capture_output=True, timeout=GIT_TIMEOUT,
+        )
+        fields = entry.stdout.partition(b"\t")[0].split()
+        if entry.returncode or len(fields) != 4 or fields[1] != b"blob" or not fields[3].isdigit():
+            return None
+        oid, size = fields[2].decode("ascii"), int(fields[3])
+        if size > MAX_TEXT_BYTES:
+            return _LargeBlob(size, oid)
         result = subprocess.run(
-            ["git", "cat-file", "blob", spec], cwd=repo, capture_output=True, timeout=GIT_TIMEOUT,
+            ["git", "cat-file", "blob", oid], cwd=repo, capture_output=True, timeout=GIT_TIMEOUT,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise WorkspaceError("Could not read the Git history.") from exc
     return result.stdout if result.returncode == 0 else None
+
+
+def _worktree_blob(target: Path, old: _DiffContent) -> _DiffContent:
+    try:
+        if not target.is_file():
+            return None
+        with target.open("rb") as handle:
+            size = os.fstat(handle.fileno()).st_size
+            if size <= MAX_TEXT_BYTES:
+                return handle.read(MAX_TEXT_BYTES + 1)  # Bound reads even if the file grows.
+            if not isinstance(old, _LargeBlob) or size != old.size:
+                return _LargeBlob(size)
+            # Compare raw bytes, not Git's filtered/indexed version of the file.
+            digest = hashlib.sha1(usedforsecurity=False) if len(old.oid) == 40 else hashlib.sha256()
+            digest.update(f"blob {size}\0".encode("ascii"))
+            while chunk := handle.read(128 * 1024):
+                digest.update(chunk)
+            return _LargeBlob(size, digest.hexdigest())
+    except OSError as exc:
+        raise WorkspaceError("File is not readable.", 403) from exc
 
 
 def _commit(value: str) -> str:
@@ -513,22 +554,19 @@ def git_diff(root: str | Path, relative: str, commit: str = "") -> dict:
     base, target, repo, repo_path = _git_path(root, relative)
     if commit:
         commit = _commit(commit)
-        old_bytes = _git_blob(repo, f"{commit}^:{repo_path}")
-        new_bytes = _git_blob(repo, f"{commit}:{repo_path}")
+        before = _git_blob(repo, f"{commit}^", repo_path)
+        after = _git_blob(repo, commit, repo_path)
     else:
-        old_bytes = _git_blob(repo, f"HEAD:{repo_path}")
-        try:
-            new_bytes = target.read_bytes() if target.is_file() else None
-        except OSError as exc:
-            raise WorkspaceError("File is not readable.", 403) from exc
-    if old_bytes is None and new_bytes is None:
+        before = _git_blob(repo, "HEAD", repo_path)
+        after = _worktree_blob(target, before)
+    if before is None and after is None:
         raise WorkspaceError("Path not found.", 404)
-    old, old_binary, old_large = _git_text(old_bytes)
-    new, new_binary, new_large = _git_text(new_bytes)
+    old, old_binary, old_large = _git_text(before)
+    new, new_binary, new_large = _git_text(after)
     status = (
-        "added" if old_bytes is None
-        else "deleted" if new_bytes is None
-        else "modified" if old_bytes != new_bytes
+        "added" if before is None
+        else "deleted" if after is None
+        else "modified" if before != after
         else "unchanged"
     )
     return {

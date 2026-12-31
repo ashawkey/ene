@@ -54,7 +54,7 @@ beforeEach(() => {
   vi.mocked(sessionPeers).mockResolvedValue([])
   vi.mocked(pathCompletions).mockResolvedValue(['@ene/'])
   // Model choices load only in the picker tests, so other updates stay inside act().
-  vi.mocked(sessionOptions).mockReturnValue(new Promise(() => {}))
+  vi.mocked(sessionOptions).mockRejectedValue(new Error('No model choices'))
 })
 
 afterEach(() => {
@@ -498,6 +498,26 @@ async function choicesOf(select: HTMLElement) {
 describe('model picker', () => {
   beforeEach(() => {
     vi.mocked(sessionOptions).mockResolvedValue({ models: ['fast', 'smart'], default_model: 'fast', personas: [], default_persona: 'coder', reasoning_efforts: ['low', 'high'], default_reasoning_efforts: {} })
+  })
+
+  it('shares only in-flight loads for the same workspace', async () => {
+    render(<><Input effort="high" /><Input sessionId="s2" effort="high" /><Input sessionId="s3" cwd="/other" /></>)
+    expect(vi.mocked(sessionOptions).mock.calls).toEqual([['/work'], ['/other']])
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    for (const picker of screen.getAllByRole('combobox', { name: 'Reasoning effort' })) {
+      expect(picker).toBeEnabled()
+    }
+    await act(async () => { render(<Input sessionId="s4" />) })
+    expect(sessionOptions).toHaveBeenCalledTimes(3)
+  })
+
+  it('refreshes on open even while the initial load is pending', async () => {
+    vi.mocked(sessionOptions).mockResolvedValueOnce({
+      models: ['fast'], default_model: 'fast', personas: [], default_persona: 'coder', reasoning_efforts: [], default_reasoning_efforts: {},
+    })
+    render(<Input />)
+    expect(await choicesOf(screen.getByRole('combobox', { name: 'Model' }))).toEqual(['fast', 'smart'])
+    expect(sessionOptions).toHaveBeenCalledTimes(2)
   })
 
   it('sets reasoning effort through its select, even mid-round', async () => {

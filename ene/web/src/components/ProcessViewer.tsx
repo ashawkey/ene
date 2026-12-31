@@ -292,6 +292,7 @@ function ChatView({
           handle={handle}
           onOpenFile={onOpenFile}
           onLoadOlder={loadOlder}
+          pagedByTurn={false}
         />
       )}
       {running ? (
