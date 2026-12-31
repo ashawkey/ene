@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { readProcessOutput, stopProcess } from '../lib/api'
 import type { ProcessActivity } from '../lib/protocol'
@@ -35,6 +35,10 @@ describe('logSegments', () => {
 })
 
 describe('ProcessViewer', () => {
+  beforeEach(() => {
+    HTMLElement.prototype.scrollTo = () => {}
+  })
+
   it('keeps the stop button armed again soon after for the full delay', async () => {
     vi.useFakeTimers()
     try {
@@ -81,5 +85,123 @@ describe('ProcessViewer', () => {
     )
     expect(await screen.findByText('Working…')).toBeTruthy()
     expect(screen.queryByText('Completed')).toBeNull()
+    expect(await screen.findByText('reply 1')).toBeTruthy()
+  })
+
+  it('waits until multi-page catch-up finishes before mounting the timeline and mounts only the tail page first', async () => {
+    let resolveSecond!: (value: { start: number; end: number; size: number; status: 'exited'; events: Array<{ seq: number; type: string; data: Record<string, unknown> }> }) => void
+    const secondPage = new Promise<{ start: number; end: number; size: number; status: 'exited'; events: Array<{ seq: number; type: string; data: Record<string, unknown> }> }>((resolve) => {
+      resolveSecond = resolve
+    })
+    const firstEvents = Array.from({ length: 30 }, (_, i) => ({
+      seq: i + 1,
+      type: 'user_message',
+      data: { text: `early-msg-${i + 1}`, source: 'task' },
+    }))
+    const secondEvents = Array.from({ length: 30 }, (_, i) => ({
+      seq: i + 31,
+      type: 'user_message',
+      data: { text: `late-msg-${i + 31}`, source: 'task' },
+    }))
+    vi.mocked(readProcessOutput)
+      .mockResolvedValueOnce({ start: 0, end: 100, size: 200, status: 'exited', events: firstEvents })
+      .mockReturnValueOnce(secondPage)
+
+    const process = {
+      process_id: 'a2', label: 'long run', command: 'subagent (coder)', elapsed_seconds: 30, last_line: '',
+      watching: false, status: 'exited', exit_code: 0, log_bytes: 0, events_bytes: 200, kind: 'agent',
+    } as ProcessActivity
+    const { container } = render(
+      <ProcessViewer sessionId="s1" process={process} receivedAt={Date.now()} connected onClose={() => {}} onOpenFile={() => {}} />,
+    )
+
+    // After page 1 resolves, page 2 is still in flight: keep showing the spinner
+    // instead of mounting the oldest messages and jumping page by page.
+    await act(async () => { await Promise.resolve() })
+    expect(container.querySelector('.proc-loading')).not.toBeNull()
+    expect(screen.queryByText('early-msg-1')).toBeNull()
+
+    await act(async () => {
+      resolveSecond({ start: 100, end: 200, size: 200, status: 'exited', events: secondEvents })
+      await secondPage
+    })
+
+    // Once caught up, the newest messages are mounted immediately while older
+    // messages stay deferred behind the earlier-history sentinel.
+    expect(await screen.findByText('late-msg-60')).toBeTruthy()
+    expect(screen.queryByText('early-msg-1')).toBeNull()
+    expect(screen.getByText('Loading earlier history…')).toBeTruthy()
+  })
+
+  it('reveals earlier pages when the timeline loads older history', async () => {
+    let triggerIntersect: (() => void) | null = null
+    class FakeIntersectionObserver {
+      private cb: IntersectionObserverCallback
+      constructor(cb: IntersectionObserverCallback) { this.cb = cb }
+      observe(target: Element) {
+        triggerIntersect = () => this.cb([{ isIntersecting: true, target } as IntersectionObserverEntry], this as unknown as IntersectionObserver)
+      }
+      disconnect() {}
+      unobserve() {}
+      takeRecords() { return [] }
+      root = null
+      rootMargin = ''
+      thresholds = []
+    }
+    vi.stubGlobal('IntersectionObserver', FakeIntersectionObserver)
+    try {
+      const events = Array.from({ length: 60 }, (_, i) => ({
+        seq: i + 1,
+        type: 'user_message',
+        data: { text: `turn-msg-${i + 1}`, source: 'task' },
+      }))
+      vi.mocked(readProcessOutput).mockResolvedValueOnce({
+        start: 0, end: 200, size: 200, status: 'exited', events,
+      })
+      const process = {
+        process_id: 'a3', label: 'paged', command: 'subagent (coder)', elapsed_seconds: 10, last_line: '',
+        watching: false, status: 'exited', exit_code: 0, log_bytes: 0, events_bytes: 200, kind: 'agent',
+      } as ProcessActivity
+      render(
+        <ProcessViewer sessionId="s1" process={process} receivedAt={Date.now()} connected onClose={() => {}} onOpenFile={() => {}} />,
+      )
+      expect(await screen.findByText('turn-msg-60')).toBeTruthy()
+      expect(screen.queryByText('turn-msg-1')).toBeNull()
+      expect(triggerIntersect).not.toBeNull()
+      act(() => { triggerIntersect?.() })
+      expect(await screen.findByText('turn-msg-1')).toBeTruthy()
+      expect(screen.queryByText('Loading earlier history…')).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('keeps initial catch-up batching and tail pagination intact when retrying after a read error', async () => {
+    const events = Array.from({ length: 60 }, (_, i) => ({
+      seq: i + 1,
+      type: 'user_message',
+      data: { text: `retry-msg-${i + 1}`, source: 'task' },
+    }))
+    vi.mocked(readProcessOutput)
+      .mockRejectedValueOnce(new Error('transient failure'))
+      .mockResolvedValueOnce({ start: 0, end: 100, size: 200, status: 'exited', events: events.slice(0, 30) })
+      .mockResolvedValueOnce({ start: 100, end: 200, size: 200, status: 'exited', events: events.slice(30) })
+
+    const process = {
+      process_id: 'a4', label: 'retry run', command: 'subagent (coder)', elapsed_seconds: 12, last_line: '',
+      watching: false, status: 'exited', exit_code: 0, log_bytes: 0, events_bytes: 200, kind: 'agent',
+    } as ProcessActivity
+    render(
+      <ProcessViewer sessionId="s1" process={process} receivedAt={Date.now()} connected onClose={() => {}} onOpenFile={() => {}} />,
+    )
+
+    expect(await screen.findByText('Could not read the conversation.')).toBeTruthy()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    })
+
+    expect(await screen.findByText('retry-msg-60')).toBeTruthy()
+    expect(screen.queryByText('retry-msg-1')).toBeNull()
+    expect(screen.getByText('Loading earlier history…')).toBeTruthy()
   })
 })

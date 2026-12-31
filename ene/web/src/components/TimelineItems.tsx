@@ -26,7 +26,7 @@ import {
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { createContext, memo, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createContext, memo, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { parseAnsi } from '../lib/ansi'
 import { rawFileUrl } from '../lib/api'
@@ -298,23 +298,61 @@ function ToolImagePreview({ image, onOpenFile }: { image: ToolImage; onOpenFile?
   ) : <div className="tool-image">{img}</div>
 }
 
+// One shared ResizeObserver across all ToolCall headers avoids allocating a
+// separate observer per mounted row.
+const clipListeners = new WeakMap<Element, () => void>()
+let clipObserverCtor: typeof ResizeObserver | null = null
+let clipObserver: ResizeObserver | null = null
+
+function observeClip(element: HTMLElement, listener: () => void) {
+  if (typeof ResizeObserver === 'undefined') return
+  if (clipObserver === null || clipObserverCtor !== ResizeObserver) {
+    clipObserverCtor = ResizeObserver
+    clipObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) clipListeners.get(entry.target)?.()
+    })
+  }
+  clipListeners.set(element, listener)
+  clipObserver.observe(element)
+}
+
+function unobserveClip(element: HTMLElement) {
+  clipListeners.delete(element)
+  clipObserver?.unobserve(element)
+}
+
 /**
- * Whether *element*'s single-line text is cut off by its ellipsis. The last
+ * Whether a single-line header element is cut off by its ellipsis. Returns a
+ * ref callback so mounting never forces a second React render; the last
  * measurement holds while the element is unmounted (an open step's header
  * omits the preview it measures).
  */
-function useClipped(element: HTMLElement | null, text: string): boolean {
+function useClipped(text: string): [boolean, (node: HTMLElement | null) => void] {
   const [clipped, setClipped] = useState(false)
-  useLayoutEffect(() => {
+  const elementRef = useRef<HTMLElement | null>(null)
+  const measure = useCallback(() => {
+    const element = elementRef.current
     if (!element) return
-    const measure = () => setClipped(element.scrollWidth > element.clientWidth + 1)
+    const next = element.scrollWidth > element.clientWidth + 1
+    setClipped((prev) => (prev === next ? prev : next))
+  }, [])
+
+  const ref = useCallback((node: HTMLElement | null) => {
+    const previous = elementRef.current
+    if (previous === node) return
+    if (previous) unobserveClip(previous)
+    elementRef.current = node
+    if (node) {
+      observeClip(node, measure)
+      measure()
+    }
+  }, [measure])
+
+  useLayoutEffect(() => {
     measure()
-    if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(measure)
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [element, text])
-  return clipped
+  }, [text, measure])
+
+  return [clipped, ref]
 }
 
 export type ProcessLinks = {
@@ -367,8 +405,7 @@ export const ToolCall = memo(function ToolCall({
     () => (commandPreview ? (commandPreview === command ? commandHtml : highlight(commandPreview, shell)) : null),
     [command, commandPreview, commandHtml, shell],
   )
-  const [primaryElement, setPrimaryElement] = useState<HTMLSpanElement | null>(null)
-  const clipped = useClipped(primaryElement, command ? '' : item.primary)
+  const [clipped, primaryRef] = useClipped(command ? '' : item.primary)
   const name = <span className="tool-name">{item.name || 'tool'}</span>
   const qualifiers = item.qualifiers.map((qualifier) => <span className="tool-qual" key={qualifier}>{qualifier}</span>)
   const label = (
@@ -379,7 +416,7 @@ export const ToolCall = memo(function ToolCall({
           ? <span className="tool-primary hljs" dangerouslySetInnerHTML={{ __html: commandPreviewHtml }} />
           : <span className="tool-primary">{commandPreview}</span>
       ) : item.primary ? (
-        <span className="tool-primary" ref={setPrimaryElement}>{item.primary}</span>
+        <span className="tool-primary" ref={primaryRef}>{item.primary}</span>
       ) : null}
       {!item.name && item.text ? <span className="tool-primary">{item.text}</span> : null}
       {!command ? qualifiers : null}

@@ -646,6 +646,30 @@ def test_subagent_event_log_replaces_oversized_events(tmp_path):
     assert seen[-1] == "done"
 
 
+def test_subagent_event_log_filters_high_frequency_status_noise(tmp_path):
+    events_file = tmp_path / "a1.events.jsonl"
+    log_file = tmp_path / "a1.log"
+    activity_calls = []
+    log = _SubagentEventLog(
+        events_file, log_file, lambda _line: None, on_activity=lambda: activity_calls.append(1)
+    )
+    try:
+        log(AgentEvent(seq=1, type="user_message", data={"text": "hello"}, timestamp=0.0))
+        log(AgentEvent(seq=2, type="process_status", data={"running": 1, "processes": []}, timestamp=0.1))
+        log(AgentEvent(seq=3, type="round_progress", data={"id": "r1"}, timestamp=0.2))
+        log(AgentEvent(seq=4, type="thinking_start", data={"label": "Thinking"}, timestamp=0.3))
+        log(AgentEvent(seq=5, type="thinking_update", data={"tps": 40}, timestamp=0.4))
+        log(AgentEvent(seq=6, type="thinking_stop", data={}, timestamp=0.5))
+        log(AgentEvent(seq=7, type="iteration_start", data={"n": 1}, timestamp=0.6))
+        log(AgentEvent(seq=8, type="assistant_message", data={"text": "world"}, timestamp=0.7))
+    finally:
+        log.close()
+
+    records = [json.loads(line) for line in events_file.read_text(encoding="utf-8").splitlines()]
+    assert [record["type"] for record in records] == ["user_message", "assistant_message"]
+    assert len(activity_calls) == 2
+
+
 def test_subagent_elapsed_excludes_idle_time_between_turns(monkeypatch, tmp_path):
     now = {"t": 1000.0}
     monkeypatch.setattr("ene.backend.subagents.time.time", lambda: now["t"])

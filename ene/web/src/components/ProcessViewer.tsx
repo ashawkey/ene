@@ -25,6 +25,7 @@ import { NO_AUTOFILL } from '../lib/noAutofill'
 import type { LogWindow, SubagentResult } from '../lib/processOutput'
 import { logLines, logStart, logText, useProcessEvents, useProcessLog } from '../lib/processOutput'
 import type { ProcessActivity } from '../lib/protocol'
+import { tailStartIndex } from '../lib/timeline'
 import { toast } from '../lib/toast'
 import { CopyButton } from './Markdown'
 import type { TimelineHandle } from './Timeline'
@@ -36,6 +37,8 @@ type Mode = 'chat' | 'log'
 
 const LINES_PER_BLOCK = 400
 const PIN_DISTANCE = 80
+// Top-level timeline nodes mounted initially and prepended per older-history page.
+const CHAT_PAGE_NODES = 40
 
 /**
  * Full output of one managed process. Subagents (processes that record agent
@@ -225,11 +228,57 @@ function ChatView({
   onOpenFile: (path: string) => void
 }) {
   const handle = useRef<TimelineHandle | null>(null)
+  // Mount only the newest page of nodes on open and reveal earlier history as
+  // the reader scrolls upward, keeping long subagent runs responsive.
+  const [startState, setStartState] = useState<{ resetSeq: number; index: number } | null>(null)
+  const itemsRef = useRef(view.items)
+  itemsRef.current = view.items
+  const runningRef = useRef(running)
+  runningRef.current = running
+  const resetSeqRef = useRef(view.timelineResetSeq)
+  resetSeqRef.current = view.timelineResetSeq
+
+  const effectiveStart = useMemo(() => {
+    if (startState && startState.resetSeq === view.timelineResetSeq) {
+      return Math.min(startState.index, view.items.length)
+    }
+    return loaded ? tailStartIndex(view.items, CHAT_PAGE_NODES, running) : 0
+  }, [startState, view.timelineResetSeq, view.items, loaded, running])
+  const effectiveStartRef = useRef(effectiveStart)
+  effectiveStartRef.current = effectiveStart
+
+  // Lock in the initial tail start once loaded so new streamed items never
+  // push the top of the rendered slice forward while the reader is scrolled up.
+  useEffect(() => {
+    if (!loaded) return
+    setStartState((prev) =>
+      prev && prev.resetSeq === view.timelineResetSeq
+        ? prev
+        : { resetSeq: view.timelineResetSeq, index: tailStartIndex(itemsRef.current, CHAT_PAGE_NODES, runningRef.current) },
+    )
+  }, [loaded, view.timelineResetSeq])
+
+  const loadOlder = useCallback(() => {
+    const current = effectiveStartRef.current
+    if (current <= 0) return
+    const next = tailStartIndex(itemsRef.current.slice(0, current), CHAT_PAGE_NODES, false)
+    setStartState({ resetSeq: resetSeqRef.current, index: next })
+  }, [])
+
   // Read-only: the run is live exactly while its process is.
-  const shown = useMemo(
-    () => ({ ...view, operationId: running ? 'subagent' : null, prompt: null, pending: null }),
-    [view, running],
-  )
+  const shown = useMemo(() => {
+    const items = effectiveStart > 0 ? view.items.slice(effectiveStart) : view.items
+    const historyBefore = effectiveStart > 0 ? (items[0]?.seq || effectiveStart) : null
+    return {
+      ...view,
+      items,
+      historyBefore,
+      indicator: null,
+      operationId: running ? 'subagent' : null,
+      prompt: null,
+      pending: null,
+    }
+  }, [view, running, effectiveStart])
   return (
     <>
       {error ? <ErrorBar error={error} onRetry={onRetry} /> : null}
@@ -242,6 +291,7 @@ function ChatView({
           workspace={workspace}
           handle={handle}
           onOpenFile={onOpenFile}
+          onLoadOlder={loadOlder}
         />
       )}
       {running ? (

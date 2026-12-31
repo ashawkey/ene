@@ -83,6 +83,29 @@ export type EventFeed = { view: SessionView; offset: number; result: SubagentRes
 
 export const emptyFeed = (): EventFeed => ({ view: initialView(), offset: 0, result: null })
 
+// Only conversation events affect the read-only subagent viewer; skipping
+// status noise (process_status, round_progress, thinking_start/update/stop,
+// etc.) avoids needless view churn on historical files or older workers.
+const CHAT_EVENT_TYPES = new Set([
+  'user_message',
+  'assistant_delta',
+  'assistant_message',
+  'thinking_delta',
+  'thinking',
+  'tool_start',
+  'tool_result',
+  'diff',
+  'output',
+  'system',
+  'debug',
+  'warning',
+  'error',
+  'round_stats',
+  'timeline_reset',
+  'operation_start',
+  'operation_end',
+])
+
 /** Fold one page of recorded agent events into a conversation view. */
 export function addEvents(feed: EventFeed, out: ProcessOutput): EventFeed {
   if (out.start !== feed.offset) return feed
@@ -101,6 +124,7 @@ export function addEvents(feed: EventFeed, out: ProcessOutput): EventFeed {
       }
       continue
     }
+    if (!CHAT_EVENT_TYPES.has(event.type)) continue
     if (event.type === 'user_message' || event.type === 'operation_start') {
       result = null
     }
@@ -121,6 +145,7 @@ function usePump(
   size: number,
   step: (target: number) => Promise<boolean>,
   failure: string,
+  onSettled?: () => void,
 ) {
   const [error, setError] = useState('')
   const [retry, setRetry] = useState(0)
@@ -130,6 +155,8 @@ function usePump(
   sizeRef.current = size
   const stepRef = useRef(step)
   stepRef.current = step
+  const settledRef = useRef(onSettled)
+  settledRef.current = onSettled
 
   useEffect(() => {
     alive.current = true
@@ -142,6 +169,7 @@ function usePump(
     if (!enabled || busy.current) return
     busy.current = true
     void (async () => {
+      let ok = false
       try {
         for (let guard = 0; guard < 256 && alive.current; guard++) {
           const target = sizeRef.current
@@ -152,10 +180,12 @@ function usePump(
           // newer size to aim for.
           if (!progressed && sizeRef.current === target) break
         }
+        ok = true
       } catch (exc) {
         if (alive.current) setError(errorMessage(exc, failure))
       } finally {
         busy.current = false
+        if (ok && alive.current) settledRef.current?.()
       }
     })()
   }, [enabled, size, retry, failure])
@@ -218,21 +248,39 @@ export function useProcessLog(sessionId: string, processId: string, size: number
 export function useProcessEvents(sessionId: string, processId: string, size: number, enabled: boolean) {
   const [feed, setFeed] = useState<EventFeed>(emptyFeed)
   const feedRef = useRef(feed)
+  const renderedRef = useRef(feed)
+  const knownSizeRef = useRef(0)
   const [loaded, setLoaded] = useState(false)
+  const loadedRef = useRef(false)
+
+  // Publish folded events only when the visible conversation actually changed;
+  // initial catch-up waits until the pump settles so multi-page files mount
+  // once at the tail instead of re-rendering page by page from byte 0.
+  const flush = useCallback(() => {
+    const next = feedRef.current
+    const prev = renderedRef.current
+    if (next.view !== prev.view || next.result !== prev.result) {
+      renderedRef.current = next
+      setFeed(next)
+    }
+    if (!loadedRef.current) {
+      loadedRef.current = true
+      setLoaded(true)
+    }
+  }, [])
 
   const step = useCallback(async (target: number) => {
     const offset = feedRef.current.offset
-    if (offset >= target) {
-      setLoaded(true)
-      return false
-    }
+    const known = Math.max(target, knownSizeRef.current)
+    if (offset >= known) return false
     const out = await readProcessOutput(sessionId, processId, { stream: 'events', offset })
+    knownSizeRef.current = Math.max(knownSizeRef.current, out.size)
     feedRef.current = addEvents(feedRef.current, out)
-    setFeed(feedRef.current)
-    setLoaded(true)
-    return feedRef.current.offset !== offset
-  }, [sessionId, processId])
+    const progressed = feedRef.current.offset !== offset
+    if (loadedRef.current) flush()
+    return progressed
+  }, [sessionId, processId, flush])
 
-  const pump = usePump(enabled, size, step, 'Could not read the conversation.')
+  const pump = usePump(enabled, size, step, 'Could not read the conversation.', flush)
   return { feed, loaded, error: pump.error, retry: pump.retry }
 }

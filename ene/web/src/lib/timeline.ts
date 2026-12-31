@@ -17,6 +17,21 @@ const groupable = (item: TimelineItem) =>
 // Short runs read fine inline; folding them would only add clicks.
 export const GROUP_MIN_TOOLS = 3
 
+/**
+ * Find the earliest index in *items* whose suffix renders with at least
+ * *nodeLimit* top-level nodes (or all items if fewer), aligned to a node
+ * boundary so prepending earlier pages never splits an ActivityGroup.
+ */
+export function tailStartIndex(items: TimelineItem[], nodeLimit: number, live: boolean): number {
+  if (items.length === 0 || nodeLimit <= 0) return items.length
+  const nodes = groupItems(items, live)
+  if (nodes.length <= nodeLimit) return 0
+  const target = nodes[nodes.length - nodeLimit]
+  const firstKey = target.kind === 'item' ? target.item.key : target.items[0].key
+  const index = items.findIndex((item) => item.key === firstKey)
+  return index >= 0 ? index : 0
+}
+
 /** Fold long runs of tool activity between messages into collapsible groups. */
 export function groupItems(items: TimelineItem[], live: boolean): RenderNode[] {
   const nodes: RenderNode[] = []

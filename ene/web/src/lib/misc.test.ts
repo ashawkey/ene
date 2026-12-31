@@ -4,7 +4,7 @@ import { parseAnsi, stripAnsi } from './ansi'
 import { compactNumber, duration, messageClock } from './format'
 import type { TimelineItem } from './session'
 import { backoffDelay } from './socket'
-import { groupItems } from './timeline'
+import { groupItems, tailStartIndex } from './timeline'
 
 describe('ansi', () => {
   it('splits styled spans', () => {
@@ -52,6 +52,15 @@ describe('grouping', () => {
     const nodes = groupItems([tool(1), tool(2), say(3), tool(4), tool(5), tool(6)], true)
     expect(nodes.map((node) => node.kind)).toEqual(['item', 'item', 'item', 'group'])
     expect(nodes[3]).toMatchObject({ kind: 'group', live: true })
+  })
+
+  it('aligns tailStartIndex to node boundaries without splitting an ActivityGroup', () => {
+    const items = [say(1), tool(2), tool(3), tool(4), say(5)]
+    // Top-level nodes: [say(1), group(t2..t4), say(5)]. Taking the last 2 nodes
+    // starts at t2 (index 1), keeping the whole group intact.
+    expect(tailStartIndex(items, 2, false)).toBe(1)
+    expect(tailStartIndex(items, 3, false)).toBe(0)
+    expect(tailStartIndex(items, 1, false)).toBe(4)
   })
 })
 

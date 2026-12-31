@@ -63,6 +63,32 @@ def _result_text(header: str, error: str | None, response: str | None) -> str:
     return "\n\n".join(parts)
 
 
+# Events rendered by the Web UI subagent conversation viewer. High-frequency
+# status snapshots (process_status, round_progress, thinking_start/update/stop,
+# context_status, iteration_start, etc.) are omitted so .events.jsonl stays
+# small and avoids multi-page replay stalls.
+_SUBAGENT_EVENT_TYPES = frozenset({
+    "user_message",
+    "assistant_delta",
+    "assistant_message",
+    "thinking_delta",
+    "thinking",
+    "tool_start",
+    "tool_result",
+    "diff",
+    "output",
+    "system",
+    "debug",
+    "warning",
+    "error",
+    "round_stats",
+    "timeline_reset",
+    "operation_start",
+    "operation_end",
+    "subagent_result",
+})
+
+
 class _SubagentEventLog:
     """Mirror child agent events to a JSONL event stream and a readable log."""
 
@@ -90,6 +116,7 @@ class _SubagentEventLog:
             self._skip_echo = True
 
     def __call__(self, event: AgentEvent) -> None:
+        wrote = False
         with self._lock:
             events_handle = self._events_handle
             log_handle = self._log_handle
@@ -103,28 +130,31 @@ class _SubagentEventLog:
                 # The turn prompt was already recorded as a user_message event.
                 self._skip_echo = False
                 return
-            line = json.dumps(event.to_dict(), ensure_ascii=False).encode("utf-8")
-            if len(line) > MAX_EVENT_LINE_BYTES:
-                line = json.dumps({
-                    "seq": event.seq,
-                    "type": "debug",
-                    "data": {"text": f"({event.type} event too large to display)"},
-                    "timestamp": event.timestamp,
-                }).encode("utf-8")
-            try:
-                events_handle.write(line + b"\n")
-            except OSError:
-                self._close_locked()
-                return
+            if event.type in _SUBAGENT_EVENT_TYPES:
+                line = json.dumps(event.to_dict(), ensure_ascii=False).encode("utf-8")
+                if len(line) > MAX_EVENT_LINE_BYTES:
+                    line = json.dumps({
+                        "seq": event.seq,
+                        "type": "debug",
+                        "data": {"text": f"({event.type} event too large to display)"},
+                        "timestamp": event.timestamp,
+                    }).encode("utf-8")
+                try:
+                    events_handle.write(line + b"\n")
+                except OSError:
+                    self._close_locked()
+                    return
+                wrote = True
             log_text, preview = self._format_log_line(event)
             if log_text and log_handle is not None:
                 try:
                     log_handle.write((log_text + "\n").encode("utf-8"))
+                    wrote = True
                 except OSError:
                     pass
         if preview:
             self._on_last_line(preview)
-        if self._on_activity is not None:
+        if wrote and self._on_activity is not None:
             try:
                 self._on_activity()
             except Exception:

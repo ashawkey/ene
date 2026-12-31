@@ -97,4 +97,24 @@ describe('subagent event feed', () => {
     })
     expect(feed.result).toEqual({ success: true, outcome: 'completed', error: null, tokens: 2400 })
   })
+
+  it('skips status-only noise events without replacing feed.view', () => {
+    const initial = addEvents(emptyFeed(), {
+      start: 0, end: 40, size: 100, status: 'running',
+      events: [{ seq: 1, type: 'user_message', data: { text: 'start', source: 'task' } }],
+    })
+    const noisy = addEvents(initial, {
+      start: 40, end: 100, size: 100, status: 'running',
+      events: [
+        { seq: 2, type: 'process_status', data: { running: 1, processes: [] } },
+        { seq: 3, type: 'round_progress', data: { id: 'r1' } },
+        { seq: 4, type: 'thinking_start', data: { label: 'Thinking' } },
+        { seq: 5, type: 'thinking_update', data: { tps: 50 } },
+        { seq: 6, type: 'thinking_stop', data: {} },
+      ],
+    })
+    expect(noisy.offset).toBe(100)
+    expect(noisy.view).toBe(initial.view)
+    expect(noisy.result).toBe(initial.result)
+  })
 })
