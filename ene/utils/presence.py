@@ -95,7 +95,7 @@ class WorkspacePresence:
     def refresh(self) -> list[AgentPeer]:
         """Republish this agent's record and return the live peers it can see.
 
-        Republishing every time keeps the record self-healing: ``ene clean`` or
+        Republishing every time keeps the record self-healing: ``ene clean agents`` or
         any other removal of the directory costs at most one round of mutual
         visibility rather than hiding the agent for the rest of its life.
         """
@@ -186,6 +186,20 @@ class WorkspacePresence:
         return sorted(peers, key=lambda peer: peer.started_at)
 
 
+def has_live_agents(root: Path) -> bool:
+    """Check an existing .ene directory without publishing or reaping records."""
+    directory = root / PRESENCE_DIR_NAME
+    if directory.is_symlink():
+        return True  # Don't follow links or assume the workspace is idle.
+    for path in directory.glob("*.json"):
+        if path.is_symlink() or not path.is_file():
+            continue
+        peer = _read_peer(path)
+        if peer is not None and not process_exited(peer.pid):
+            return True
+    return False
+
+
 def _read_peer(path: Path) -> AgentPeer | None:
     try:
         record = json.loads(path.read_text(encoding="utf-8"))
@@ -196,10 +210,11 @@ def _read_peer(path: Path) -> AgentPeer | None:
     try:
         pid = int(record.get("pid", 0))
         started_at = float(record.get("started_at", 0))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     agent_id = record.get("agent_id")
-    if not isinstance(agent_id, str) or not agent_id or pid <= 0:
+    max_pid = 0xFFFFFFFF if os.name == "nt" else 0x7FFFFFFF
+    if not isinstance(agent_id, str) or not agent_id or not 0 < pid <= max_pid:
         # An unusable PID cannot be probed for liveness, so treat the whole
         # record as junk and let the caller reap it.
         return None

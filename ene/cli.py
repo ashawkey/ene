@@ -217,12 +217,7 @@ def cmd_models():
 
 def cmd_storage():
     """Show allocated disk usage for each entry in the project .ene directory."""
-    from ene.utils.storage import (
-        PRESERVED_ENTRIES,
-        format_size,
-        ene_storage_dir,
-        storage_entries,
-    )
+    from ene.utils.storage import ene_storage_dir, format_size, storage_entries
 
     console = AgentConsole()
     root = ene_storage_dir()
@@ -241,14 +236,16 @@ def cmd_storage():
             entry.name,
             "directory" if entry.is_dir else "file",
             format_size(entry.size),
-            "no" if entry.name in PRESERVED_ENTRIES else "yes",
+            "yes" if entry.default_clean else "no",
         )
     table.add_section()
     table.add_row("Total", "", format_size(sum(entry.size for entry in entries)), "", style="bold")
     console.table(table)
 
 
-def cmd_clean(names: list[str] | None = None, *, history: bool = False):
+def cmd_clean(
+    names: list[str] | None = None, *, history: bool = False, dry_run: bool = False,
+):
     """Remove disposable storage, selected entries, or conversation history."""
     from ene.utils.storage import (
         clean_storage,
@@ -259,29 +256,26 @@ def cmd_clean(names: list[str] | None = None, *, history: bool = False):
     )
 
     console = AgentConsole()
-    available = {entry.name: entry for entry in storage_entries()}
     if names:
+        available = {entry.name: entry for entry in storage_entries(names=names)}
         unknown = sorted(set(names) - available.keys())
         if unknown:
-            console.error(f"Storage entry not found: {', '.join(unknown)}")
-            if available:
-                console.print(f"Available entries: {', '.join(available)}")
-            return
+            raise ValueError(f"Storage entry not found: {', '.join(unknown)}")
         entries = [available[name] for name in dict.fromkeys(names)]
     else:
         entries = cleanable_entries()
 
-    sessions = available.get("sessions")
-    if history and sessions is not None and sessions not in entries:
-        entries.append(sessions)
+    if history and "sessions" not in (names or []):
+        entries.extend(storage_entries(names={"sessions"}))
 
     if not entries:
         console.system(f"Nothing to clean in {ene_storage_dir()}")
         return
 
-    removed = clean_storage(entries=entries)
+    size = clean_storage(entries=entries, dry_run=dry_run)
     cleaned = ", ".join(entry.name for entry in entries)
-    console.system(f"Cleaned {format_size(removed)} ({cleaned}) from {ene_storage_dir()}")
+    action = "Would clean" if dry_run else "Cleaned"
+    console.system(f"{action} {format_size(size)} ({cleaned}) from {ene_storage_dir()}")
 
 
 def _editable_source() -> Path | None:
@@ -1004,7 +998,13 @@ def build_parser() -> argparse.ArgumentParser:
     notify.add_argument("--source", default="", help="label shown as notify:<SOURCE>")
     commands.add_parser("status", help="show project .ene storage usage")
     clean = commands.add_parser("clean", help="clean disposable project .ene storage")
-    clean.add_argument("entries", nargs="*", metavar="ENTRY")
+    clean.add_argument(
+        "entries", nargs="*", metavar="ENTRY",
+        help="target these .ene entries instead of the defaults",
+    )
+    clean.add_argument(
+        "--dry-run", action="store_true", help="preview the selection without deleting anything",
+    )
     clean.add_argument(
         "--history",
         action="store_true",
@@ -1055,10 +1055,15 @@ def main(argv: list[str] | None = None) -> int:
         cmd_unstar(args.session)
     elif args.command == "notify":
         return cmd_notify(args.session, args.text, args.source)
-    elif args.command == "status":
-        cmd_storage()
-    elif args.command == "clean":
-        cmd_clean(args.entries, history=args.history)
+    elif args.command in {"status", "clean"}:
+        try:
+            if args.command == "status":
+                cmd_storage()
+            else:
+                cmd_clean(args.entries, history=args.history, dry_run=args.dry_run)
+        except (ValueError, OSError) as error:
+            AgentConsole().error(str(error))
+            return 1
     elif args.command == "hub":
         cmd_hub(Args(port=args.port))
     elif args.command == "update":

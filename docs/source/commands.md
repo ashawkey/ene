@@ -71,7 +71,7 @@ Prefer `--api-key-env`: `--api-key` can expose secrets in shell history and proc
 | `ene unstar [NAME_OR_ID]` | Remove a session from `~/.ene/starred.json`. |
 | `ene notify NAME_OR_ID [TEXT] [--source LABEL]` | Send an [inbox notification](tools.md#inbox-notifications) to a live session; reads stdin when `TEXT` is omitted. |
 | `ene status` | Show disk usage for entries under the current project's `.ene/`. |
-| `ene clean [--history] [ENTRY ...]` | Remove disposable project state or selected entries; `--history` also removes sessions. |
+| `ene clean [--dry-run] [--history] [ENTRY ...]` | Preview or remove [project state](#clean-project-state) under `.ene/`. |
 | `ene hub --port PORT` | Start the [Web UI](web-ui.md); default port: `8765`. |
 | `ene update` | Update Ene from its editable checkout or reinstall the latest GitHub source. |
 | `ene lib --help` | Manage the Git-backed library of skills and personas. |
@@ -95,11 +95,16 @@ See [Library](library.md) for `ene lib` workflows.
 
 ### Clean project state
 
-- Check `ene status` before deleting state you may need.
-- `ene clean` removes tool results, scratch data, caches, and unrecognized entries.
-- It preserves instructions, authored skills/personas, sessions, batch results, and orchestrator state.
-- `--history` also removes saved sessions.
-- **Explicit entry names are deleted regardless of these defaults.**
+Run `ene status` to check disk usage. Add `--dry-run` to `ene clean` to preview deletions without removing anything.
+
+- By default, `ene clean` targets only `cache`, `pdf-cache`, and `tool-results`. It skips `tool-results` when it detects live agents in the workspace.
+- All other entries are kept by default, including unknown entries, `.ene/scratch/` (temporary code), and `.ene/artifacts/` (outputs to keep).
+- Explicit top-level entry names replace the defaults. For example, `ene clean scratch` targets only `.ene/scratch/`.
+- `--history` adds `sessions` to either the default or explicit selection.
+
+**Git protection:** Ene never cleans `worktrees` or any entry containing a `.git` file or directory at any depth. If you name a protected entry, Ene refuses the entire request and deletes nothing.
+
+The coder persona uses `.ene/worktrees/<name>/` for authorized Git worktrees. Manage them with `git worktree`.
 
 ## Model status markers
 
@@ -247,7 +252,7 @@ Prefix a command with `!` to run it directly without involving the model:
 - `/agents` lists agents in the same working directory. Live workers show a copyable `#<uuid>`; a `presence:` ID is not an inbox address. To address a live worker, type `#` in the terminal or Web composer and pick the row by name, ID, and directory. See [working alongside other sessions](tools.md#working-alongside-other-sessions).
 - When a peer first appears, a one-time conversation notice reminds the agent to leave unrelated changes intact and re-read changed files before editing. The system prompt stays unchanged.
 - **Records are advisory, not locks.** Keep concurrent tasks on separate files.
-- Dead-process records are removed when noticed. `ene clean` may delete records; live agents republish them next round.
+- `ene clean` keeps `.ene/agents/` presence records by default. Agents remove dead-process records when they notice them.
 
 ## Tool execution
 

@@ -151,12 +151,12 @@ def test_clean_accepts_entry_names(monkeypatch):
     monkeypatch.setattr(
         cli,
         "cmd_clean",
-        lambda names, *, history=False: cleaned.append((names, history)),
+        lambda names, *, history, dry_run: cleaned.append((names, history, dry_run)),
     )
 
     assert cli.main(["clean", "pdf-cache", "sessions"]) == 0
 
-    assert cleaned == [(["pdf-cache", "sessions"], False)]
+    assert cleaned == [(["pdf-cache", "sessions"], False, False)]
 
 
 def test_clean_accepts_history_flag(monkeypatch):
@@ -164,12 +164,12 @@ def test_clean_accepts_history_flag(monkeypatch):
     monkeypatch.setattr(
         cli,
         "cmd_clean",
-        lambda names, *, history=False: cleaned.append((names, history)),
+        lambda names, *, history, dry_run: cleaned.append((names, history, dry_run)),
     )
 
-    assert cli.main(["clean", "--history"]) == 0
+    assert cli.main(["clean", "--history", "--dry-run"]) == 0
 
-    assert cleaned == [([], True)]
+    assert cleaned == [([], True, True)]
 
 
 def test_clean_history_removes_sessions_and_disposable_entries(monkeypatch, tmp_path):
@@ -179,12 +179,15 @@ def test_clean_history_removes_sessions_and_disposable_entries(monkeypatch, tmp_
     scratch.mkdir()
     (sessions / "conversation.jsonl").write_text("history")
     (scratch / "notes.txt").write_text("temporary")
+    cache = tmp_path / ".ene" / "cache"
+    cache.mkdir()
     monkeypatch.chdir(tmp_path)
 
     cli.cmd_clean(history=True)
 
     assert not sessions.exists()
-    assert not scratch.exists()
+    assert scratch.exists()
+    assert not cache.exists()
 
 
 def test_clean_history_combines_with_selected_entries(monkeypatch, tmp_path):
@@ -201,6 +204,64 @@ def test_clean_history_combines_with_selected_entries(monkeypatch, tmp_path):
     assert not sessions.exists()
     assert not cache.exists()
     assert scratch.exists()
+
+
+def test_status_and_default_preview_agree(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / ".ene"
+    for name in ("cache", "pdf-cache", "scratch", "custom"):
+        (root / name).mkdir(parents=True)
+    (root / "pdf-cache" / ".git").mkdir()
+    tables, messages = [], []
+    monkeypatch.setattr(cli.AgentConsole, "table", lambda self, table: tables.append(table))
+    monkeypatch.setattr(cli.AgentConsole, "system", lambda self, text: messages.append(text))
+
+    assert cli.main(["status"]) == 0
+    columns = tables[0].columns
+    flags = dict(zip(columns[0].cells, columns[-1].cells))
+    assert flags["cache"] == "yes"
+    assert all(flags[name] == "no" for name in ("pdf-cache", "scratch", "custom"))
+    assert cli.main(["clean", "--dry-run"]) == 0
+    assert "(cache)" in messages[-1]
+    assert (root / "cache").exists()
+
+
+def test_clean_dry_run_is_read_only_and_matches_selection(monkeypatch, tmp_path, capsys):
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / ".ene"
+    assert cli.main(["clean", "--dry-run"]) == 0
+    assert not root.exists()
+
+    root.mkdir()
+    (root / ".gitignore").write_text("custom")
+    for name in ("cache", "scratch", "sessions"):
+        (root / name).mkdir()
+    assert cli.main(["clean", "--dry-run", "--history", "scratch"]) == 0
+    preview = " ".join(capsys.readouterr().out.split())
+    assert "Would clean" in preview and "scratch, sessions" in preview
+    assert (root / ".gitignore").read_text() == "custom"
+    assert (root / "scratch").exists() and (root / "sessions").exists()
+
+    assert cli.main(["clean", "--history", "scratch"]) == 0
+    assert not (root / "scratch").exists() and not (root / "sessions").exists()
+    assert (root / "cache").exists()
+
+
+@pytest.mark.parametrize("name", ["worktrees", "scratch"])
+def test_clean_rejects_entire_selection_for_worktrees(monkeypatch, tmp_path, capsys, name):
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / ".ene"
+    (root / "cache").mkdir(parents=True)
+    (root / "sessions").mkdir()
+    checkout = root / name / "old" / "feature"
+    checkout.mkdir(parents=True)
+    if name == "scratch":
+        (checkout / ".git").write_text("gitdir: /repo/.git/worktrees/feature\n")
+
+    for flags in (["--dry-run"], []):
+        assert cli.main(["clean", *flags, "--history", "cache", name]) == 1
+        assert "git worktree" in " ".join(capsys.readouterr().out.split())
+        assert checkout.exists() and (root / "cache").exists() and (root / "sessions").exists()
 
 
 def test_bare_invocation_starts_unnamed_new_session(monkeypatch):
