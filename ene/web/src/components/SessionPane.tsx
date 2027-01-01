@@ -1,4 +1,4 @@
-import { CaseSensitive, ChevronDown, ChevronUp, Folder, GitBranch, History, PanelLeft, Pencil, PanelRightClose, PanelRightOpen, RefreshCw, Regex, Search, Star, Users, WholeWord, X } from 'lucide-react'
+import { ArrowUpFromLine, CaseSensitive, ChevronDown, ChevronUp, Folder, GitBranch, History, PanelLeft, Pencil, PanelRightClose, PanelRightOpen, RefreshCw, Regex, Search, Star, Users, WholeWord, X } from 'lucide-react'
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 
 import { errorMessage, forkChoices, forkSession, gitBranch } from '../lib/api'
@@ -13,6 +13,7 @@ import type { ShareMode } from '../lib/share'
 import { store } from '../lib/storage'
 import { ALL_FIND_ROLES, type FindScope, type FindStatus } from '../lib/useConversationFind'
 import { useSession } from '../lib/useSession'
+import { CommitPushDialog } from './CommitPushDialog'
 import { Composer } from './Composer'
 import { FileViewer, type FileView } from './Files'
 import type { InspectorTab } from './Inspector'
@@ -88,6 +89,8 @@ export function SessionPane({
   const connected = session.status === 'open'
   const timeline = useRef<TimelineHandle | null>(null)
   const [viewing, setViewing] = useState<{ path: string; changed?: boolean; line?: number; view?: FileView } | null>(null)
+  const [commitOpen, setCommitOpen] = useState(false)
+  const [gitRefresh, setGitRefresh] = useState(0)
   const openFile = useCallback(
     (path: string, changed?: boolean, line?: number, view?: FileView) => setViewing({ path, changed, line, view }),
     [],
@@ -299,6 +302,15 @@ export function SessionPane({
                       disabled={branchLoading}
                       onClick={() => setBranchRefresh((value) => value + 1)}
                     />
+                    {!mode ? (
+                      <IconButton
+                        icon={ArrowUpFromLine}
+                        size="sm"
+                        className="branch-commit"
+                        label="Commit & Push"
+                        onClick={() => setCommitOpen(true)}
+                      />
+                    ) : null}
                   </>
                 ) : null}
               </>}
@@ -475,7 +487,7 @@ export function SessionPane({
             processes={view.processes}
             info={view.info}
             connected={connected}
-            filesRefresh={filesRefresh}
+            filesRefresh={filesRefresh + gitRefresh}
             onOpenFile={openFile}
             onMention={mentionFromPanel}
             onAsk={fromPanel}
@@ -509,6 +521,17 @@ export function SessionPane({
           view={viewing.view}
           onClose={closeFile}
           onMention={mention}
+        />
+      ) : null}
+
+      {active && commitOpen ? (
+        <CommitPushDialog
+          sessionId={summary.id}
+          onDone={() => {
+            setGitRefresh((value) => value + 1)
+            setBranchRefresh((value) => value + 1)
+          }}
+          onClose={() => setCommitOpen(false)}
         />
       ) : null}
     </section>

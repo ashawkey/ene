@@ -326,7 +326,9 @@ def git_changes(root: str | Path) -> dict:
     if top.returncode != 0:
         return {"git": False, "branch": "", "changes": []}
     repo = Path(top.stdout.strip()).resolve()
-    branch = git_branch(base)["branch"]
+    branch_meta = git_branch(base)
+    branch = branch_meta["branch"]
+    detached = bool(branch_meta.get("detached"))
     try:
         status = subprocess.run(
             ["git", "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "."],
@@ -334,21 +336,22 @@ def git_changes(root: str | Path) -> dict:
         )
     except subprocess.TimeoutExpired:
         return {
-            "git": True, "branch": branch, "changes": [],
+            "git": True, "branch": branch, "detached": detached, "changes": [],
             "error": f"git status took longer than {GIT_STATUS_TIMEOUT:g}s.",
         }
     except (OSError, subprocess.SubprocessError):
-        return {"git": True, "branch": branch, "changes": [], "error": "Could not run git status."}
+        return {"git": True, "branch": branch, "detached": detached, "changes": [], "error": "Could not run git status."}
     if status.returncode != 0:
         detail = status.stderr.decode("utf-8", errors="replace").strip().splitlines()
         message = detail[-1] if detail else "git status failed."
-        return {"git": True, "branch": branch, "changes": [], "error": message[:300]}
+        return {"git": True, "branch": branch, "detached": detached, "changes": [], "error": message[:300]}
     changes: list[dict] = []
+    truncated = False
     numstat = _numstat(base)
     budget = MAX_UNTRACKED_COUNT_BYTES
     records = status.stdout.decode("utf-8", errors="replace").split("\x00")
     index = 0
-    while index < len(records) and len(changes) < MAX_CHANGES:
+    while index < len(records):
         record = records[index]
         index += 1
         if len(record) < 4:
@@ -363,6 +366,9 @@ def git_changes(root: str | Path) -> dict:
             relative = absolute.relative_to(base).as_posix()
         except ValueError:
             continue
+        if len(changes) >= MAX_CHANGES:
+            truncated = True
+            break
         status_name = _GIT_CODES.get(letter, "modified")
         counts = numstat.get(path) if status_name != "untracked" else None
         if status_name == "untracked" and budget > 0:
@@ -376,7 +382,12 @@ def git_changes(root: str | Path) -> dict:
             "added": counts[0] if counts else None,
             "removed": counts[1] if counts else None,
         })
-    return {"git": True, "branch": branch, "changes": changes, **_tracking(base)}
+    result = {"git": True, "branch": branch, "changes": changes, **_tracking(base)}
+    if detached:
+        result["detached"] = True
+    if truncated:
+        result["truncated"] = True
+    return result
 
 
 def _numstat(base: Path) -> dict[str, tuple[int, int]]:

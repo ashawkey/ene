@@ -73,7 +73,7 @@ The sidebar groups every live session on the machine:
 - **Fork:** `/fork [name]` opens the new session here and switches to it; the original stays open under **Open here**.
 - **Clear:** `/clear` starts a new unnamed session in the same workspace with the same model, switches to it automatically, and stops the old one (its conversation remains resumable).
 - **Detach:** click the unlink icon on an **Open here** sidebar row. If other browsers are viewing the session, click again to confirm. The worker keeps running.
-- **Git branch:** the header chip shows the current branch (or short commit when detached) and refreshes after each round. Click **Refresh Git branch** beside the chip to check immediately after switching branches outside the Web UI.
+- **Git branch:** the header chip shows the current branch (or short commit when detached) and refreshes after each round. Click **Refresh Git branch** beside the chip to check immediately after switching branches outside the Web UI, or **Commit & Push** (owner-only) to open the commit dialog.
 - **End:** the power icon on a sidebar row; click twice to confirm. Terminal-owned sessions cannot be ended from the browser.
 - **State icon:** question mark = a question waits for your answer; spinner = working (model call or command); hourglass = idle in the foreground while background processes run or queued input remains; check = waiting for your input. A blue dot marks sessions that finished while you were elsewhere.
 - **Sound:** a bell chime marks work finished out of view, and a two-note chime marks a new question (such as `ask_user`) in an open session, even in the session you’re viewing. The bell icon in the sidebar footer toggles sound on or off; open **Settings** (gear icon) to choose and preview presets independently for new messages and new questions (**Zen Orin** default, **Glass Furin**, **Silver Handbell**, or **Classic**). Browsers allow sound only after you click or type on the page once.
@@ -184,8 +184,9 @@ Open the side panel with the panel icon in the session header (it reopens the la
 - **Keys:** Down from the filter enters the list; Up/Down move, Right/Left expand or collapse (Left on a file goes to its folder), Enter opens.
 - **Mention:** hover a row and click `@` to insert its workspace-relative path into the message box.
 - **Changes:** lists changed files in **Staged**, **Changes** (including partially staged), and **Untracked** groups, with lines added and removed. The caption shows commits ahead (↑) and behind (↓) the upstream branch.
+- **Commit & Push:** in a Git workspace (owner-only), click **Commit & Push** in **Changes** or beside the header's branch chip to open a modal with the branch, pending files, a **Stage all** toggle, and a commit message box (`Ctrl/Cmd+Enter` submits). Supports **Commit & Push**, **Commit**, and **Push** (or **Retry Push** if the local commit succeeded and pushing failed).
 - **Select:** Ctrl/Cmd+click toggles rows, Shift+click selects a range; Escape clears. Right-click a selected row to act on all of them.
-- Listing, find, search, diffs, history, and downloads stay inside the workspace; opening a file link or image may preview any file the hub user can read. Only uploads and subfolder creation write to the workspace.
+- Listing, find, search, diffs, history, and downloads stay inside the workspace; opening a file link or image may preview any file the hub user can read. Workspace writes are limited to uploads, subfolder creation, and owner-only Git commits/pushes.
 
 ### File actions
 

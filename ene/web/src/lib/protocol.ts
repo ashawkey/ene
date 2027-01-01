@@ -331,6 +331,8 @@ export type SearchOptions = { regex: boolean; case: boolean; word: boolean; incl
 export type GitChanges = {
   git: boolean
   branch: string
+  detached?: boolean
+  truncated?: boolean
   changes: GitChange[]
   /** Set when the folder is a repo but `git status` failed or timed out. */
   error?: string
@@ -338,6 +340,16 @@ export type GitChanges = {
   upstream?: string
   ahead?: number
   behind?: number
+}
+
+export type GitCommitPushResult = {
+  committed: boolean
+  pushed: boolean
+  commit: string
+  branch: string
+  upstream: string
+  push_error: string
+  changes: GitChanges
 }
 
 export type GitDiff = {

@@ -41,6 +41,7 @@ from prompt_toolkit.document import Document
 from starlette.websockets import WebSocketDisconnect, WebSocketState
 
 from ene.hub import files as hubfiles
+from ene.hub import git_ops as hubgit
 from ene.hub import library as hublibrary
 from ene.hub import transfers as hubtransfers
 from ene.hub.link import WorkerLink
@@ -3204,6 +3205,37 @@ class Hub:
         @collab_route("GET", "branch")
         async def workspace_branch(request: Request, session_id: str):
             return await browse_call(hubfiles.git_branch, session_workspace(session_id))
+
+        @app.post("/api/sessions/{session_id}/git/commit-push")
+        async def workspace_git_commit_push(request: Request, session_id: str):
+            """Owner-only Git commit and/or push inside the session workspace."""
+            require_csrf(request)
+            body = await read_json_body(
+                request, hubgit.MAX_COMMIT_MESSAGE_BYTES * 2 + 4096
+            )
+            workspace = session_workspace(session_id)
+            loop = asyncio.get_running_loop()
+            try:
+                result = await loop.run_in_executor(
+                    None,
+                    lambda: hubgit.commit_and_push(
+                        workspace,
+                        body.get("message", ""),
+                        push=body.get("push", True),
+                        stage_all=body.get("stage_all", True),
+                    ),
+                )
+            except hubgit.GitActionError as exc:
+                raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+            if result.get("committed") or result.get("pushed"):
+                parts = []
+                if result.get("committed"):
+                    parts.append(f"commit {result.get('commit') or ''}".strip())
+                if result.get("pushed"):
+                    target = result.get("upstream") or result.get("branch") or "remote"
+                    parts.append(f"push -> {target}")
+                self._log_dim(f"git: {', '.join(parts)}")
+            return result
 
         # -- skill & persona library (local discovery + Git-backed ene lib) -
 

@@ -2,6 +2,7 @@ import {
   ArrowDownAZ,
   ArrowDownWideNarrow,
   ArrowLeft,
+  ArrowUpFromLine,
   AtSign,
   BookOpen,
   ChevronDown,
@@ -68,8 +69,10 @@ import type { DirEntry, DirListing, FilePreview, FindResult, FoundPath, GitChang
 import { type FilesFocus, type Range, QueryCache, narrowMatches, pathMatchRanges, useDebounced, useFilesFocus } from '../lib/search'
 import { type SplitLine, splitLines } from '../lib/splitDiff'
 import { store } from '../lib/storage'
+import { shareBase } from '../lib/share'
 import { toast } from '../lib/toast'
 import { droppedFiles, hasFiles } from '../lib/transfers'
+import { CommitPushDialog } from './CommitPushDialog'
 import { ContextMenu, type MenuEntry, useContextMenu } from './ContextMenu'
 import { CopyButton, Markdown } from './Markdown'
 import { Highlighted, TextSearch } from './Search'
@@ -460,6 +463,7 @@ export const FileBrowser = memo(function FileBrowser({
   const refresh = useCallback(() => setTick((value) => value + 1), [])
   const { upload, dialog: uploadDialog } = useWorkspaceUpload(sessionId, refresh)
   const [newFolder, setNewFolder] = useState<{ dir: string; inTree: boolean } | null>(null)
+  const [commitOpen, setCommitOpen] = useState(false)
   useEffect(() => {
     setSelection(new Map())
     anchor.current = null
@@ -853,14 +857,27 @@ export const FileBrowser = memo(function FileBrowser({
   )
 
   const SortIcon = SORTS[sort].icon
+  const canCommitPush = !shareBase && Boolean(changes?.git) && (
+    changeCount > 0 || (!changes?.detached && ((changes?.ahead ?? 0) > 0 || !changes?.upstream))
+  )
   const branchInfo = changes?.branch ? (
-    <div className="list-caption">
+    <div className="list-caption branch-caption">
       <FolderGit2 size={13} />{changes.branch}
       {changes.ahead || changes.behind ? (
         <span className="tracking" data-tip={`Compared with ${changes.upstream}`}>
           {changes.ahead ? <span>↑{changes.ahead}</span> : null}
           {changes.behind ? <span>↓{changes.behind}</span> : null}
         </span>
+      ) : null}
+      {canCommitPush ? (
+        <button
+          type="button"
+          className="btn git-commit-btn"
+          onClick={() => setCommitOpen(true)}
+        >
+          <ArrowUpFromLine size={13} />
+          <span>{changeCount > 0 ? 'Commit & Push' : 'Push'}</span>
+        </button>
       ) : null}
     </div>
   ) : null
@@ -1154,6 +1171,17 @@ export const FileBrowser = memo(function FileBrowser({
             refresh()
             setNewFolder(null)
           }}
+        />
+      ) : null}
+      {commitOpen ? (
+        <CommitPushDialog
+          sessionId={sessionId}
+          initialChanges={changes}
+          onDone={(result) => {
+            setChangeState({ session: sessionId, data: result.changes, error: '' })
+            refresh()
+          }}
+          onClose={() => setCommitOpen(false)}
         />
       ) : null}
     </div>

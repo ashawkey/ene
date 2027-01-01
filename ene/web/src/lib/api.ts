@@ -8,6 +8,7 @@ import type {
   GitBranch,
   FindResult,
   GitChanges,
+  GitCommitPushResult,
   GitDiff,
   GitLog,
   LibraryKind,
@@ -45,6 +46,8 @@ export const getCsrf = () => csrfToken
 const REQUEST_TIMEOUT = 20_000
 // The hub allows `git status` and then `git diff --numstat` 60 s each.
 const CHANGES_TIMEOUT = 130_000
+// Git commit (hooks) + push against a remote repository.
+const GIT_ACTION_TIMEOUT = 160_000
 // Git clone/fetch/push against a remote library repository.
 const LIBRARY_REMOTE_TIMEOUT = 90_000
 // Single-turn LLM translation of a long reply can take a few minutes.
@@ -263,6 +266,10 @@ export const fileDiff = (id: string, path: string, commit?: string) =>
 export const fileLog = (id: string, path: string) => get<GitLog>(`${sid(id)}/log`, { path })
 export const gitBranch = (id: string) => get<GitBranch>(`${sid(id)}/branch`)
 export const listChanges = (id: string) => get<GitChanges>(`${sid(id)}/changes`, {}, CHANGES_TIMEOUT)
+export const gitCommitPush = (
+  id: string,
+  body: { message?: string; push?: boolean; stage_all?: boolean },
+) => post<GitCommitPushResult>(`${sid(id)}/git/commit-push`, body, GIT_ACTION_TIMEOUT)
 export const sessionPeers = (id: string) =>
   get<{ peers: SessionPeer[] }>(`${sid(id)}/peers`).then((data) => data.peers)
 export const pathCompletions = (id: string, query: string) =>

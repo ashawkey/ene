@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { ApiError, checkZip, createFolder, existingUploads, fileDiff, fileLog, findFiles, listChanges, listFiles, readFile, uploadRaw } from '../lib/api'
+import { ApiError, checkZip, createFolder, existingUploads, fileDiff, fileLog, findFiles, gitCommitPush, listChanges, listFiles, readFile, uploadRaw } from '../lib/api'
 import { highlight } from '../lib/highlight'
 import { splitLines } from '../lib/splitDiff'
 import { resetTransfers } from '../lib/transfers'
@@ -14,6 +14,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
   fileDiff: vi.fn(),
   fileLog: vi.fn(),
   findFiles: vi.fn(),
+  gitCommitPush: vi.fn(),
   listChanges: vi.fn(),
   listFiles: vi.fn(),
   readFile: vi.fn(),
@@ -675,5 +676,46 @@ describe('file browser transfers', () => {
     expect(link.getAttribute('href')).toBe('/api/sessions/s1/download/zip?path=src&path=README.md')
     expect(link.download).toBe('work.zip')
     click.mockRestore()
+  })
+
+  it('opens the Commit & Push dialog from the Changes tab and submits', async () => {
+    serveFolders()
+    const dirty: GitChanges = {
+      git: true,
+      branch: 'main',
+      upstream: 'origin/main',
+      ahead: 0,
+      behind: 0,
+      changes: [{ path: 'README.md', status: 'modified', staged: false, unstaged: true, added: 1, removed: 0 }],
+    }
+    const clean: GitChanges = { git: true, branch: 'main', upstream: 'origin/main', ahead: 0, behind: 0, changes: [] }
+    vi.mocked(listChanges).mockResolvedValue(dirty)
+    vi.mocked(gitCommitPush).mockResolvedValue({
+      committed: true,
+      pushed: true,
+      commit: '1234abc',
+      branch: 'main',
+      upstream: 'origin/main',
+      push_error: '',
+      changes: clean,
+    })
+
+    render(<Browser />)
+    fireEvent.click(await screen.findByRole('tab', { name: /Changes/ }))
+    const openBtn = await screen.findByRole('button', { name: 'Commit & Push' })
+    fireEvent.click(openBtn)
+
+    const dialog = await screen.findByRole('dialog', { name: 'Commit & Push' })
+    fireEvent.change(within(dialog).getByLabelText(/Commit message/), { target: { value: 'docs: update readme' } })
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Commit & Push' }))
+    })
+
+    expect(gitCommitPush).toHaveBeenCalledWith('s1', {
+      message: 'docs: update readme',
+      push: true,
+      stage_all: true,
+    })
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Commit & Push' })).toBeNull())
   })
 })
