@@ -158,6 +158,7 @@ export const Timeline = memo(function Timeline({
   onFindStatus,
   onOpenFile,
   onTurn,
+  canTranslate = false,
   forkTimes,
   onLoadOlder,
   pagedByTurn = true,
@@ -179,6 +180,8 @@ export const Timeline = memo(function Timeline({
   onOpenFile?: (path: string) => void
   /** Run a turn command on a reply; omitted when the commands are unavailable. */
   onTurn?: (action: TurnAction, at: number) => void
+  /** Offer per-reply CN/EN translation toggles (disabled for read-only guests). */
+  canTranslate?: boolean
   forkTimes?: ReadonlySet<number>
   /** Request the page of history before the oldest loaded item. */
   onLoadOlder?: () => void
@@ -478,6 +481,7 @@ export const Timeline = memo(function Timeline({
       case 'user': return <UserMessage item={item} />
       case 'assistant': return <AssistantMessage item={item} round={round} forkOnly={live}
         canFork={item.at != null && forkTimes?.has(item.at)}
+        canTranslate={canTranslate}
         onTurn={live && startSeq && item.seq >= startSeq ? undefined : onTurn} />
       case 'thinking': return <Thinking item={item} />
       case 'tool': return <ToolCall item={item} live={isLive} shell={shell} onOpenFile={onOpenFile} />
@@ -487,7 +491,7 @@ export const Timeline = memo(function Timeline({
       case 'notice': return <Notice item={item} />
       case 'round': return <div className="reply-foot"><RoundChip round={item.round} /></div>
     }
-  }, [onOpenFile, shell, onTurn, live, startSeq, forkTimes])
+  }, [onOpenFile, shell, onTurn, canTranslate, live, startSeq, forkTimes])
 
   return (
     <OpenFileContext.Provider value={onOpenFile ?? null}>

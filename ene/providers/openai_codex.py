@@ -339,3 +339,14 @@ class OpenAICodexProvider(LLMProvider):
                 self._client = None
         if client is not None:
             client.close()
+
+    def close(self) -> None:
+        with self._client_lock:
+            active = self._active_client
+            pooled = self._client
+            self._active_client = None
+            self._client = None
+        if active is not None:
+            active.close()
+        if pooled is not None and pooled is not active:
+            pooled.close()

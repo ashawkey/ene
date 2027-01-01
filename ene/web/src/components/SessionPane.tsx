@@ -406,6 +406,7 @@ export function SessionPane({
           onFindStatus={setFindStatus}
           onOpenFile={readOnly ? undefined : openFile}
           forkTimes={active && connected ? forkTimes : undefined}
+          canTranslate={!readOnly}
           onTurn={!readOnly && connected ? runTurn : undefined}
           onLoadOlder={session.loadOlder}
         />

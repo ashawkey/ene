@@ -9,12 +9,15 @@ import {
   CircleX,
   Coins,
   Cpu,
+  DatabaseZap,
   FileDiff,
   Gauge,
   GitFork,
   Hourglass,
   Info,
+  Languages,
   Layers,
+  MessageSquareText,
   Monitor,
   RotateCcw,
   ScrollText,
@@ -26,16 +29,18 @@ import {
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { createContext, memo, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { parseAnsi } from '../lib/ansi'
-import { rawFileUrl } from '../lib/api'
+import { errorMessage, rawFileUrl, translateReply } from '../lib/api'
 import { compactNumber, duration, fullTime, latency, messageClock, tokenRate } from '../lib/format'
 import { highlight, languageForPath, unwrapQuotedCommand } from '../lib/highlight'
 import type { ShellLanguage } from '../lib/highlight'
 import type { DiffData, InboxEventItem, TimelineItem, ToolImage } from '../lib/session'
 import { messageTime, outputSplit } from '../lib/session'
 import { summarize } from '../lib/timeline'
+import { toast } from '../lib/toast'
+import { detectTranslationTarget, getCachedTranslation, setCachedTranslation } from '../lib/translate'
 import type { ProcessActivity, RoundStats } from '../lib/protocol'
 import { CopyButton, Markdown, SessionIdContext } from './Markdown'
 import { Spinner } from './ui'
@@ -224,22 +229,104 @@ export const AssistantMessage = memo(function AssistantMessage({
   round,
   forkOnly,
   canFork,
+  canTranslate,
   onTurn,
 }: {
   item: ItemOf<'assistant'>
   round?: RoundStats
   forkOnly?: boolean
   canFork?: boolean
+  canTranslate?: boolean
   onTurn?: (action: TurnAction, at: number) => void
 }) {
+  const sessionId = useContext(SessionIdContext)
   // Replies saved without a time cannot be named to the agent.
   const at = item.partial ? null : item.at ?? null
+  const target = useMemo(() => detectTranslationTarget(item.text), [item.text])
+  const [translated, setTranslated] = useState<string | null>(null)
+  const [showTranslated, setShowTranslated] = useState(false)
+  const [translating, setTranslating] = useState(false)
+  const abortRef = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    abortRef.current?.abort()
+    abortRef.current = null
+    setTranslating(false)
+    setShowTranslated(false)
+    setTranslated(null)
+  }, [sessionId, item.text, target])
+
+  useEffect(() => () => { abortRef.current?.abort() }, [])
+
+  const toggleTranslate = useCallback(() => {
+    if (!sessionId || !item.text) return
+    if (translating) {
+      abortRef.current?.abort()
+      abortRef.current = null
+      setTranslating(false)
+      return
+    }
+    if (showTranslated) {
+      setShowTranslated(false)
+      return
+    }
+    const existing = translated ?? getCachedTranslation(item.text, target) ?? null
+    if (existing !== null) {
+      setTranslated(existing)
+      setShowTranslated(true)
+      return
+    }
+    const controller = new AbortController()
+    abortRef.current = controller
+    setTranslating(true)
+    translateReply(sessionId, item.text, target, controller.signal)
+      .then((response) => {
+        if (controller.signal.aborted) return
+        setCachedTranslation(item.text, target, response.text)
+        setTranslated(response.text)
+        setShowTranslated(true)
+      })
+      .catch((exc) => {
+        if (controller.signal.aborted || (exc as Error)?.name === 'AbortError') return
+        toast(errorMessage(exc, 'Could not translate reply.'))
+      })
+      .finally(() => {
+        if (abortRef.current === controller) {
+          abortRef.current = null
+          setTranslating(false)
+        }
+      })
+  }, [sessionId, item.text, target, translating, showTranslated, translated])
+
+  const shownText = !item.streaming && showTranslated && translated !== null ? translated : item.text
+  const translateLabel = translating
+    ? 'Translating… click to cancel'
+    : showTranslated
+      ? 'Show original'
+      : target === 'cn'
+        ? 'Translate to Chinese'
+        : 'Translate to English'
+  const showTranslateBtn = Boolean(canTranslate && sessionId && item.text.trim())
+
   return (
     <div className={`assistant ${item.streaming ? 'streaming' : ''}`}>
-      <Markdown text={item.text} streaming={item.streaming} />
+      <Markdown text={shownText} streaming={item.streaming} />
       {!item.streaming && (item.text || round) ? (
         <div className="reply-foot">
-          {item.text ? <CopyButton text={item.text} label="Copy reply" /> : null}
+          {item.text ? <CopyButton text={shownText} label="Copy reply" /> : null}
+          {showTranslateBtn ? (
+            <button
+              type="button"
+              className={`copy-btn translate-btn ${showTranslated ? 'active' : ''}`}
+              aria-label={translateLabel}
+              aria-pressed={showTranslated}
+              aria-busy={translating || undefined}
+              data-tip={translateLabel}
+              onClick={toggleTranslate}
+            >
+              {translating ? <Spinner size={13} /> : <Languages size={14} />}
+            </button>
+          ) : null}
           {onTurn && at !== null ? TURN_ACTIONS.filter(({ action }) => action === 'fork' ? canFork : !forkOnly).map(({ action, icon: Icon, label }) => (
             <button key={action} type="button" className="copy-btn" aria-label={label} data-tip={label} onClick={() => onTurn(action, at)}>
               <Icon size={14} />
@@ -619,28 +706,43 @@ export function roundTokens(round: RoundStats) {
   return round.input_tokens + round.output_tokens
 }
 
-/** A round's statistics, shown as plain text beside the reply time. */
+/** A round's statistics, shown as compact icon + value items with hover tooltips. */
 export const RoundChip = memo(function RoundChip({ round }: { round: RoundStats }) {
-  const hit = round.input_tokens > 0 ? round.cached_tokens / round.input_tokens : 0
+  const hitPct = round.input_tokens > 0 ? Math.round((round.cached_tokens / round.input_tokens) * 100) : 0
   const split = outputSplit(round.output_tokens, round.reasoning_tokens)
+  const totalTip = `Total duration: ${duration(round.duration)}`
+  const modelTip = `Model time: ${duration(round.model_time)} (${round.model_calls} ${round.model_calls === 1 ? 'call' : 'calls'})`
+  const toolTip = `Tools: ${round.tool_calls} ${round.tool_calls === 1 ? 'call' : 'calls'} in ${duration(round.tool_time)}${
+    round.tool_failures ? ` (${round.tool_failures} failed)` : ''
+  }`
+  const ttftTip = round.ttft !== null ? `Time to first token: ${latency(round.ttft)}` : ''
+  const tpsTip = round.tps !== null ? `Output speed: ${tokenRate(round.tps)}` : ''
+  const tokenTip = `Tokens: ${round.input_tokens.toLocaleString('en-US')} input, ${round.output_tokens.toLocaleString('en-US')} output`
+  const splitTip = `Output split: ${split.thinking.toLocaleString('en-US')} thinking, ${split.response.toLocaleString('en-US')} response`
+  const cacheTip = `Prompt cache hit: ${hitPct}% (${round.cached_tokens.toLocaleString('en-US')} / ${round.input_tokens.toLocaleString('en-US')})`
   return (
     <span className="round-chip">
-        <span><Timer size={12} />{duration(round.duration)}</span>
-        {round.model_calls ? <span><Cpu size={12} />model {duration(round.model_time)}</span> : null}
-        {round.tool_calls ? (
-          <span>
-            <Wrench size={12} />{round.tool_calls} tools {duration(round.tool_time)}
-            {round.tool_failures ? <em className="fail"> ·{round.tool_failures}✕</em> : null}
-          </span>
-        ) : null}
-        {round.ttft !== null ? <span><Hourglass size={12} />TTFT {latency(round.ttft)}</span> : null}
-        {round.tps !== null ? <span><Gauge size={12} />{tokenRate(round.tps)}</span> : null}
-        <span><Coins size={12} />↑{compactNumber(round.input_tokens)} ↓{compactNumber(round.output_tokens)}</span>
-        {split.thinking > 0 ? (
-          <span><Brain size={12} />{compactNumber(split.thinking)} thinking · {compactNumber(split.response)} response</span>
-        ) : null}
-        {round.input_tokens > 0 ? <span className="muted">{Math.round(hit * 100)}% cached</span> : null}
-        {round.cancelled ? <span className="fail">stopped</span> : null}
+      <span data-tip={totalTip}><Timer size={12} />{duration(round.duration)}</span>
+      {round.model_calls ? <span data-tip={modelTip}><Cpu size={12} />{duration(round.model_time)}</span> : null}
+      {round.tool_calls ? (
+        <span data-tip={toolTip}>
+          <Wrench size={12} />{round.tool_calls} · {duration(round.tool_time)}
+          {round.tool_failures ? <em className="fail"> ·{round.tool_failures}✕</em> : null}
+        </span>
+      ) : null}
+      {round.ttft !== null ? <span data-tip={ttftTip}><Hourglass size={12} />{latency(round.ttft)}</span> : null}
+      {round.tps !== null ? <span data-tip={tpsTip}><Gauge size={12} />{tokenRate(round.tps)}</span> : null}
+      <span data-tip={tokenTip}><Coins size={12} />↑{compactNumber(round.input_tokens)} ↓{compactNumber(round.output_tokens)}</span>
+      {split.thinking > 0 ? (
+        <span data-tip={splitTip}>
+          <Brain size={12} />{compactNumber(split.thinking)}
+          <MessageSquareText size={12} className="round-sub-icon" />{compactNumber(split.response)}
+        </span>
+      ) : null}
+      {round.input_tokens > 0 ? (
+        <span className="muted" data-tip={cacheTip}><DatabaseZap size={12} />{hitPct}%</span>
+      ) : null}
+      {round.cancelled ? <span className="fail" data-tip="Round stopped early">stopped</span> : null}
     </span>
   )
 })

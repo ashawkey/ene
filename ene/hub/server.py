@@ -74,6 +74,12 @@ from ene.starred import (
     validate_conversation_id,
 )
 from ene.terminal import AtFileCompleter
+from ene.translate import (
+    MAX_TRANSLATE_TEXT_CHARS,
+    TRANSLATION_LANGUAGES,
+    TranslationCache,
+    translate_text,
+)
 from ene.utils.io import (
     OWNER_ONLY_COMMANDS as _OWNER_ONLY_COMMANDS,
     AgentEvent, EventHub, is_slash_command, shared_input_error,
@@ -136,6 +142,10 @@ ORIGIN_WARNING_INTERVAL = 60.0  # seconds between logged origin rejections
 # Threads that relay browser actions to workers, kept apart from the default
 # executor so slow file, git, or index work cannot delay a submit.
 ACTION_THREADS = 8
+# Independent hub-side reply translation workers & request body limit
+# (1 MiB comfortably accommodates 200k CJK UTF-8 chars + JSON framing).
+TRANSLATE_THREADS = 4
+MAX_TRANSLATE_BODY_BYTES = 1024 * 1024
 # Events that can change an attached session's list entry (state, title, preview).
 _SUMMARY_EVENTS = frozenset({
     "operation_start", "operation_end", "pending_set", "pending_cleared",
@@ -875,6 +885,10 @@ class Hub:
         self._action_executor = ThreadPoolExecutor(
             max_workers=ACTION_THREADS, thread_name_prefix="ene-hub-action"
         )
+        self._translate_executor = ThreadPoolExecutor(
+            max_workers=TRANSLATE_THREADS, thread_name_prefix="ene-hub-translate"
+        )
+        self._translate_cache = TranslationCache()
         # Browser terminals, owned by the hub and closed with their session.
         self.terminals = TerminalManager()
         # Message attachments not yet referenced by a delivered message, per
@@ -2695,6 +2709,94 @@ class Hub:
             await asyncio.to_thread(self.warm_path_index, session)
             return {"runtime_id": runtime_id}
 
+        @collab_route("POST", "translate")
+        async def translate_reply(session_id: str, request: Request):
+            body = await read_json_body(request, MAX_TRANSLATE_BODY_BYTES)
+            text = body.get("text")
+            target = body.get("target")
+            if not isinstance(text, str) or not text.strip():
+                raise HTTPException(status_code=400, detail="Text to translate cannot be empty.")
+            if len(text) > MAX_TRANSLATE_TEXT_CHARS:
+                raise HTTPException(status_code=413, detail="Text is too long to translate.")
+            if not isinstance(target, str) or target.strip().lower() not in TRANSLATION_LANGUAGES:
+                raise HTTPException(status_code=400, detail="Translation target must be 'cn' or 'en'.")
+            code = target.strip().lower()
+
+            session = self.get_session(session_id)
+            if session is None:
+                raise HTTPException(status_code=404, detail="Session is not attached.")
+            session_model = str(session.meta.get("model") or "") or None
+
+            cancelled = threading.Event()
+            provider_lock = threading.Lock()
+            active_provider: list = [None]
+
+            def set_provider(provider) -> None:
+                with provider_lock:
+                    active_provider[0] = provider
+
+            def cancel_active() -> None:
+                cancelled.set()
+                with provider_lock:
+                    provider = active_provider[0]
+                if provider is not None:
+                    try:
+                        provider.cancel()
+                    except Exception:
+                        pass
+
+            def run():
+                recheck_member(request)
+                return translate_text(
+                    text,
+                    code,
+                    session_model=session_model,
+                    cache=self._translate_cache,
+                    on_provider=set_provider,
+                    cancelled=cancelled,
+                )
+
+            loop = asyncio.get_running_loop()
+            future = loop.run_in_executor(self._translate_executor, run)
+
+            grant = getattr(request.state, "share", None)
+
+            async def watch_disconnect() -> None:
+                while not future.done():
+                    if (
+                        self._poll_stop.is_set()
+                        or (grant is not None and not member_current(grant, session_id))
+                        or await request.is_disconnected()
+                    ):
+                        cancel_active()
+                        return
+                    await asyncio.sleep(0.2)
+
+            watcher = asyncio.create_task(watch_disconnect())
+            try:
+                result = await future
+            except HTTPException:
+                raise
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except Exception as exc:
+                if cancelled.is_set():
+                    raise HTTPException(status_code=499, detail="Translation cancelled.") from exc
+                raise HTTPException(status_code=502, detail=f"Could not translate: {exc}") from exc
+            finally:
+                watcher.cancel()
+                try:
+                    await watcher
+                except asyncio.CancelledError:
+                    pass
+
+            return {
+                "text": result.text,
+                "target": result.target,
+                "model": result.model,
+                "cached": result.cached,
+            }
+
         @collab_route("GET", "processes/{process_id}/output")
         async def process_output(
             request: Request,
@@ -4115,5 +4217,6 @@ class Hub:
                 self._server.should_exit = True
             if self._thread is not None:
                 self._thread.join(timeout=5)
+            self._translate_executor.shutdown(wait=False, cancel_futures=True)
             self._server = None
             self._thread = None

@@ -31,6 +31,7 @@ from ene.providers import (
 from ene.personas import DEFAULT_PERSONA, PersonaInfo, discover_personas, get_persona
 from ene.tools.constants import MAX_PROCESS_LOG_TAIL_CHARS
 from ene.tools.registry import BUILTIN_SOURCE
+from ene.translate import TRANSLATION_LANGUAGES, build_translation_prompt
 from ene.utils.interrupt import RequestInterrupted, run_interruptible
 from ene.utils.io import EVENT_TEXT_LIMIT, is_slash_command
 
@@ -50,7 +51,7 @@ def _effort_source_label(agent) -> str:
 _RECAP_INPUT_MAX_CHARS = 24_000
 _RECAP_MAX_OUTPUT_TOKENS = 128
 _RECAP_TIMEOUT_SECONDS = 60
-_TRANSLATION_LANGUAGES = {"cn": "Simplified Chinese", "en": "English"}
+_TRANSLATION_LANGUAGES = TRANSLATION_LANGUAGES
 # Web/terminal event rendering happens at a fixed 120 columns, so rows wider
 # than that wrap and stop being one line per context message.
 _CONTEXT_LIST_WIDTH = 120
@@ -473,14 +474,7 @@ class AgentCommandsMixin:
         owned = False
         try:
             provider, model, owned = self._recap_provider()
-            prompt = (
-                f"Translate the text below into {language}. Output only the "
-                "translation, with no preamble or notes. Preserve the Markdown "
-                "structure, and keep code blocks, inline code, commands, file "
-                "paths, identifiers, and URLs unchanged. If the text is already in "
-                f"{language}, return it unchanged.\n\n"
-                f"<text>\n{source}\n</text>"
-            )
+            prompt = build_translation_prompt(source, code)
             text = self._side_completion(
                 provider, model, prompt,
                 label="translation",

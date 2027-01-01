@@ -1,9 +1,11 @@
-import { act, fireEvent, render } from '@testing-library/react'
+import { act, fireEvent, render, waitFor } from '@testing-library/react'
 import { createRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { clearTranslationCache } from '../lib/translate'
 import type { SessionView, TimelineItem } from '../lib/session'
 import { initialView } from '../lib/session'
+import { SessionIdContext } from './Markdown'
 import type { TimelineHandle } from './Timeline'
 import { Timeline } from './Timeline'
 
@@ -257,8 +259,10 @@ describe('turn actions', () => {
     )
     const stats = container.querySelector('.reply-foot .round-chip')!
     expect(stats.tagName).toBe('SPAN')
-    expect(stats.textContent).toContain('50% cached')
-    expect(stats.textContent).not.toContain('thinking')
+    expect(stats.textContent).toContain('50%')
+    expect(stats.textContent).not.toContain('cached')
+    expect(stats.querySelector('[data-tip^="Prompt cache hit: 50%"]')).not.toBeNull()
+    expect(stats.querySelector('[data-tip^="Output split:"]')).toBeNull()
   })
 
   it('shows thinking and response token split in round statistics when present', () => {
@@ -277,7 +281,10 @@ describe('turn actions', () => {
       />,
     )
     const stats = container.querySelector('.reply-foot .round-chip')!
-    expect(stats.textContent).toContain('200 thinking · 50 response')
+    const split = stats.querySelector('[data-tip^="Output split: 200 thinking, 50 response"]')
+    expect(split).not.toBeNull()
+    expect(split!.textContent).toBe('20050')
+    expect(split!.querySelectorAll('svg')).toHaveLength(2)
   })
 })
 
@@ -387,5 +394,77 @@ describe('conversation find', () => {
     expect(statuses.at(-1)).toEqual({ index: -1, count: 0 })
     expect(container.querySelector('.t-item.current')).toBeNull()
     expect(highlights.size).toBe(0)
+  })
+})
+
+describe('reply translation toggle', () => {
+  afterEach(() => {
+    clearTranslationCache()
+    vi.unstubAllGlobals()
+  })
+
+  it('translates an assistant reply in place, toggles back to original, and reuses the cache', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      json: async () => ({ text: '已完成。', target: 'cn', model: 'fast', cached: false }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const items: TimelineItem[] = [
+      { kind: 'assistant', key: 'a1', seq: 1, ts: 0, at: 10, text: 'Done.', streaming: false },
+    ]
+    const { container } = render(
+      <SessionIdContext.Provider value="s1">
+        <Timeline
+          view={{ ...initialView(), items }}
+          active
+          handle={createRef<TimelineHandle>()}
+          onOpenFile={() => {}}
+          canTranslate
+        />
+      </SessionIdContext.Provider>,
+    )
+
+    const button = container.querySelector<HTMLButtonElement>('.translate-btn')!
+    expect(button).not.toBeNull()
+    expect(button.getAttribute('aria-label')).toBe('Translate to Chinese')
+    expect(container.querySelector('.markdown')?.textContent).toContain('Done.')
+
+    fireEvent.click(button)
+    await waitFor(() => {
+      expect(container.querySelector('.markdown')?.textContent).toContain('已完成。')
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(button.getAttribute('aria-label')).toBe('Show original')
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+
+    // Toggle back to original without a second network request.
+    fireEvent.click(button)
+    expect(container.querySelector('.markdown')?.textContent).toContain('Done.')
+    expect(button.getAttribute('aria-pressed')).toBe('false')
+
+    // Toggle back to translation from cache.
+    fireEvent.click(button)
+    expect(container.querySelector('.markdown')?.textContent).toContain('已完成。')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('omits the translation button when disabled (read-only view)', () => {
+    const items: TimelineItem[] = [
+      { kind: 'assistant', key: 'a1', seq: 1, ts: 0, at: 10, text: 'Done.', streaming: false },
+    ]
+    const { container } = render(
+      <SessionIdContext.Provider value="s1">
+        <Timeline
+          view={{ ...initialView(), items }}
+          active
+          handle={createRef<TimelineHandle>()}
+          onOpenFile={() => {}}
+        />
+      </SessionIdContext.Provider>,
+    )
+    expect(container.querySelector('.translate-btn')).toBeNull()
   })
 })

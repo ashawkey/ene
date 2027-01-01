@@ -47,27 +47,39 @@ const REQUEST_TIMEOUT = 20_000
 const CHANGES_TIMEOUT = 130_000
 // Git clone/fetch/push against a remote library repository.
 const LIBRARY_REMOTE_TIMEOUT = 90_000
+// Single-turn LLM translation of a long reply can take a few minutes.
+const TRANSLATE_TIMEOUT = 300_000
 
 async function request<T>(path: string, init: RequestInit = {}, timeout = REQUEST_TIMEOUT): Promise<T> {
   const controller = new AbortController()
+  const external = init.signal
+  const forwardAbort = () => controller.abort()
+  if (external) {
+    if (external.aborted) controller.abort()
+    else external.addEventListener('abort', forwardAbort, { once: true })
+  }
   const timer = window.setTimeout(() => controller.abort(), timeout)
   let response: Response
   try {
     response = await fetch(path, { credentials: 'same-origin', ...init, signal: controller.signal })
   } catch (exc) {
+    if (external?.aborted) throw new DOMException('Cancelled', 'AbortError')
     throw new ApiError(
       (exc as Error)?.name === 'AbortError' ? 'The request timed out.' : 'Network error. Check the connection.',
       0,
     )
   } finally {
     window.clearTimeout(timer)
+    external?.removeEventListener('abort', forwardAbort)
   }
   let body: unknown = null
   try {
     body = await response.json()
   } catch {
+    if (external?.aborted) throw new DOMException('Cancelled', 'AbortError')
     // Non-JSON error bodies fall back to the status text below.
   }
+  if (external?.aborted) throw new DOMException('Cancelled', 'AbortError')
   if (!response.ok) {
     const detail =
       body && typeof body === 'object' && typeof (body as { detail?: unknown }).detail === 'string'
@@ -122,6 +134,24 @@ export const forkChoices = (id: string) =>
   get<{ choices: ForkChoice[] }>(`${sid(id)}/fork-choices`).then((data) => data.choices)
 export const forkSession = (id: string, created_at: number, name?: string) =>
   post<{ runtime_id: string }>(`${sid(id)}/fork`, { created_at, name }, 120_000).then((data) => data.runtime_id)
+export type TranslateTarget = 'cn' | 'en'
+export type TranslateResponse = { text: string; target: TranslateTarget; model: string; cached: boolean }
+export const translateReply = (
+  id: string,
+  text: string,
+  target: TranslateTarget,
+  signal?: AbortSignal,
+) =>
+  request<TranslateResponse>(
+    `${sid(id)}/translate`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-csrf-token': csrfToken },
+      body: JSON.stringify({ text, target }),
+      signal,
+    },
+    TRANSLATE_TIMEOUT,
+  )
 export const listSessions = () => get<{ sessions: SessionSummary[] }>(`${api}/sessions`).then((data) => data.sessions)
 export const reorderSessions = (ids: string[]) =>
   post<{ sessions: SessionSummary[] }>(`${api}/sessions/order`, { ids }).then((data) => data.sessions)

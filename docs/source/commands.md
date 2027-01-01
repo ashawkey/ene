@@ -197,7 +197,7 @@ Until then, history is append-only, so every request reuses the provider's promp
 Set aliases in `~/.ene.yaml` to use smaller models for summaries:
 
 ```yaml
-recap_model: fast    # model used by /recap and /tr
+recap_model: fast    # model used by /recap, /tr, and Web UI reply translation
 summary_model: fast  # model used by automatic and /compact compaction
 ```
 
