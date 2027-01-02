@@ -251,12 +251,33 @@ describe('LibraryPanel', () => {
     )
 
     expect(await screen.findByText('alpha')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /open file/i })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'alpha' }))
     expect(onOpenFile).toHaveBeenCalledWith('.ene/skills/alpha/SKILL.md')
 
     fireEvent.click(screen.getByRole('button', { name: /available/i }))
     fireEvent.click(screen.getByRole('button', { name: 'remote-only' }))
     expect(onOpenFile).toHaveBeenCalledWith('/home/user/.ene/library/cache/skills/remote-only/SKILL.md')
+  })
+
+  it('inserts the item name into the composer from the @ button', async () => {
+    const onAsk = vi.fn()
+    render(
+      <LibraryPanel
+        sessionId="s1"
+        connected
+        refreshKey={0}
+        onOpenFile={() => {}}
+        onAsk={onAsk}
+        onCommand={() => true}
+      />,
+    )
+
+    expect(await screen.findByText('alpha')).toBeInTheDocument()
+    const mention = screen.getByRole('button', { name: 'Mention alpha in message' })
+    expect(mention).toHaveAttribute('data-tip', 'Mention in message')
+    fireEvent.click(mention)
+    expect(onAsk).toHaveBeenCalledWith('alpha ')
   })
 
   it('handles 409 upload conflict by refreshing offline cache and offering overwrite confirmation', async () => {

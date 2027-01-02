@@ -309,7 +309,7 @@ If sending snapshots, report changes and send `set`, `clear`, or `large` after e
 The **Library** panel manages local (`bundled`, `project`, `personal`) and remote [`ene lib`](library.md) skills and personas for the session workspace.
 
 - **Offline first:** opening the tab reads local directories and any cached checkout under `~/.ene/library/` without contacting Git. Click **Fetch remote** (or the refresh button) to pull the latest remote listing.
-- **Browse and preview:** switch between **Skills** and **Personas**, search by name or description, filter between **Installed** (project/personal) and **Available** (uninstalled remote entries), and toggle bundled entries with the eye button (hidden by default). Click any local or cached remote entry to open its `SKILL.md` / `PERSONA.md` in the file viewer.
+- **Browse and preview:** switch between **Skills** and **Personas**, search by name or description, filter between **Installed** (project/personal) and **Available** (uninstalled remote entries), and toggle bundled entries with the eye button (hidden by default). Click an entry's name to open its `SKILL.md` / `PERSONA.md` in the file viewer, or click `@` to insert its name into the composer.
 - **Sync and manage:** install remote entries into `./.ene/`, upload project entries, sync single items or **Sync all**, and remove local or remote copies (click twice to confirm, same as ending a session or stopping a process).
 - **Conflicts:** diverged entries offer **Ask agent** (inserts a merge prompt into the composer) alongside **Force push**.
 - **Session reload:** after local changes, click **Reload** (sends `/skills reload` or `/persona reload`), or use **Load** / **Use** on an entry to activate it in the live session.

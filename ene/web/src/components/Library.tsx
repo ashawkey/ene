@@ -3,6 +3,7 @@ import {
   ArrowDownToLine,
   ArrowUpDown,
   ArrowUpFromLine,
+  AtSign,
   BookMarked,
   Bot,
   Cloud,
@@ -10,7 +11,6 @@ import {
   Download,
   Eye,
   EyeOff,
-  FileText,
   MessageSquarePlus,
   Play,
   RefreshCw,
@@ -847,14 +847,13 @@ export function LibraryPanel({
 
                   <span className="grow" />
 
-                  {openPath ? (
-                    <IconButton
-                      icon={FileText}
-                      size="sm"
-                      label="Open file"
-                      onClick={() => handleOpen(item)}
-                    />
-                  ) : null}
+                  <IconButton
+                    icon={AtSign}
+                    size="sm"
+                    label={`Mention ${item.name} in message`}
+                    data-tip="Mention in message"
+                    onClick={() => onAsk(`${item.name} `)}
+                  />
 
                   {item.in_project ? (() => {
                     const key = `local:${item.kind}:${item.name}`
